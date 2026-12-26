@@ -28,6 +28,11 @@ namespace {
     QT_TRANSLATE_NOOP("Native", "Sync failed"),
     QT_TRANSLATE_NOOP("Native", "Sign-in needed"),
     QT_TRANSLATE_NOOP("Native", "Waiting for the server"),
+    QT_TRANSLATE_NOOP("Native", "%1 asked Hyperbox to wait."),
+    QT_TRANSLATE_NOOP("Native", "%1 is busy."),
+    QT_TRANSLATE_NOOP("Native", "Offline. Changes will sync when you reconnect."),
+    QT_TRANSLATE_NOOP("Native", "Sign in to %1 again."),
+    QT_TRANSLATE_NOOP("Native", "%1 could not sync."),
 };
 
 // The app owns each translator, so it lives until the app ends.

@@ -223,7 +223,11 @@
     </message>
     <message>
         <source>The server did not accept the saved password.</source>
-        <translation>Le serveur n’a pas accepté le mot de passe enregistré.</translation>
+        <translation type="vanished">Le serveur n’a pas accepté le mot de passe enregistré.</translation>
+    </message>
+    <message>
+        <source>The server needs the password of this account.</source>
+        <translation>Le serveur a besoin du mot de passe de ce compte.</translation>
     </message>
     <message>
         <source>Hyperbox keeps it in your system keyring.</source>
@@ -564,6 +568,41 @@
     <message>
         <source>Remove account</source>
         <translation>Retirer le compte</translation>
+    </message>
+</context>
+<context>
+    <name>AccountPassword</name>
+    <message>
+        <source>Password</source>
+        <translation>Mot de passe</translation>
+    </message>
+    <message>
+        <source>The server did not accept this password.</source>
+        <translation>Le serveur n’a pas accepté ce mot de passe.</translation>
+    </message>
+    <message>
+        <source>Hyperbox could not reach the server. Check your connection, then try again.</source>
+        <translation>Hyperbox n’a pas pu joindre le serveur. Vérifiez votre connexion, puis réessayez.</translation>
+    </message>
+    <message>
+        <source>Hyperbox could not check the password. Try again.</source>
+        <translation>Hyperbox n’a pas pu vérifier le mot de passe. Réessayez.</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Annuler</translation>
+    </message>
+    <message>
+        <source>Sign in</source>
+        <translation>Se connecter</translation>
+    </message>
+    <message>
+        <source>Signing in…</source>
+        <translation>Connexion…</translation>
+    </message>
+    <message>
+        <source>Change password</source>
+        <translation>Changer de mot de passe</translation>
     </message>
 </context>
 <context>
@@ -11561,6 +11600,26 @@
     <message>
         <source>Waiting for the server</source>
         <translation>En attente du serveur</translation>
+    </message>
+    <message>
+        <source>%1 asked Hyperbox to wait.</source>
+        <translation>%1 a demandé à Hyperbox de patienter.</translation>
+    </message>
+    <message>
+        <source>%1 is busy.</source>
+        <translation>%1 est occupé.</translation>
+    </message>
+    <message>
+        <source>Offline. Changes will sync when you reconnect.</source>
+        <translation>Hors ligne. Les modifications seront synchronisées à la reconnexion.</translation>
+    </message>
+    <message>
+        <source>Sign in to %1 again.</source>
+        <translation>Reconnectez-vous à %1.</translation>
+    </message>
+    <message>
+        <source>%1 could not sync.</source>
+        <translation>%1 n’a pas pu se synchroniser.</translation>
     </message>
 </context>
 <context>

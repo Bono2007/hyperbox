@@ -93,6 +93,7 @@ SettingsPage {
     readonly property alias fixCard: fixCard
     readonly property alias bridgeCard: bridgeCard
     readonly property alias passwordField: passwordField
+    readonly property alias accountPassword: accountPassword
     readonly property alias approvalLink: approvalLink
     readonly property alias services: services
     readonly property alias sending: sending
@@ -178,6 +179,10 @@ SettingsPage {
     onBridgeFactsChanged: if (focusWaits && bridgeFacts !== null) Qt.callLater(focusFix)
     // The answer to changePassword, retryBlocked or the sign-in again of a card.
     function fixAnswered(state) {
+        if (accountPassword.checking) {
+            accountPassword.answered(state)
+            return
+        }
         checkedAt = new Date().toLocaleTimeString(Format.locale, Locale.ShortFormat)
         if (state === "done") {
             fixStep = ""
@@ -401,8 +406,8 @@ SettingsPage {
     SettingGroup {
         title: qsTr("Sign-in")
         SettingCard {
-            // IMAP. "Edit" (a new connection test) and "Change password" come with their flows;
-            // until then the rows say where the account connects and where its password is.
+            // IMAP. "Edit" (a new connection test) comes with its flow; until then the row says
+            // where the account connects.
             SettingRow {
                 visible: root.imap && root.fix === ""
                 title: qsTr("Server")
@@ -414,8 +419,14 @@ SettingsPage {
                 visible: root.imap && root.fix === ""
                 title: qsTr("Password")
                 status: root.signInExpired ? "danger" : ""
-                description: root.signInExpired ? qsTr("The server did not accept the saved password.")
+                description: root.signInExpired ? qsTr("The server needs the password of this account.")
                     : qsTr("Hyperbox keeps it in your system keyring.")
+                AccountPassword {
+                    id: accountPassword
+                    accountId: root.account.id
+                    expired: root.signInExpired
+                    onSubmitted: password => root.changePassword(password)
+                }
             }
             // Proton Mail Bridge. "Change Bridge password" comes with its flow.
             SettingRow {

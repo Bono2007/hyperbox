@@ -152,6 +152,7 @@ fn main() {
                     "qml/AccountIconPicker.qml",
                     "qml/AccountOrder.qml",
                     "qml/AccountPage.qml",
+                    "qml/AccountPassword.qml",
                     "qml/CalendarChooser.qml",
                     "qml/AccountStyleChoice.qml",
                     "qml/ChoiceCards.qml",

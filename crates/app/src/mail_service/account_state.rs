@@ -13,6 +13,7 @@ use hyperbox_sync::{AccountState, Service as EngineService, SyncPhase};
 use serde_json::{Value, json};
 
 use crate::compose::sender;
+use crate::i18n::tr;
 use crate::service::{Service, SyncWindow};
 
 /// The Accounts for the account dots and Settings, as JSON (see `accountsJson`).
@@ -281,15 +282,15 @@ fn account_state(
             ..
         })) => (
             "busy",
-            format!("{name} asked Hyperbox to wait."),
+            tr("%1 asked Hyperbox to wait.").replace("%1", name),
             Some(*secs),
         ),
         Some(AccountState::Offline(Error::Server { .. })) => {
-            ("busy", format!("{name} is busy."), None)
+            ("busy", tr("%1 is busy.").replace("%1", name), None)
         }
         Some(AccountState::Offline(_)) => (
             "offline",
-            "Offline. Changes will sync when you reconnect.".to_owned(),
+            tr("Offline. Changes will sync when you reconnect."),
             None,
         ),
         Some(AccountState::SignInNeeded) => (
@@ -301,11 +302,13 @@ fn account_state(
                 ProfileId::Fastmail => {
                     format!("{name} stopped syncing. Your plan may not allow mail apps.")
                 }
-                _ => format!("Sign in to {name} again."),
+                _ => tr("Sign in to %1 again.").replace("%1", name),
             },
             None,
         ),
-        Some(AccountState::Failed(_)) => ("failed", format!("{name} could not sync."), None),
+        Some(AccountState::Failed(_)) => {
+            ("failed", tr("%1 could not sync.").replace("%1", name), None)
+        }
         Some(AccountState::Blocked { reason, .. }) => ("blocked", reason.to_string(), None),
     };
     let fix = match (kind, account.profile) {
