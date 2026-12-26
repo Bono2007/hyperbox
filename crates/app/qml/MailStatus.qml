@@ -15,10 +15,13 @@ QtObject {
     // Each account's sync state: [{ id, name, tone, state, reason, retryAt, retryEvery }].
     readonly property var syncStates: JSON.parse(MailService.accountStatesJson)
     readonly property var scopeState: scope < 0 ? null : syncStates.find(a => a.id === scope) ?? null
-    readonly property string viewStatus: scopeState === null ? MailService.status
+    readonly property string viewStatus: scopeState === null ? qsTranslate("Native", MailService.status)
         : ({ idle: qsTr("Synced just now"), syncing: qsTr("Syncing…"), offline: qsTr("Offline"),
              busy: qsTr("Waiting for the server"), failed: qsTr("Sync failed"), signIn: qsTr("Sign in needed"),
              blocked: qsTr("Mail paused") })[scopeState.state] ?? ""
+    // The same in English, in any language: for the code that asks which status it is.
+    readonly property string viewKey: scopeState === null ? MailService.status
+        : ({ offline: "Offline", busy: "Waiting for the server", failed: "Sync failed" })[scopeState.state] ?? ""
     // The account problem the banner shows: one at a time, the one that matters most first (no
     // network, then a server that fails or asks to wait, then a failed sync, as Geary orders them).
     readonly property var problem: ["offline", "signIn", "blocked", "busy", "failed"].map(k => syncStates.find(a => a.state === k && (scope < 0 || a.id === scope))).find(a => a !== undefined) ?? null

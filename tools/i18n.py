@@ -20,7 +20,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PACKS = ROOT / "crates/app/i18n"
-QML = [ROOT / "crates/app/qml", ROOT / "crates/ui/qml"]
+# The QML, and the words that Rust makes (`crate::i18n::tr`).
+SOURCES = [ROOT / "crates/app/qml", ROOT / "crates/ui/qml", ROOT / "crates/app/cpp/i18n.cpp"]
 NAME = re.compile(r"^[a-z]{2,3}(_[A-Z]{2}|_[0-9]{3})?$")
 
 
@@ -61,9 +62,9 @@ def update(names):
     for file in files:
         language = file.stem.removeprefix("hyperbox_")
         subprocess.run(
-            [tool, "-silent", "-locations", "none", "-extensions", "qml,js",
+            [tool, "-silent", "-locations", "none", "-extensions", "qml,js,cpp",
              "-source-language", "en", "-target-language", language,
-             *map(str, QML), "-ts", str(file)],
+             *map(str, SOURCES), "-ts", str(file)],
             check=True,
         )
         print(f"{file.relative_to(ROOT)}: {summary(file)}")

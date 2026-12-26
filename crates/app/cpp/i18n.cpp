@@ -10,6 +10,26 @@
 
 namespace {
 
+// The words that Rust makes (`crate::i18n::tr`): lupdate reads them here, as it reads no Rust.
+[[maybe_unused]] const char *const nativeWords[] = {
+    QT_TRANSLATE_NOOP("Native", "Inbox"),
+    QT_TRANSLATE_NOOP("Native", "Starred"),
+    QT_TRANSLATE_NOOP("Native", "Sent"),
+    QT_TRANSLATE_NOOP("Native", "Drafts"),
+    QT_TRANSLATE_NOOP("Native", "Archive"),
+    QT_TRANSLATE_NOOP("Native", "Spam"),
+    QT_TRANSLATE_NOOP("Native", "Trash"),
+    QT_TRANSLATE_NOOP("Native", "You"),
+    QT_TRANSLATE_NOOP("Native", "you"),
+    QT_TRANSLATE_NOOP("Native", "to %1"),
+    QT_TRANSLATE_NOOP("Native", "Synced just now"),
+    QT_TRANSLATE_NOOP("Native", "Syncing…"),
+    QT_TRANSLATE_NOOP("Native", "Offline"),
+    QT_TRANSLATE_NOOP("Native", "Sync failed"),
+    QT_TRANSLATE_NOOP("Native", "Sign-in needed"),
+    QT_TRANSLATE_NOOP("Native", "Waiting for the server"),
+};
+
 // The app owns each translator, so it lives until the app ends.
 bool install(std::unique_ptr<QTranslator> translator)
 {
@@ -38,6 +58,12 @@ bool hyperbox_app_install_translation_file(const QString &path)
     if (!translator->load(path))
         return false;
     return install(std::move(translator));
+}
+
+rust::String hyperbox_app_translate(rust::Str text)
+{
+    const QByteArray source(text.data(), qsizetype(text.size()));
+    return rust::String(QCoreApplication::translate("Native", source.constData()).toStdString());
 }
 
 rust::Vec<rust::String> hyperbox_app_ui_languages()

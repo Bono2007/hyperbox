@@ -16,6 +16,9 @@ bool hyperbox_app_install_translation(rust::Slice<const std::uint8_t> data);
 // Installs the Qt pack in `path`. False when the file is no pack.
 bool hyperbox_app_install_translation_file(const QString &path);
 
+// `text` in the language of the installed packs (context `Native`), or as it is. Any thread.
+rust::String hyperbox_app_translate(rust::Str text);
+
 // The system's languages, best first (`QLocale::system().uiLanguages()`).
 rust::Vec<rust::String> hyperbox_app_ui_languages();
 

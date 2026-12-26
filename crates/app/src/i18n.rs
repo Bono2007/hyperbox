@@ -28,6 +28,8 @@ mod ffi {
         fn hyperbox_app_install_translation(data: &[u8]) -> bool;
         /// Installs the pack in `path`, when it is a pack.
         fn hyperbox_app_install_translation_file(path: &QString) -> bool;
+        /// `text` from the packs' `Native` context, or as it is.
+        fn hyperbox_app_translate(text: &str) -> String;
         /// The system's languages, best first, as BCP 47 tags (`es-ES`, `es`, `en-US`).
         fn hyperbox_app_ui_languages() -> Vec<String>;
         /// The `language` key of the settings file's `[general]` group, or an empty string.
@@ -50,6 +52,12 @@ pub enum Choice {
     App,
     /// A capture or a test: `HYPERBOX_LANG` only.
     Explicit,
+}
+
+/// A word that Rust makes, in the chosen language; English with no pack. Add each word to
+/// `nativeWords` in `cpp/i18n.cpp`, where `tools/i18n.py update` finds it.
+pub fn tr(text: &str) -> String {
+    ffi::hyperbox_app_translate(text)
 }
 
 /// Installs the packs of the chosen language. Call after the QGuiApplication exists and before
@@ -165,6 +173,13 @@ mod tests {
         assert_eq!(layers("zh-Hant-TW"), ["zh", "zh_TW"]);
         assert_eq!(layers("sr_RS@latin"), ["sr", "sr_RS"]);
         assert_eq!(layers("PT-br"), ["pt", "pt_BR"]);
+    }
+
+    #[test]
+    fn a_word_with_no_pack_stays_english() {
+        for word in ["Inbox", "to %1", "Syncing…", ""] {
+            assert_eq!(tr(word), word);
+        }
     }
 
     #[test]
