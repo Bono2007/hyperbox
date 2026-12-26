@@ -117,11 +117,7 @@ impl CalDav {
     /// Keeps the calendars whose hrefs `discovered` names in `only` (a list), for a home that
     /// also holds the calendars a whole organization shares. Without the list: every calendar.
     pub fn with_only(mut self, discovered: &serde_json::Value) -> Self {
-        self.only = discovered["only"].as_array().map(|hrefs| {
-            (hrefs.iter())
-                .filter_map(|href| href.as_str().map(collection_key))
-                .collect()
-        });
+        self.only = only(discovered);
         self
     }
 
@@ -158,6 +154,19 @@ impl CalDav {
             .unwrap_or_else(|e| e.into_inner())
             .contains(&key)
     }
+}
+
+fn only(discovered: &serde_json::Value) -> Option<HashSet<String>> {
+    let hrefs = discovered["only"].as_array()?;
+    let keys = hrefs
+        .iter()
+        .filter_map(|href| href.as_str().map(collection_key));
+    Some(keys.collect())
+}
+
+/// Whether [`CalDav::with_only`] of `discovered` keeps the calendar `href`.
+pub fn is_chosen(discovered: &serde_json::Value, href: &str) -> bool {
+    only(discovered).is_none_or(|only| only.contains(&collection_key(href)))
 }
 
 fn collection_key(path: &str) -> String {

@@ -103,6 +103,7 @@ fn account_info_in(a: &Account, avatar_dir: Option<&std::path::Path>) -> Value {
         "mailPort": ports.0,
         "sendPort": ports.1,
         "calendar": a.calendar.is_some(),
+        "calendarPicker": crate::service::calendar_choice::can_choose(a),
         "help": { "settings": help.settings, "plans": help.plans },
         "syncWindow": SyncWindow::of(a).text(),
         "unified": crate::mailbox::in_unified(a),

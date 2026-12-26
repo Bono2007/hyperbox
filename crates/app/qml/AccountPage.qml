@@ -124,6 +124,8 @@ SettingsPage {
     property var archiveFacts: null
     // A folder chosen by its remote id; "" for Automatic.
     signal archiveFolderChosen(string id)
+    // "Choose…" of the Calendars row, where the account has `calendarPicker`.
+    signal calendarsClicked()
     // The choices: Automatic with the folder Hyperbox found, the chosen folder when it left the
     // server, then the account's folders. A name that two folders share shows the folder's path.
     readonly property var archiveOptions: {
@@ -381,6 +383,16 @@ SettingsPage {
                     options: root.archiveOptions
                     value: archiveRow.facts ? (archiveRow.facts.chosen?.id ?? "") : undefined
                     onActivated: v => { if (v !== value) root.archiveFolderChosen(v) }
+                }
+            }
+            SettingRow {
+                visible: root.account.calendarPicker === true
+                title: qsTr("Calendars")
+                description: qsTr("The server can also offer calendars that other people share. Choose the ones Hyperbox syncs.")
+                Button {
+                    objectName: "chooseCalendars"
+                    text: qsTr("Choose…")
+                    onClicked: root.calendarsClicked()
                 }
             }
         }

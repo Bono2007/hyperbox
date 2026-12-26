@@ -47,6 +47,7 @@ pub(crate) mod booking;
 pub mod bridge;
 pub(crate) mod caldav;
 pub(crate) mod calendar;
+pub(crate) mod calendar_choice;
 mod changes;
 mod file;
 mod gmail;

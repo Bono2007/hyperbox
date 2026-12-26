@@ -286,6 +286,21 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "archiveFoldersFound"]
         fn archive_folders_found(self: Pin<&mut MailService>, account: f64, json: QString);
+        /// Every calendar on the Account's server (`Service::server_calendars`). Answers with
+        /// `serverCalendarsFound`.
+        #[qinvokable]
+        #[cxx_name = "serverCalendars"]
+        fn server_calendars(self: &MailService, account: f64);
+        /// `json`: `{ calendars: [{ id, name, writable, chosen }] }`, or `{ error }`: `offline`,
+        /// `auth` or `failed`.
+        #[qsignal]
+        #[cxx_name = "serverCalendarsFound"]
+        fn server_calendars_found(self: Pin<&mut MailService>, account: f64, json: QString);
+        /// Syncs only these calendars of the Account (`json`: `[id, …]`, or `null` for every
+        /// one). Answers with `accountUpdated`.
+        #[qinvokable]
+        #[cxx_name = "chooseCalendars"]
+        fn choose_calendars(self: &MailService, account: f64, json: &QString);
         /// The icons of the library that match `query`, as JSON `[{name, label, path}]`: the
         /// suggested icons for an empty query (`account_icons::search`).
         #[qinvokable]
@@ -804,6 +819,37 @@ impl qobject::MailService {
             let _ = qt.queue(move |service| {
                 service.archive_folders_found(account, QString::from(json.as_str()));
             });
+        });
+    }
+
+    fn server_calendars(&self, account: f64) {
+        let qt = self.qt_thread();
+        let s = service();
+        s.spawn(async move {
+            let json = match s.server_calendars(AccountId(account as i64)).await {
+                Ok(calendars) => serde_json::json!({ "calendars": calendars }),
+                Err(e) => {
+                    log::warn!("the calendars on the server were not read: {e}");
+                    let error = match e {
+                        Error::Auth(_) => "auth",
+                        e if e.is_transient() => "offline",
+                        _ => "failed",
+                    };
+                    serde_json::json!({ "error": error })
+                }
+            }
+            .to_string();
+            let _ = qt.queue(move |service| {
+                service.server_calendars_found(account, QString::from(json.as_str()));
+            });
+        });
+    }
+
+    fn choose_calendars(&self, account: f64, json: &QString) {
+        let only = serde_json::from_str::<Option<Vec<String>>>(&json.to_string());
+        self.change_sending(account, move |s| async move {
+            let only = only.map_err(|_| Error::Invalid("This choice is not valid.".into()))?;
+            s.choose_calendars(AccountId(account as i64), only).await
         });
     }
 

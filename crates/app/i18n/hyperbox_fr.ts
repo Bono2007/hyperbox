@@ -194,6 +194,18 @@
         <translation>Chargement…</translation>
     </message>
     <message>
+        <source>Calendars</source>
+        <translation>Calendriers</translation>
+    </message>
+    <message>
+        <source>The server can also offer calendars that other people share. Choose the ones Hyperbox syncs.</source>
+        <translation>Le serveur peut aussi proposer des calendriers partagés par d’autres personnes. Choisissez ceux que Hyperbox synchronise.</translation>
+    </message>
+    <message>
+        <source>Choose…</source>
+        <translation>Choisir…</translation>
+    </message>
+    <message>
         <source>Sign-in</source>
         <translation>Connexion</translation>
     </message>
@@ -6122,6 +6134,65 @@
     <message>
         <source>Connect the %1 calendar</source>
         <translation>Connecter le calendrier %1</translation>
+    </message>
+</context>
+<context>
+    <name>CalendarChooser</name>
+    <message>
+        <source>Choose calendars</source>
+        <translation>Choisir les calendriers</translation>
+    </message>
+    <message>
+        <source>Hyperbox syncs the checked calendars of %1. The others stay on the server.</source>
+        <translation>Hyperbox synchronise les calendriers cochés de %1. Les autres restent sur le serveur.</translation>
+    </message>
+    <message>
+        <source>Loading…</source>
+        <translation>Chargement…</translation>
+    </message>
+    <message>
+        <source>Saving…</source>
+        <translation>Enregistrement…</translation>
+    </message>
+    <message>
+        <source>Try again</source>
+        <translation>Réessayer</translation>
+    </message>
+    <message>
+        <source>Save</source>
+        <translation>Enregistrer</translation>
+    </message>
+    <message>
+        <source>Search calendars</source>
+        <translation>Rechercher un calendrier</translation>
+    </message>
+    <message>
+        <source>Read only</source>
+        <translation>Lecture seule</translation>
+    </message>
+    <message>
+        <source>Hyperbox could not reach the server. Check your connection, then try again.</source>
+        <translation>Hyperbox n’a pas pu joindre le serveur. Vérifiez votre connexion, puis réessayez.</translation>
+    </message>
+    <message>
+        <source>The server did not accept the password of this account.</source>
+        <translation>Le serveur n’a pas accepté le mot de passe de ce compte.</translation>
+    </message>
+    <message>
+        <source>Hyperbox could not read the calendars. Try again.</source>
+        <translation>Hyperbox n’a pas pu lire les calendriers. Réessayez.</translation>
+    </message>
+    <message>
+        <source>The server has no calendars for this account.</source>
+        <translation>Le serveur n’a aucun calendrier pour ce compte.</translation>
+    </message>
+    <message>
+        <source>No calendar matches your search.</source>
+        <translation>Aucun calendrier ne correspond à votre recherche.</translation>
+    </message>
+    <message>
+        <source>%1 of %2 checked</source>
+        <translation>%1 sur %2 cochés</translation>
     </message>
 </context>
 <context>
