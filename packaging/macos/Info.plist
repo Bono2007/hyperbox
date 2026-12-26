@@ -6,6 +6,13 @@
 <dict>
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
+  <!-- The languages of the packs in crates/app/i18n. macOS gives an app a locale only in a language
+       it lists: without "fr", the dates of a French Mac are in English (en_FR). -->
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>en</string>
+    <string>fr</string>
+  </array>
   <key>CFBundleExecutable</key>
   <string>hyperbox</string>
   <key>CFBundleIconFile</key>
