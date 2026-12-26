@@ -58,6 +58,25 @@ async fn the_list_has_name_color_writable_and_sync_support() {
 }
 
 #[tokio::test]
+async fn only_the_chosen_calendars_are_listed() {
+    let fake = Arc::new(FakeCalDav::fastmail(FASTMAIL).await);
+    let service = discover(&fake, FASTMAIL).await;
+    let names = async |discovered| {
+        let client = client(&fake, FASTMAIL, &service).with_only(&discovered);
+        let calendars = client.calendars().await.unwrap();
+        calendars.into_iter().map(|c| c.name).collect::<Vec<_>>()
+    };
+
+    // The spelling of the path does not matter: an escaped "@", no slash at the end.
+    let personal = "/dav/calendars/user/lina%40fastmail.com/personal";
+    let gone = "/dav/calendars/user/lina@fastmail.com/gone/";
+    let chosen = serde_json::json!({ "only": [personal, gone] });
+    assert_eq!(names(chosen).await, ["Personal & family"]);
+    assert_eq!(names(serde_json::json!({ "quirks": {} })).await.len(), 3);
+    assert_eq!(names(serde_json::Value::Null).await.len(), 3);
+}
+
+#[tokio::test]
 async fn icloud_calendars_come_from_the_partition_host() {
     let fake = Arc::new(FakeCalDav::icloud("lina@icloud.com").await);
     let service = discover(&fake, "lina@icloud.com").await;

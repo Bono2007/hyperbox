@@ -72,6 +72,8 @@ pub struct CalDav {
     /// keyed by canonical collection path. Skips the doomed `REPORT sync-collection` probe on
     /// snapshots until a later calendar listing advertises support.
     no_sync_collection: Mutex<HashSet<String>>,
+    /// The only calendars to list, as [`collection_key`]s; `None` for all of the home.
+    only: Option<HashSet<String>>,
 }
 
 impl CalDav {
@@ -94,6 +96,7 @@ impl CalDav {
             address: String::new(),
             scheduling: OnceLock::new(),
             no_sync_collection: Mutex::new(HashSet::new()),
+            only: None,
         })
     }
 
@@ -109,6 +112,21 @@ impl CalDav {
     pub fn with_address(mut self, address: &str) -> Self {
         self.address = address.trim().to_owned();
         self
+    }
+
+    /// Keeps the calendars whose hrefs `discovered` names in `only` (a list), for a home that
+    /// also holds the calendars a whole organization shares. Without the list: every calendar.
+    pub fn with_only(mut self, discovered: &serde_json::Value) -> Self {
+        self.only = discovered["only"].as_array().map(|hrefs| {
+            (hrefs.iter())
+                .filter_map(|href| href.as_str().map(collection_key))
+                .collect()
+        });
+        self
+    }
+
+    fn lists(&self, href: &str) -> bool {
+        (self.only.as_ref()).is_none_or(|only| only.contains(&collection_key(href)))
     }
 
     /// The names of the account in an ORGANIZER: its user name and its address. An empty one
