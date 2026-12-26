@@ -8464,6 +8464,22 @@
 <context>
     <name>Format</name>
     <message>
+        <source>B</source>
+        <translation>o</translation>
+    </message>
+    <message>
+        <source>KB</source>
+        <translation>Ko</translation>
+    </message>
+    <message>
+        <source>MB</source>
+        <translation>Mo</translation>
+    </message>
+    <message>
+        <source>GB</source>
+        <translation>Go</translation>
+    </message>
+    <message>
         <source>%1 min</source>
         <translation>%1&#xa0;min</translation>
     </message>

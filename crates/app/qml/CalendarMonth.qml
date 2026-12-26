@@ -742,7 +742,7 @@ Item {
                 }
                 Label {
                     Layout.fillWidth: true; Layout.leftMargin: 17; Layout.bottomMargin: 12; style: Theme.text.title
-                    text: dayList.anchorCell ? Format.locale.toString(dayList.anchorCell.date, "dddd, MMMM d") : ""
+                    text: dayList.anchorCell ? Format.locale.toString(dayList.anchorCell.date, Format.pattern("dddd, MMMM d")) : ""
                 }
                 Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.line }
                 ListView {

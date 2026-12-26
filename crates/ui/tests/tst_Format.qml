@@ -58,6 +58,19 @@ Item {
         Format.locale = Qt.locale("de_DE")
         const german = Format.mailTime(at(2025, 11, 2, 12, 0), now)
         check(german.startsWith("2.") || german.startsWith("2 "), "de_DE: day first, got " + german)
+        // Every written-out date takes that order; English keeps its own, in every region.
+        const patterns = ["MMM d", "MMMM d", "MMM d, yyyy", "ddd, MMM d", "dddd, MMMM d", "ddd, MMM d, yyyy", "dddd, MMMM d, yyyy"]
+        const frenchPatterns = ["d MMM", "d MMMM", "d MMM yyyy", "ddd d MMM", "dddd d MMMM", "ddd d MMM yyyy", "dddd d MMMM yyyy"]
+        const french = Qt.locale("fr_FR")
+        patterns.forEach((pattern, i) => {
+            for (const name of ["en_US", "en_GB"])
+                check(Format.pattern(pattern, Qt.locale(name)) === pattern, name + " keeps " + pattern)
+            const got = Format.pattern(pattern, french)
+            check(got === frenchPatterns[i], "fr_FR " + pattern + ": want " + frenchPatterns[i] + ", got " + got)
+            check(Format.pattern(got, french) === got, "a pattern in order stays: " + got)
+        })
+        const written = french.toString(new Date(2026, 10, 9, 12), Format.pattern("dddd, MMMM d, yyyy", french))
+        check(written === "lundi 9 novembre 2026", "a date in French, got " + written)
         Format.locale = english
 
         Format.now = now

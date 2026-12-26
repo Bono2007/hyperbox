@@ -198,7 +198,7 @@ Surface {
             Label {
                 style: Theme.text.heading
                 font.pixelSize: Theme.px(13)
-                text: root.picked ? Format.locale.toString(root.picked.date, "dddd, MMM d") : qsTr("No free times in %1").arg(Format.locale.toString(root.month, "MMMM"))
+                text: root.picked ? Format.locale.toString(root.picked.date, Format.pattern("dddd, MMM d")) : qsTr("No free times in %1").arg(Format.locale.toString(root.month, "MMMM"))
             }
             GridLayout {
                 Layout.fillWidth: true

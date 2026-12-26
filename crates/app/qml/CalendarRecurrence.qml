@@ -229,7 +229,7 @@ ColumnLayout {
                 visible: root.ending === "until"
                 variant: "ghost"
                 size: "sm"
-                text: Format.locale.toString(root.until, "MMM d, yyyy")
+                text: Format.locale.toString(root.until, Format.pattern("MMM d, yyyy"))
                 onClicked: { endPicker.active = true; endPicker.item.openAt(root.until) }
             }
         }

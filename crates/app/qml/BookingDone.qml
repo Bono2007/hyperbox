@@ -32,7 +32,7 @@ FocusScope {
     function offText() {
         const dates = Object.keys(schedule?.overrides ?? {}).filter(d => !(schedule.overrides[d] ?? []).length).sort()
         if (!dates.length) return ""
-        const names = dates.map(d => Format.locale.toString(new Date(d + "T12:00:00"), "MMM d"))
+        const names = dates.map(d => Format.locale.toString(new Date(d + "T12:00:00"), Format.pattern("MMM d")))
         return " " + (names.length > 1 ? qsTr("%1 are off.").arg(names.slice(0, -1).join(", ") + qsTr(" and ") + names[names.length - 1])
             : qsTr("%1 is off.").arg(names[0]))
     }

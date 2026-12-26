@@ -96,8 +96,9 @@ ColumnLayout {
     }
 
     function name(person) { return person ? person.name || person.email : "" }
-    // "2 PM", "2:30 PM".
+    // "2 PM", "2:30 PM"; another language keeps its own clock ("14:30").
     function clock(date) {
+        if (!Format.locale.name.startsWith("en")) return date.toLocaleTimeString(Format.locale, Locale.ShortFormat)
         return Format.locale.toString(date, date.getMinutes() === 0 ? "h AP" : "h:mm AP")
     }
     // "2–3 PM", "11 AM–12 PM": the AM or PM shows once when both ends share it.
@@ -110,16 +111,16 @@ ColumnLayout {
     }
     function weekly(c) { return c.rrule.length === 1 && /FREQ=WEEKLY/.test(c.rrule[0]) && !/BYDAY=[^;]*,/.test(c.rrule[0]) }
     function when(c, start, end) {
-        if (c.allDay) return qsTr("%1 · All day").arg(new Date(c.startDate + "T12:00:00").toLocaleDateString(Format.locale, "dddd, MMMM d"))
+        if (c.allDay) return qsTr("%1 · All day").arg(new Date(c.startDate + "T12:00:00").toLocaleDateString(Format.locale, Format.pattern("dddd, MMMM d")))
         const time = span(start, end, "–")
         if (weekly(c)) return qsTr("%1s · %2").arg(start.toLocaleDateString(Format.locale, "dddd")).arg(time)
-        return start.toLocaleDateString(Format.locale, "dddd, MMMM d") + " · " + time
+        return start.toLocaleDateString(Format.locale, Format.pattern("dddd, MMMM d")) + " · " + time
     }
     function repeat(c, start) {
         if (c.rrule.length === 0) return ""
         if (weekly(c)) return qsTr("Every %1 from %2").arg(start.toLocaleDateString(Format.locale, "dddd"))
-            .arg(start.toLocaleDateString(Format.locale, "MMMM d"))
-        return qsTr("Repeats from %1").arg(start.toLocaleDateString(Format.locale, "MMMM d"))
+            .arg(start.toLocaleDateString(Format.locale, Format.pattern("MMMM d")))
+        return qsTr("Repeats from %1").arg(start.toLocaleDateString(Format.locale, Format.pattern("MMMM d")))
     }
     function invited(c, verb) {
         const who = "**" + name(c.organizer) + "**"
@@ -179,7 +180,7 @@ ColumnLayout {
             Object.assign(clash, { cols: 2, col: 1 })
         }
         const events = c.method === "cancel" ? others : others.concat([mine])
-        return { agenda: { day: start.toLocaleDateString(Format.locale, "ddd, MMM d"), from, to, px: clash ? 44 : 36, events }, clash }
+        return { agenda: { day: start.toLocaleDateString(Format.locale, Format.pattern("ddd, MMM d")), from, to, px: clash ? 44 : 36, events }, clash }
     }
     function state(c, day, now) {
         switch (c.kind) {

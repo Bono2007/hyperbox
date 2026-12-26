@@ -110,18 +110,18 @@ CalendarPopover {
             const start = new Date(e.startDate + "T12:00:00")
             const last = new Date(e.endDate + "T12:00:00")
             last.setDate(last.getDate()-1)
-            const dates = start.toLocaleDateString(locale, "dddd, MMMM d")
-                + (last > start ? " – " + last.toLocaleDateString(locale, "MMM d") : "")
+            const dates = start.toLocaleDateString(locale, Format.pattern("dddd, MMMM d"))
+                + (last > start ? " – " + last.toLocaleDateString(locale, Format.pattern("MMM d")) : "")
             return qsTr("%1 · All day").arg(dates)
         }
         const start = new Date(e.startMs), end = new Date(e.endMs)
-        const endDay = start.toDateString() === end.toDateString() ? "" : end.toLocaleDateString(locale, "MMM d") + " "
+        const endDay = start.toDateString() === end.toDateString() ? "" : end.toLocaleDateString(locale, Format.pattern("MMM d")) + " "
         const format = MailService.nowMs > 0 ? "h:mm AP" : locale.timeFormat(Locale.ShortFormat)
         let from = locale.toString(start, format)
         const to = locale.toString(end, format)
         const suffix = to.match(/\s+(AM|PM)$/i)
         if (!endDay && suffix && from.endsWith(suffix[0])) from = from.slice(0, -suffix[0].length)
-        return start.toLocaleDateString(locale, "dddd, MMMM d") + " · " + from + "–" + endDay + to
+        return start.toLocaleDateString(locale, Format.pattern("dddd, MMMM d")) + " · " + from + "–" + endDay + to
     }
 
     padding: 0

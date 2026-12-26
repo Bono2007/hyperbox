@@ -28,7 +28,7 @@ ColumnLayout {
         for (const ranges of weekly) for (const r of ranges) out.push(BookingKit.clock(r[0]), BookingKit.clock(r[1]))
         return out
     }
-    function dateText(day) { return Format.locale.toString(new Date(day + "T12:00:00"), "ddd, MMM d") }
+    function dateText(day) { return Format.locale.toString(new Date(day + "T12:00:00"), Format.pattern("ddd, MMM d")) }
     Button { id: widestTime; visible: false; size: "sm"; variant: "tonal"; text: root.widest(root.times, timeFont) }
     readonly property real timeWidth: widestTime.implicitWidth
     readonly property real dateWidth: Math.ceil(dateFont.advanceWidth(widest(Object.keys(schedule.overrides ?? {}).map(dateText), dateFont)))

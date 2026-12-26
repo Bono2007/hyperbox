@@ -701,7 +701,7 @@ Window {
         target: window.mailOpen ? Booking : null
         function onNotice(summary, start, booking) {
             if (!window.lookingAtMail || !shell.item) return
-            const when = start ? " · " + Format.locale.toString(new Date(start), "ddd, MMM d") + ", "
+            const when = start ? " · " + Format.locale.toString(new Date(start), Format.pattern("ddd, MMM d")) + ", "
                 + Format.locale.toString(new Date(start), Format.locale.timeFormat(Locale.ShortFormat)) : ""
             const open = () => booking ? window.openBookingAt("bookings", booking) : window.openSettingsSection(qsTr("Booking"))
             if (window.displayingCalendar && !window.settingsOpen) calendar.item.bookingNotice(summary + when, open)
