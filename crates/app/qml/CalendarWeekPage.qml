@@ -686,6 +686,14 @@ FocusScope {
         scope = accountScope < 0 ? "" : "a:" + accountScope
         request("scope")
     }
+    function toggleCalendar(key) {
+        const hide = !hiddenCalendars.includes(key)
+        visibility.toggleCalendar(key)
+        // A calendar chosen by name shows even when hidden. Return to the rail's scope.
+        if (!hide || scope !== key) return
+        scope = accountScope < 0 ? "" : "a:" + accountScope
+        request("calendars")
+    }
     function clockText(minute, axis) {
         const value = new Date(2000, 0, 1, 0, minute)
         let format = demoMode ? "h:mm AP" : Format.locale.timeFormat(Locale.ShortFormat).replace(/\s*t+$/, "")
@@ -741,6 +749,8 @@ FocusScope {
                                     : {id: "remove", label: qsTr("Remove from my calendar"), icon: "trash", danger: true})
         return actions
     }
+    // The delete key of a Mac laptop sends Backspace.
+    function isDeleteKey(event) { return event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace }
     function invokeEventAction(action, anchor, point, occurrence) {
         if (!occurrence || creating || editing || actionPanel.item?.visible) return
         if (action === "open") { showDetails(anchor, occurrence, point); return }
@@ -954,7 +964,7 @@ FocusScope {
             if (event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier)) {
                 root.showMenu(entry, occurrence)
                 event.accepted = true
-            } else if (event.key === Qt.Key_Delete && occurrence.editable) {
+            } else if (root.isDeleteKey(event) && occurrence.editable) {
                 root.invokeEventAction("delete", entry, null, occurrence)
                 event.accepted = true
             }
@@ -1002,7 +1012,7 @@ FocusScope {
         }
         onDateRequested: date => { root.closeNavigation(root.activationReason()); root.selectDate(date) }
         onScopeRequested: key => { root.closeNavigation(root.activationReason()); root.chooseScope(key) }
-        onCalendarToggled: key => visibility.toggleCalendar(key)
+        onCalendarToggled: key => root.toggleCalendar(key)
         onShowOnlyRequested: key => visibility.showOnly(key)
         onAccountToggled: key => visibility.toggleAccount(key)
         onCalendarColorChosen: (key, choice) => root.weekModel.setCalendarColor(key, choice)

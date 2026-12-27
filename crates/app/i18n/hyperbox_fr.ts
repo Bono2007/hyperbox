@@ -2894,11 +2894,11 @@
     </message>
     <message>
         <source>Downloading a file</source>
-        <translation>Téléchargement d’un fichier</translation>
+        <translation type="vanished">Téléchargement d’un fichier</translation>
     </message>
     <message>
         <source>Editing an image</source>
-        <translation>Modification d’une image</translation>
+        <translation type="vanished">Modification d’une image</translation>
     </message>
     <message>
         <source>%1 is working</source>
@@ -13777,6 +13777,41 @@
         <translation>Quitter Hyperbox</translation>
     </message>
     <message>
+        <source>Reading</source>
+        <translation>Lecture</translation>
+    </message>
+    <message>
+        <source>Mark as read</source>
+        <translation>Marquer comme lu</translation>
+    </message>
+    <message>
+        <source>A thread stays unread until you mark it as read.</source>
+        <translation>Un fil reste non lu jusqu’à ce que vous le marquiez comme lu.</translation>
+    </message>
+    <message>
+        <source>Hyperbox marks a thread as read when you open it.</source>
+        <translation>Hyperbox marque un fil comme lu quand vous l’ouvrez.</translation>
+    </message>
+    <message>
+        <source>Hyperbox marks a thread as read after you have it open for this long.</source>
+        <translation>Hyperbox marque un fil comme lu quand il est resté ouvert pendant cette durée.</translation>
+    </message>
+    <message>
+        <source>When opened</source>
+        <translation>À l’ouverture</translation>
+    </message>
+    <message numerus="yes">
+        <source>After %n seconds</source>
+        <translation>
+            <numerusform>Après %n seconde</numerusform>
+            <numerusform>Après %n secondes</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Manually</source>
+        <translation>Manuellement</translation>
+    </message>
+    <message>
         <source>Sender photos</source>
         <translation>Photos des expéditeurs</translation>
     </message>
@@ -14687,8 +14722,12 @@
         <translation>À propos</translation>
     </message>
     <message>
+        <source>Startup, reading, sender photos, updates and usage data</source>
+        <translation>Démarrage, lecture, photos des expéditeurs, mises à jour et données d’utilisation</translation>
+    </message>
+    <message>
         <source>Startup, sender photos, updates and usage data</source>
-        <translation>Démarrage, photos des expéditeurs, mises à jour et données d’utilisation</translation>
+        <translation type="vanished">Démarrage, photos des expéditeurs, mises à jour et données d’utilisation</translation>
     </message>
     <message>
         <source>Theme, style, layout, mail list and messages</source>
@@ -15526,7 +15565,7 @@
     <name>SignatureWindow</name>
     <message>
         <source>Downloading an image</source>
-        <translation>Téléchargement d’une image</translation>
+        <translation type="vanished">Téléchargement d’une image</translation>
     </message>
     <message>
         <source>Laying out the signature</source>
