@@ -2,7 +2,8 @@
 //! `myspell` folders in the XDG data folders, and the `Spelling` folders of macOS) and a bundled
 //! en_US, so spell check works on a system with none. The bundled one is SCOWL's en_US 2020.12.07,
 //! as packaged by wooorm/dictionaries (`dictionary-en`); its license is
-//! `dictionaries/en_US/LICENSE`.
+//! `dictionaries/en_US/LICENSE`. A bundled French one serves the systems that have none: the
+//! "Classique" dictionary of Grammalecte 7.7 (MPL 2.0, `dictionaries/fr/README.txt`).
 
 use std::path::{Path, PathBuf};
 
@@ -11,6 +12,10 @@ use crate::{Checker, Error};
 const BUNDLED_CODE: &str = "en_US";
 const BUNDLED_AFF: &[u8] = include_bytes!("../dictionaries/en_US/en_US.aff");
 const BUNDLED_DIC: &[u8] = include_bytes!("../dictionaries/en_US/en_US.dic");
+
+const FRENCH_CODE: &str = "fr";
+const FRENCH_AFF: &[u8] = include_bytes!("../dictionaries/fr/fr.aff");
+const FRENCH_DIC: &[u8] = include_bytes!("../dictionaries/fr/fr.dic");
 
 /// A dictionary that can be loaded: its language code ("en_US", "de_DE") and where it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +28,7 @@ pub struct Dictionary {
 enum Source {
     Files { aff: PathBuf, dic: PathBuf },
     Bundled,
+    BundledFrench,
 }
 
 /// The bundled en_US dictionary.
@@ -30,6 +36,13 @@ pub fn bundled() -> Dictionary {
     Dictionary {
         code: BUNDLED_CODE.into(),
         source: Source::Bundled,
+    }
+}
+
+fn bundled_french() -> Dictionary {
+    Dictionary {
+        code: FRENCH_CODE.into(),
+        source: Source::BundledFrench,
     }
 }
 
@@ -74,8 +87,8 @@ fn search_dirs_in(data_home: Option<PathBuf>, data_dirs: Option<&str>) -> Vec<Pa
     out
 }
 
-/// The dictionaries in `dirs` (the first of each code wins), and the bundled en_US when the
-/// system has none, sorted by code.
+/// The dictionaries in `dirs` (the first of each code wins), and the bundled en_US and French when
+/// the system has none, sorted by code. Any installed French one takes the place of the bundled one.
 pub fn installed(dirs: &[PathBuf]) -> Vec<Dictionary> {
     let mut out: Vec<Dictionary> = Vec::new();
     for dir in dirs {
@@ -95,6 +108,12 @@ pub fn installed(dirs: &[PathBuf]) -> Vec<Dictionary> {
     }
     if !out.iter().any(|d| d.code == BUNDLED_CODE) {
         out.push(bundled());
+    }
+    if !out
+        .iter()
+        .any(|d| d.code.split('_').next() == Some(FRENCH_CODE))
+    {
+        out.push(bundled_french());
     }
     out.sort_by(|a, b| a.code.cmp(&b.code));
     out
@@ -143,6 +162,7 @@ impl Dictionary {
     pub fn load(&self) -> Result<Checker, Error> {
         let (aff, dic) = match &self.source {
             Source::Bundled => (BUNDLED_AFF.to_vec(), BUNDLED_DIC.to_vec()),
+            Source::BundledFrench => (FRENCH_AFF.to_vec(), FRENCH_DIC.to_vec()),
             Source::Files { aff, dic } => {
                 let read = |path: &Path| {
                     std::fs::read(path).map_err(|e| Error(format!("{}: {e}", path.display())))
@@ -294,6 +314,50 @@ mod tests {
         assert!(french.is_correct("café"));
         assert!(!french.is_correct("cafe"));
         assert!(found[0].load().unwrap().is_correct("Grüß"));
+    }
+
+    #[test]
+    fn a_system_with_no_dictionary_checks_french() {
+        let found = installed(&[]);
+        let names: Vec<_> = found.iter().map(|d| d.code.clone()).collect();
+        assert_eq!(names, ["en_US", "fr"]);
+        assert_eq!(
+            default_language(Some("fr_FR"), &names).as_deref(),
+            Some("fr")
+        );
+        assert_eq!(
+            default_language(Some("ja_JP"), &names).as_deref(),
+            Some("en_US")
+        );
+
+        let mut french = found[1].load().unwrap();
+        let mut misses = |text| -> Vec<String> {
+            let misses = french.misspelled(text, &Default::default());
+            misses.into_iter().map(|m| m.word).collect()
+        };
+        let none: [&str; 0] = [];
+        assert_eq!(misses("Tu regarderas, j'ai peut-être tout compris !"), none);
+        assert_eq!(
+            misses("Aujourd’hui, l’école n’est pas fermée : où êtes-vous, cœur ?"),
+            none
+        );
+        assert_eq!(
+            misses("Un problemme de language"),
+            ["problemme", "language"]
+        );
+    }
+
+    #[test]
+    fn an_installed_french_dictionary_replaces_the_bundled_one() {
+        for code in ["fr", "fr_CA", "fr-FR"] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join(format!("{code}.aff")), "SET UTF-8\n").unwrap();
+            std::fs::write(dir.path().join(format!("{code}.dic")), "1\nmaison\n").unwrap();
+            let found = installed(&[dir.path().to_owned()]);
+            let names: Vec<_> = found.iter().map(|d| d.code.clone()).collect();
+            assert_eq!(names, ["en_US".to_owned(), code.replace('-', "_")]);
+            assert!(!found[1].load().unwrap().is_correct("école"));
+        }
     }
 
     #[test]
