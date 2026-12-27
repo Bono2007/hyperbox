@@ -200,8 +200,8 @@ QtObject {
     function time(iso) { return clockOf(new Date(iso)) }
     function clockOf(date) { return clock(date.getHours() * 60 + date.getMinutes()) }
     function minutesOf(date) { return date.getHours() * 60 + date.getMinutes() }
-    function day(iso) { return Format.locale.toString(new Date(iso), "ddd, MMM d") }
-    function dayLong(iso) { return Format.locale.toString(new Date(iso), "dddd, MMMM d") }
+    function day(iso) { return Format.locale.toString(new Date(iso), Format.pattern("ddd, MMM d")) }
+    function dayLong(iso) { return Format.locale.toString(new Date(iso), Format.pattern("dddd, MMMM d")) }
     // "Friday, November 13 · 3:00 – 3:20 PM"
     function when(start, end) {
         const a = new Date(start), b = new Date(end)

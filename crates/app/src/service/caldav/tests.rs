@@ -163,6 +163,95 @@ fn the_mail_password_turns_the_calendar_on() {
     assert!(names.iter().any(|n| n == "Holidays"), "{names:?}");
 }
 
+/// Only the chosen calendars sync, after a restart too, and the choice still offers every one. A
+/// first sync that was cut off does not go on with the calendars of the earlier choice.
+#[test]
+fn the_chosen_calendars_are_the_only_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecrets::new());
+    let id = save(dir.path(), &fastmail(), &secrets, PASSWORD);
+    let fake = Arc::new(block_on(FakeCalDav::fastmail(USER)));
+    let service = open(dir.path(), secrets.clone(), fake.clone());
+    let run = |s: &Service, only: Option<Vec<String>>| {
+        s.runtime.block_on(s.choose_calendars(id, only)).unwrap()
+    };
+    let offered = |s: &Service| -> Vec<(String, String, bool)> {
+        let list = s.runtime.block_on(s.server_calendars(id)).unwrap();
+        let text = |c: &serde_json::Value, key| c[key].as_str().unwrap().to_owned();
+        (list.as_array().unwrap().iter())
+            .map(|c| (text(c, "name"), text(c, "id"), c["chosen"] == true))
+            .collect()
+    };
+    let synced = |s: &Service| -> Vec<String> {
+        let source = s.backends.calendar(&s.account(id).unwrap()).unwrap();
+        let calendars = s.runtime.block_on(source.calendars()).unwrap();
+        calendars.into_iter().map(|c| c.name).collect()
+    };
+    assert!(
+        service
+            .runtime
+            .block_on(service.server_calendars(id))
+            .is_err()
+    );
+    service
+        .runtime
+        .block_on(service.connect_caldav_calendar(id, None))
+        .unwrap();
+    let all = offered(&service);
+    let names = |list: &[(String, String, bool)]| -> Vec<String> {
+        list.iter().map(|c| c.0.clone()).collect()
+    };
+    assert_eq!(names(&all), ["Holidays", "Personal & family", "Shared"]);
+    assert!(all.iter().all(|c| c.2));
+
+    let checkpoint = |s: &Service| {
+        s.runtime
+            .block_on(s.calendar_write(move |store| store.calendar_checkpoint(id)))
+            .unwrap()
+    };
+    service
+        .runtime
+        .block_on(service.calendar_write(move |store| {
+            let range = hyperbox_core::contract::calendar::CalendarRange {
+                start_ms: 0,
+                end_ms: 1,
+                start_date: "1970-01-01".into(),
+                end_date: "1970-01-02".into(),
+            };
+            let sync = store.begin_calendar_sync(id, range)?;
+            store.save_calendar_checkpoint(&hyperbox_core::contract::calendar::CalendarCheckpoint {
+                restarted: false,
+                published_cursor_expired: false,
+                sync,
+                updates: Vec::new(),
+                failed: Vec::new(),
+                index: 0,
+                revision: 0,
+                continuation: None,
+                seen: Default::default(),
+            })
+        }))
+        .unwrap();
+    assert!(checkpoint(&service).is_some());
+
+    run(&service, Some(vec![all[2].1.clone()]));
+    assert!(checkpoint(&service).is_none());
+    assert_eq!(synced(&service), ["Shared"]);
+    let quirks = &saved_calendar(&service, id).unwrap().discovered["quirks"];
+    assert_eq!(quirks["multiget_omits_missing"], true, "the quirks stay");
+    drop(service);
+
+    let service = open(dir.path(), secrets, fake);
+    assert_eq!(synced(&service), ["Shared"]);
+    let list = offered(&service);
+    assert_eq!(names(&list), ["Shared", "Holidays", "Personal & family"]);
+    assert_eq!(list.iter().filter(|c| c.2).count(), 1);
+    run(&service, Some(Vec::new()));
+    assert!(synced(&service).is_empty());
+    run(&service, None);
+    assert_eq!(synced(&service).len(), 3);
+}
+
 /// A mail password made for mail only: `Auth`, nothing saved. A wrong calendar password: the
 /// same. The right one turns the calendar on with `CalendarPassword`, kept in the keyring.
 #[test]

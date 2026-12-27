@@ -194,7 +194,7 @@ pub fn rows(folders: &[Folder]) -> Vec<Row> {
         .map(|&(key, label, icon, counted)| Row {
             key,
             folder: String::new(),
-            label: label.into(),
+            label: crate::i18n::tr(label),
             icon,
             depth: 0,
             counted,

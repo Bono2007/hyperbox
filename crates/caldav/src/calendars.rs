@@ -44,6 +44,9 @@ impl CalDav {
         Ok(dav::responses(&multistatus)
             .filter_map(|r| {
                 let (cal, advertised_sync) = calendar_with_reports(&self.home, r)?;
+                if !self.lists(&cal.href) {
+                    return None;
+                }
                 if let Some(supported) = advertised_sync {
                     self.record_sync_collection_support(&cal.href, supported);
                 }

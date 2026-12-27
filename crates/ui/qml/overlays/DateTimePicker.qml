@@ -252,7 +252,7 @@ Popover {
                     hoverEnabled: true
                     focusPolicy: Qt.NoFocus
                     Accessible.role: Accessible.Cell
-                    Accessible.name: control.dateLocale.toString(date, "dddd, MMMM d, yyyy")
+                    Accessible.name: control.dateLocale.toString(date, Format.pattern("dddd, MMMM d, yyyy", control.dateLocale))
                     Accessible.selected: chosen
 
                     onClicked: {
@@ -366,7 +366,7 @@ Popover {
         color: control.error !== "" ? Theme.danger : Theme.fgMuted
         wrapMode: Text.WordWrap
         text: control.error !== "" ? control.error
-            : qsTr("Sends %1 at %2.").arg(control.dateLocale.toString(control.day, "dddd, MMMM d")).arg(control.timeText(control.minutes))
+            : qsTr("Sends %1 at %2.").arg(control.dateLocale.toString(control.day, Format.pattern("dddd, MMMM d", control.dateLocale))).arg(control.timeText(control.minutes))
         Accessible.role: control.error !== "" ? Accessible.AlertMessage : Accessible.StaticText
     }
 

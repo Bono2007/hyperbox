@@ -342,7 +342,7 @@ SettingsPage {
                             if (!(s.overrides[d] ?? []).length && !out.includes(d)) out.push(d)
                     return out.sort()
                 }
-                readonly property var names: off.map(d => Format.locale.toString(new Date(d + "T12:00:00"), "MMM d"))
+                readonly property var names: off.map(d => Format.locale.toString(new Date(d + "T12:00:00"), Format.pattern("MMM d")))
                 objectName: "bookingOtherDates"
                 visible: !root.loading && off.length > 0
                 title: qsTr("Dates with other hours")

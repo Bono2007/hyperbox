@@ -2,6 +2,21 @@
 
 Every agent reads this file at the start. `AGENTS.md` points here. A rule that matters to more than one task goes here; a lesson about one area goes in that area's file in `docs/agents/` (see **Lessons**). Write each rule once, without history notes.
 
+## This fork (wins over everything below)
+This is `Bono2007/hyperbox`, a personal fork of `daedlock/hyperbox`. The rest of this file is upstream's and stays as upstream wrote it: change fork rules only in this section, so that upstream merges stay easy. Where the two differ, this section wins.
+
+- **Owner**: `Bono2007`, not Hossam. Every "owner's approval" below is theirs. Write to them in French. Code, comments, app text and docs stay in English, as upstream's.
+- **Remotes**: `origin` is the fork, `upstream` is daedlock's repo, for reading only. Never push, open a PR, an issue or a comment there unless the owner asks for that one.
+- **Small diff**: upstream changes many files each day. Put new code in new files where that is clean, touch as few upstream lines as possible, and never reformat, rename or reorder upstream code.
+- **Do a task**: work on a branch from `main`, in the checkout or in a worktree; `tools/slot.py` is optional. The owner decides when to commit, push and merge. A PR goes to the fork's `main` (`gh pr create -R Bono2007/hyperbox`). No auto-merge: the fork's CI has no Qt runner, so a PR that needs Qt waits for ever. Run `python3 tools/hb.py gate` locally and report its result.
+- **Get upstream's work**: `git fetch upstream`, then on a branch `sync/<date>` from `main`, `git merge upstream/main` (never rebase or squash: the next merge needs the history). Keep both sides' intent in a conflict, run the gate, and list for the owner what came in and each conflict. When upstream ships something the fork also has, propose to drop the fork's version.
+- **Take an open upstream PR early**: `git fetch upstream pull/<N>/head:upstream-pr-<N>`, read its whole diff first (it is not reviewed code), then merge it on its own branch. It can conflict later, if upstream merges it in another form.
+- **Updates**: the app takes its updates from the fork's releases, so that an official release never replaces the fork's changes. The address is in `crates/app/src/updater.rs` (`FEED`), `crates/app/src/updates.rs` (`LATEST`) and `crates/app/qml/UpdateStatus.qml` (`releasesUrl`). Keep these three after each upstream merge.
+- **Releases**: only when the owner asks. Never push upstream's tags to `origin` (no `--tags`, `--follow-tags` or `--mirror`): a `v*` tag there starts a release. Give the release workflow an exact `version`, higher than the installed one and not an upstream tag: the fork has no tags, so its automatic number starts at 0.0.1. Its AUR, Homebrew, Scoop and winget jobs publish upstream's packages: never give the fork their secrets.
+- **UI**: upstream's canvas is not ours. Before new UI, show the owner a short description or a mockup and wait for approval. Build it with the existing kit (`crates/ui`) and tokens.
+- **Does not apply here**: Plane, the design council, the claude.ai artifacts, `agent-env`, `hb-win` and the Windows server on Hetzner, `ssh mac-mini`, the landing page. Do not try to reach them.
+- **Disk**: run `tools/disk_clean.py --apply` only when the owner asks.
+
 ## Name and slogan
 - The product is **Hyperbox**. Write "Hyperbox" in sentences; lowercase `hyperbox` is the logo only. Domain `hyperbox.email`, app ID `email.hyperbox.Hyperbox`.
 - Only these external names keep the old name: the project folder (`~/code/projects/hushbox`), the D1 database `hushbox-booking`, the site repo `daedlock/hushbox-site` and the git history. Do not add the old name anywhere else.

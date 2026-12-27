@@ -57,7 +57,7 @@ RowLayout {
     CrossFadeLabel {
         Layout.minimumWidth: 0
         Layout.fillWidth: false
-        text: Format.locale.toString(bar.title, bar.titleMode === "day" ? "MMM d" : "MMMM")
+        text: Format.locale.toString(bar.title, bar.titleMode === "day" ? Format.pattern("MMM d") : "MMMM")
         style: Theme.text.title
         elide: Text.ElideRight
     }

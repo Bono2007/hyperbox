@@ -9,6 +9,7 @@ use hyperbox_core::contract::source::DraftMirror;
 use hyperbox_sync::{OutboxId, OutboxPreview};
 use serde::Serialize;
 
+use crate::i18n::tr;
 use crate::plain::Block;
 
 /// A thread opened in the reader.
@@ -129,7 +130,13 @@ pub fn reader(
             address: account.address.clone(),
             tone: account.tone,
         },
-        folders: shown.into_iter().map(|f| f.name.clone()).collect(),
+        folders: shown
+            .into_iter()
+            .map(|f| match f.role {
+                Some(FolderRole::Inbox) => tr("Inbox"),
+                _ => f.name.clone(),
+            })
+            .collect(),
         messages: thread
             .iter()
             .map(|(meta, body)| message_view(meta, body, account, folders, own))
@@ -167,7 +174,7 @@ pub fn message_view(
     MessageView {
         id: meta.id.0,
         from: if is_own(&meta.from, account) {
-            "You".into()
+            tr("You")
         } else {
             display_name(&meta.from)
         },
@@ -246,7 +253,7 @@ pub fn to_line(meta: &MessageMeta, account: &Account) -> String {
         .chain(&meta.cc)
         .map(|a| {
             if is_own(a, account) {
-                "you".to_string()
+                tr("you")
             } else {
                 first_name(a)
             }
@@ -255,7 +262,7 @@ pub fn to_line(meta: &MessageMeta, account: &Account) -> String {
     if names.is_empty() {
         String::new()
     } else {
-        format!("to {}", names.join(", "))
+        tr("to %1").replace("%1", &names.join(", "))
     }
 }
 

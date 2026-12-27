@@ -47,7 +47,7 @@ Item {
     }
     function group(name) { return find(side, i => i.lift !== undefined && i.text === name && i.visible) }
     function clickHead(group, modifiers = Qt.NoModifier) {
-        input.mouseClick(group.head, 20, group.head.height / 2, Qt.LeftButton, modifiers, -1)
+        input.mouseClick(group.head, 50, group.head.height / 2, Qt.LeftButton, modifiers, -1)
     }
     function quoteButton() { return find(reply, i => i.objectName === "quoteFold") }
     StepDriver {

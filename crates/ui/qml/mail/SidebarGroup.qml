@@ -31,6 +31,8 @@ ColumnLayout {
     property string iconPath
     property string letter
     property url avatar
+    // Takes the place of the account's mark: the calendar panel's check.
+    property Component mark: null
     property bool open: false
     property bool animate: true
     // Mail: the unread mail in the folders under the head, shown while closed.
@@ -217,7 +219,9 @@ ColumnLayout {
             Item {
                 implicitWidth: 15
                 implicitHeight: 15
+                Loader { anchors.centerIn: parent; sourceComponent: root.mark }
                 AccountMark {
+                    visible: !root.mark
                     anchors.centerIn: parent
                     tone: root.tone
                     glyph: root.iconPath !== "" || root.letter !== ""

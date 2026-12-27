@@ -130,7 +130,7 @@ Item {
     // may change before the answer comes.
     property string fixing
     // Something here wants the keyboard: Esc and the mail's keys stay here.
-    readonly property bool busy: adding || fileShown || removeDialog.visible || agentPage.removeDialog.visible
+    readonly property bool busy: adding || fileShown || removeDialog.visible || calendarChooser.visible || agentPage.removeDialog.visible
         || accountDrag.active
         || stack.currentItem === keyboardPage && keyboardPage.wantsEsc
         || stack.currentItem === bookingPage && bookingPage.busy
@@ -149,6 +149,7 @@ Item {
     readonly property alias accountDrag: accountDrag
     readonly property alias accountPage: accountPage
     readonly property alias removeDialog: removeDialog
+    readonly property alias calendarChooser: calendarChooser
     readonly property alias toast: toast
     readonly property alias stack: stack
     readonly property alias listPage: listPage
@@ -384,7 +385,14 @@ Item {
         function onArchiveFoldersFound(account, json) {
             if (account === root.accountId) accountPage.archiveFacts = JSON.parse(json)
         }
+        function onServerCalendarsFound(account, json) {
+            if (account === calendarChooser.accountId) calendarChooser.found(JSON.parse(json))
+        }
         function onAccountUpdated(account, error) {
+            if (account === calendarChooser.accountId && calendarChooser.saving) {
+                calendarChooser.saving = false
+                if (error === "") calendarChooser.close()
+            }
             if (account === root.accountId) root.requestArchive(false)
             if (account === root.importingFor) {
                 root.importingFor = -1
@@ -1454,6 +1462,10 @@ Item {
         }
         onUnifiedToggled: on => MailService.setAccountUnified(root.account.id, on)
         onArchiveFolderChosen: id => MailService.setArchiveFolder(root.account.id, id)
+        onCalendarsClicked: {
+            calendarChooser.accountId = root.account.id
+            calendarChooser.start(root.account.name)
+        }
         iconSearch: query => JSON.parse(MailService.searchIcons(query))
         onSenderNameSaved: name => MailService.setSenderName(root.account.id, name)
         onIdentitySaved: (address, name) => MailService.saveIdentity(root.account.id, address, name)
@@ -2088,6 +2100,13 @@ Item {
 
     // Says what is lost; Cancel has the focus, Ctrl Enter removes. "Open Outbox" closes the dialog
     // with no change.
+    CalendarChooser {
+        id: calendarChooser
+        property real accountId: -1
+        onRequested: MailService.serverCalendars(accountId)
+        onChosen: ids => MailService.chooseCalendars(accountId, JSON.stringify(ids))
+    }
+
     Dialog {
         id: removeDialog
         property int unsent: 0

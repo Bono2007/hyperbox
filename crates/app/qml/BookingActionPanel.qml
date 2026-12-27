@@ -120,7 +120,7 @@ ColumnLayout {
                     Layout.bottomMargin: 2
                     style: Theme.text.labelSm
                     color: Theme.fgMuted
-                    text: Format.locale.toString(new Date(day.modelData.date + "T12:00:00"), "ddd, MMM d")
+                    text: Format.locale.toString(new Date(day.modelData.date + "T12:00:00"), Format.pattern("ddd, MMM d"))
                 }
                 Repeater {
                     model: day.modelData.slots
@@ -169,7 +169,7 @@ ColumnLayout {
             loadingLabel: text
             text: root.mode === "cancel" ? qsTr("Cancel booking")
                 : root.mode === "ask" ? qsTr("Send request")
-                : root.picked ? qsTr("Move to %1 · %2").arg(Format.locale.toString(new Date(root.picked), "ddd, MMM d")).arg(BookingKit.time(root.picked))
+                : root.picked ? qsTr("Move to %1 · %2").arg(Format.locale.toString(new Date(root.picked), Format.pattern("ddd, MMM d"))).arg(BookingKit.time(root.picked))
                 : qsTr("Move")
             onClicked: root.confirm()
         }

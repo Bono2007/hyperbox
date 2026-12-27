@@ -85,7 +85,7 @@ T.Control {
         const d = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/)
         if (!d) return iso
         const day = new Date(Number(d[1]), Number(d[2]) - 1, Number(d[3]))
-        return day.toLocaleDateString(Format.locale, day.getFullYear() === new Date().getFullYear() ? "MMM d" : "MMM d, yyyy")
+        return day.toLocaleDateString(Format.locale, day.getFullYear() === new Date().getFullYear() ? Format.pattern("MMM d") : Format.pattern("MMM d, yyyy"))
     }
 
     implicitWidth: 396

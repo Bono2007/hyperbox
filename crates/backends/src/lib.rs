@@ -435,7 +435,13 @@ impl Backends {
                     ),
                 };
                 match CalDav::new(self.caldav_net(), credentials, home, quirks) {
-                    Ok(source) => Some(Arc::new(source.with_address(&account.address))),
+                    Ok(source) => {
+                        let mut source = source.with_address(&account.address);
+                        if let Some(calendar) = &account.calendar {
+                            source = source.with_only(&calendar.discovered);
+                        }
+                        Some(Arc::new(source))
+                    }
                     Err(e) => {
                         log::warn!("account {} cannot read its calendar: {e}", account.id.0);
                         None

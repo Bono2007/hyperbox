@@ -2108,7 +2108,7 @@ AppFrame {
             : root.searchState.busy ? root.searchedHere : root.searchStatus)
             : status.syncing ? qsTr("Syncing…")
             : root.problem !== null && root.problem.state === "busy" && root.problem.retryAt > 0
-                && status.viewStatus === "Waiting for the server"
+                && status.viewKey === "Waiting for the server"
             ? qsTr("%1 asks us to wait. Syncing goes on at %2.").arg(root.problem.name)
                 .arg(new Date(status.nextTryAt(root.problem, nextTryClock.now)).toLocaleTimeString(Format.locale, Locale.ShortFormat))
             : root.fixStatus !== "" ? root.fixStatus
@@ -2119,7 +2119,7 @@ AppFrame {
             ? qsTr("Hyperbox downloads message text in the background: %1 messages left.").arg(inbox.missingBodies.toLocaleString(Format.locale, "f", 0)) : ""
         footerTone: root.outboxView ? (root.outboxFailed > 0 ? "danger" : "")
             : !inbox.searching && root.fixStatus !== "" ? "danger"
-            : !inbox.searching && (status.viewStatus === "Offline" || status.viewStatus === "Sync failed") ? "warning" : ""
+            : !inbox.searching && (status.viewKey === "Offline" || status.viewKey === "Sync failed") ? "warning" : ""
         // The unread count is in the header; the footer counts threads ("1 of 16 threads" while
         // a Show only filter is on).
         footerEnd: root.scheduledView ? qsTr("%n scheduled", "", outboxRows.count)
@@ -2646,7 +2646,7 @@ AppFrame {
                 const m = replyTargetView
                 if (!m) return ""
                 const to = m.to?.[0]
-                const who = m.from !== "You" ? m.from : to ? (to.name || to.email.split("@")[0]) : ""
+                const who = m.from !== qsTranslate("Native", "You") ? m.from : to ? (to.name || to.email.split("@")[0]) : ""
                 return who.split(" ")[0]
             }
             Layout.fillWidth: true

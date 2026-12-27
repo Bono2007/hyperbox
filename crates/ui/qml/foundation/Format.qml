@@ -50,10 +50,16 @@ QtObject {
     // "Nov 5" or "Nov 2, 2025", with the locale's month names. English reads month first in
     // every region (the approved screens, en_GB); other languages follow their long date's order.
     function monthDay(date, withYear) {
-        const long = locale.dateFormat(Locale.LongFormat).replace(/d{3,}/g, "")
-        const dayFirst = !locale.name.startsWith("en") && long.indexOf("d") >= 0 && long.indexOf("d") < long.indexOf("M")
-        const format = dayFirst ? (withYear ? "d MMM yyyy" : "d MMM") : (withYear ? "MMM d, yyyy" : "MMM d")
-        return locale.toString(date, format)
+        return locale.toString(date, pattern(withYear ? "MMM d, yyyy" : "MMM d"))
+    }
+
+    // An English date pattern ("dddd, MMMM d, yyyy") in the order of `language` (`locale` unless
+    // given): "dddd d MMMM yyyy" where its long date puts the day first.
+    function pattern(english, language) {
+        const target = language ?? locale
+        const long = target.dateFormat(Locale.LongFormat).replace(/d{3,}/g, "")
+        const dayFirst = !target.name.startsWith("en") && long.indexOf("d") >= 0 && long.indexOf("d") < long.indexOf("M")
+        return dayFirst ? english.replace(/^(d{3,}), /, "$1 ").replace(/(M{3,}) d\b/, "d $1").replace(", yyyy", " yyyy") : english
     }
 
     // A link as a tooltip shows it: in full up to 90 characters; longer ones (tracking links)
@@ -88,7 +94,7 @@ QtObject {
 
     // A file size as "84 KB" (1 KB = 1024 bytes), with a no-break space before the unit.
     function size(bytes) {
-        const units = ["B", "KB", "MB", "GB"]
+        const units = [qsTr("B"), qsTr("KB"), qsTr("MB"), qsTr("GB")]
         let value = bytes
         let unit = 0
         while (value >= 1024 && unit < units.length - 1) {
