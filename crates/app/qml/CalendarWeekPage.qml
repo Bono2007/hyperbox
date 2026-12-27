@@ -289,7 +289,13 @@ FocusScope {
     }
     property bool scrollToNow: false
     property string scope: ""
-    property var hiddenCalendars: []
+    CalendarVisibility {
+        id: visibility
+        accounts: root.accounts
+        scope: root.scope
+        onHiddenTextChanged: if (root.ready) root.request("calendars")
+    }
+    readonly property alias hiddenCalendars: visibility.hidden
     // The accounts of the range on the screen. A new range most often has the same accounts: the
     // list stays the same object then, so the palette, the notices and the sidebar do not build
     // every event color and row again on each step.
@@ -680,19 +686,6 @@ FocusScope {
         scope = accountScope < 0 ? "" : "a:" + accountScope
         request("scope")
     }
-    // Shows only this calendar of its account; when it is already the only one, all of them again.
-    function showOnly(key) {
-        const others = (accounts.find(a => a.calendars.some(c => c.key === key))?.calendars ?? [])
-            .map(c => c.key).filter(k => k !== key)
-        const alone = !hiddenCalendars.includes(key) && others.every(k => hiddenCalendars.includes(k))
-        hiddenCalendars = alone ? hiddenCalendars.filter(k => !others.includes(k))
-            : [...hiddenCalendars.filter(k => k !== key && !others.includes(k)), ...others]
-        request("calendars")
-    }
-    function toggleCalendar(key) {
-        hiddenCalendars = hiddenCalendars.includes(key) ? hiddenCalendars.filter(k => k !== key) : [...hiddenCalendars, key]
-        request("calendars")
-    }
     function clockText(minute, axis) {
         const value = new Date(2000, 0, 1, 0, minute)
         let format = demoMode ? "h:mm AP" : Format.locale.timeFormat(Locale.ShortFormat).replace(/\s*t+$/, "")
@@ -1009,8 +1002,9 @@ FocusScope {
         }
         onDateRequested: date => { root.closeNavigation(root.activationReason()); root.selectDate(date) }
         onScopeRequested: key => { root.closeNavigation(root.activationReason()); root.chooseScope(key) }
-        onCalendarToggled: key => root.toggleCalendar(key)
-        onShowOnlyRequested: key => root.showOnly(key)
+        onCalendarToggled: key => visibility.toggleCalendar(key)
+        onShowOnlyRequested: key => visibility.showOnly(key)
+        onAccountToggled: key => visibility.toggleAccount(key)
         onCalendarColorChosen: (key, choice) => root.weekModel.setCalendarColor(key, choice)
         bookingView: root.bookingView
         onBookingRequested: view => root.openBooking(view)

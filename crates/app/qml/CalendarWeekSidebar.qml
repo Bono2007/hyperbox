@@ -79,6 +79,8 @@ Rectangle {
     // The selected off row was clicked again: its Connect.
     signal connectRequested(string key)
     signal calendarToggled(string key)
+    // The check of an account: all its calendars, off or on.
+    signal accountToggled(string key)
     signal showOnlyRequested(string key)
     // The person's color for a calendar: "server", "account" or a hue index (CalendarColorMenu).
     signal calendarColorChosen(string key, string choice)
@@ -165,6 +167,32 @@ Rectangle {
     readonly property color fillSelected: island ? Theme.surfaceSelected : Theme.navSelected
     readonly property color fillPressed: island ? Theme.surfacePressed : Theme.navPressed
 
+    component CalendarCheck: Checkbox {
+        id: visibilityCheck
+        required property var shade
+        background: Rectangle {
+            implicitWidth: 13; implicitHeight: 13; radius: Theme.radiusXs
+            color: visibilityCheck.shownOn ? visibilityCheck.shade.bar : "transparent"
+            border.width: 1.5; border.color: visibilityCheck.shade.bar
+            Behavior on color { ColorAnimation { duration: Theme.duration.fast * Theme.motionScale } }
+            FocusRing { visible: visibilityCheck.visualFocus; radius: parent.radius }
+        }
+        contentItem: Item {
+            implicitWidth: 10; implicitHeight: 10
+            Icon {
+                name: "check"; size: 10; stroke: 3
+                opacity: visibilityCheck.checked ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: Theme.duration.fast * Theme.motionScale } }
+                color: visibilityCheck.shade.onBar
+            }
+            Rectangle {
+                anchors.centerIn: parent
+                width: 7; height: 2; radius: 1
+                visible: visibilityCheck.mixed && !visibilityCheck.checked
+                color: visibilityCheck.shade.onBar
+            }
+        }
+    }
     // One calendar: its check in its color, its name, and its menu on hover. The row's fill spans
     // the check and the name, as the CalendarList row: hover, pressed, selected and an open menu.
     component CalendarRow: Rectangle {
@@ -186,24 +214,10 @@ Rectangle {
             anchors { left: parent.left; right: parent.right; leftMargin: calendarRow.indent }
             spacing: 3
             // The calendar's color: its server color or the person's pick, else the account shade.
-            Checkbox {
-                id: visibilityCheck
+            CalendarCheck {
                 checked: !side.hiddenCalendars.includes(calendarRow.modelData.key)
                 text: qsTr("Show %1 in the calendar").arg(calendarRow.modelData.name)
-                readonly property var shade: side.paletteData.eventColors(calendarRow.accountData.tone, calendarRow.modelData.shade, calendarRow.modelData.key)
-                background: Rectangle {
-                    implicitWidth: 13; implicitHeight: 13; radius: Theme.radiusXs
-                    color: visibilityCheck.checked ? visibilityCheck.shade.bar : "transparent"
-                    border.width: 1.5; border.color: visibilityCheck.shade.bar
-                    Behavior on color { ColorAnimation { duration: Theme.duration.fast * Theme.motionScale } }
-                    FocusRing { visible: visibilityCheck.visualFocus; radius: parent.radius }
-                }
-                contentItem: Icon {
-                    name: "check"; size: 10; stroke: 3
-                    opacity: visibilityCheck.checked ? 1 : 0
-                    Behavior on opacity { NumberAnimation { duration: Theme.duration.fast * Theme.motionScale } }
-                    color: visibilityCheck.shade.onBar
-                }
+                shade: side.paletteData.eventColors(calendarRow.accountData.tone, calendarRow.modelData.shade, calendarRow.modelData.key)
                 onClicked: side.calendarToggled(calendarRow.modelData.key)
             }
             NavRow {
@@ -381,6 +395,18 @@ Rectangle {
                             tone: account.modelData.tone
                             open: side.openGroups.includes(modelData.key)
                             readonly property int shown: modelData.calendars.filter(c => !side.hiddenCalendars.includes(c.key)).length
+                            mark: modelData.calendars.length ? accountCheck : null
+                            Component {
+                                id: accountCheck
+                                CalendarCheck {
+                                    checkable: false
+                                    checked: account.shown === account.modelData.calendars.length
+                                    mixed: account.shown > 0 && !checked
+                                    text: qsTr("Show %1 in the calendar").arg(account.modelData.name)
+                                    shade: side.paletteData.eventColors(account.modelData.tone, 1, "")
+                                    onClicked: side.accountToggled(account.modelData.key)
+                                }
+                            }
                             tip: qsTr("%1: %2 of %3 calendars shown").arg(modelData.name).arg(shown).arg(modelData.calendars.length)
                             swatches: modelData.calendars.map(c => ({
                                 color: side.paletteData.eventColors(modelData.tone, c.shade, c.key).bar,

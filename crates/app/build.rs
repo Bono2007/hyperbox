@@ -154,6 +154,7 @@ fn main() {
                     "qml/AccountPage.qml",
                     "qml/AccountPassword.qml",
                     "qml/CalendarChooser.qml",
+                    "qml/CalendarVisibility.qml",
                     "qml/AccountStyleChoice.qml",
                     "qml/ChoiceCards.qml",
                     "qml/LayoutPreview.qml",
