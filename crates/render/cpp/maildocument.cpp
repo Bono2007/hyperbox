@@ -697,6 +697,8 @@ void MailDocument::applyLayout(const LayoutResultPtr& result)
         m_imagesDropped = false;
         m_restoreDue = false;
         m_texturesStale = true;
+        // Before `shelve`: the images stay until the sync has made the textures of this drawing.
+        m_nodesDirty = true;
         for (const QUrl& url : result->wanted) m_wanted.insert(url.toString());
         requestImages();
         // On the shelf meanwhile (its body let go while this laid out): the caches go, as they
@@ -734,7 +736,6 @@ void MailDocument::applyLayout(const LayoutResultPtr& result)
                                   << " text measures " << result->measureNs / 1000000 << " ms): " << m_html.size() << " chars, "
                                   << m_drawing->ops.size() << " ops, " << job.width << " px wide, " << result->height
                                   << " px tall, scale " << result->fit;
-        m_nodesDirty = true;
         update();
     }
     // The layout that waited starts now, not at the next polish: the width it needs is here.
@@ -881,14 +882,18 @@ QSGNode* MailDocument::updatePaintNode(QSGNode* old, UpdatePaintNodeData*)
                 textColor = op.color;
                 parent->appendChildNode(text);
             }
-            int selectionStart = -1, selectionEnd = -1;
+            // Qt names the last argument a count and reads it as the last selected letter (6.12:
+            // QSGInternalTextNode::doAddTextLayout): a count painted a selection that starts inside
+            // the run short by the letters before it, or not at all.
+            int selectionStart = -1, selectionLast = -1;
             const int index = int(i);
             if (hasSelection() && index >= m_selectionStart && index <= m_selectionEnd) {
                 selectionStart = index == m_selectionStart ? m_selectionStartChar : 0;
                 const int end = index == m_selectionEnd ? m_selectionEndChar : op.text.length();
-                selectionEnd = end - selectionStart;
+                selectionLast = end - 1;
+                if (selectionLast < selectionStart) selectionStart = selectionLast = -1;
             }
-            text->addTextLayout(op.rect.topLeft(), op.layout.get(), selectionStart, selectionEnd);
+            text->addTextLayout(op.rect.topLeft(), op.layout.get(), selectionStart, selectionLast);
             break;
         }
         case HtmlContainer::Op::ClipPush: {
@@ -1142,12 +1147,13 @@ void MailDocument::mousePressEvent(QMouseEvent* event)
     forceActiveFocus(Qt::MouseFocusReason);
     m_pressPoint = event->position();
     m_pressed = hitText(p);
-    m_dragging = false;
+    m_dragging = m_fingerMoved = false;
     const bool triple = m_sinceDoubleClick.isValid()
         && m_sinceDoubleClick.elapsed() < QGuiApplication::styleHints()->mouseDoubleClickInterval()
         && (event->position() - m_doubleClickPoint).manhattanLength() < QGuiApplication::styleHints()->mouseDoubleClickDistance();
     m_sinceDoubleClick.invalidate();
     if (triple && m_pressed.run >= 0) {
+        holdFinger(event);
         m_unit = Unit::Paragraph;
         std::tie(m_anchorFrom, m_anchorTo) = unitAround(m_pressed, m_unit);
         setSelection(m_anchorFrom, m_anchorTo);
@@ -1183,8 +1189,9 @@ void MailDocument::mouseDoubleClickEvent(QMouseEvent* event)
     m_doubleClickPoint = event->position();
     m_pressPoint = event->position();
     m_pressed = hitText(toPage(event->position()));
-    m_dragging = false;
+    m_dragging = m_fingerMoved = false;
     if (m_pressed.run >= 0) {
+        holdFinger(event);
         m_unit = Unit::Word;
         std::tie(m_anchorFrom, m_anchorTo) = unitAround(m_pressed, m_unit);
         setSelection(m_anchorFrom, m_anchorTo);
@@ -1195,6 +1202,12 @@ void MailDocument::mouseDoubleClickEvent(QMouseEvent* event)
 void MailDocument::mouseMoveEvent(QMouseEvent* event)
 {
     if (!m_document || !(event->buttons() & Qt::LeftButton)) return;
+    // A finger scrolls what the page is in, which takes it over only after some pixels: it selects
+    // nothing, and once it moved it is no tap. After two or three taps it selects, as the mouse does.
+    if (m_unit == Unit::Letter && event->device()->type() == QInputDevice::DeviceType::TouchScreen) {
+        if ((event->position() - m_pressPoint).manhattanLength() >= QGuiApplication::styleHints()->startDragDistance()) m_fingerMoved = true;
+        return;
+    }
     if (!m_dragging && (event->position() - m_pressPoint).manhattanLength() < 4) return;
     setDragging(true);
     emit selectionDragged(event->position().x(), event->position().y());
@@ -1202,12 +1215,26 @@ void MailDocument::mouseMoveEvent(QMouseEvent* event)
     event->accept();
 }
 
+// The page keeps a finger that selects, or the reader takes it as soon as it moves up or down.
+void MailDocument::holdFinger(const QMouseEvent* event)
+{
+    setKeepMouseGrab(event->device()->type() == QInputDevice::DeviceType::TouchScreen);
+}
+
+// Something else took the pointer: no release comes.
+void MailDocument::mouseUngrabEvent()
+{
+    setKeepMouseGrab(false);
+    setDragging(false);
+}
+
 void MailDocument::mouseReleaseEvent(QMouseEvent* event)
 {
+    setKeepMouseGrab(false);
     if (!m_document || event->button() != Qt::LeftButton) return;
     // A drag selects; it is not a click on what is under the pointer at the end. Neither is a
     // double or a triple click, nor Shift and a click.
-    if (!m_dragging && m_unit == Unit::Letter && !hasSelection()) {
+    if (!m_dragging && !m_fingerMoved && m_unit == Unit::Letter && !hasSelection()) {
         const QPointF p = toPage(event->position());
         litehtml::position::vector boxes;
         m_document->on_lbutton_up(float(p.x()), float(p.y()), float(p.x()), float(p.y()), boxes);

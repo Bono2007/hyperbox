@@ -46,6 +46,8 @@ curl -fsSL https://hyperbox.email/install.sh | sh
 
 <sub>Linux x86_64 and aarch64 (beta) · macOS on Apple silicon and Intel · the app updates itself · `sh -s -- --uninstall` removes it · Windows: below</sub>
 
+Want new features and fixes first? Try the [nightly build](docs/install.md#nightly-builds).
+
 <details>
 <summary><b>Arch Linux</b></summary>
 <br>
@@ -171,7 +173,7 @@ More: [launcher install](docs/install.md#install-a-source-build-for-your-user) �
     <td valign="top"><b>Private by design</b><br>No scripts in mail, remote images blocked until you allow them, tokens in the system keyring.</td>
   </tr>
   <tr>
-    <td valign="top"><b>At home on your desktop</b><br>Your desktop's accent color, light and dark mode, 10 themes, native Wayland, a tray icon on Linux and Windows, a menu bar item on macOS.</td>
+    <td valign="top"><b>At home on your desktop</b><br>Your desktop's accent color, light and dark mode, 11 themes, native Wayland, a tray icon on Linux and Windows, a menu bar item on macOS.</td>
     <td valign="top"><b>Every action has a key</b><br><kbd>Ctrl</kbd>+<kbd>K</kbd> opens the command palette, and <kbd>?</kbd> shows every shortcut.</td>
   </tr>
 </table>
@@ -200,7 +202,7 @@ More: [launcher install](docs/install.md#install-a-source-build-for-your-user) �
     <td width="50%">
       <img src="docs/images/dark-settings.png#gh-dark-mode-only" alt="Appearance settings: mode, layout, motion and the themes.">
 <img src="docs/images/light-settings.png#gh-light-mode-only" alt="Appearance settings: mode, layout, motion and the themes.">
-      <p align="center"><b>Appearance.</b> Your desktop's colors or one of 10 themes, in three layouts.</p>
+      <p align="center"><b>Appearance.</b> Your desktop's colors or one of 11 themes, in three layouts.</p>
     </td>
   </tr>
 </table>
@@ -238,7 +240,7 @@ Most others show mail in a browser engine. Hyperbox lays it out with [litehtml](
 | --- | --- | --- | --- |
 | Gmail and Google Workspace | Google sign-in or app password | IMAP, SMTP | Google Calendar |
 | Outlook.com and Microsoft 365 | Microsoft sign-in | IMAP, SMTP or Microsoft Graph | Microsoft Graph |
-| Fastmail | Fastmail sign-in or app password | IMAP, SMTP | CalDAV |
+| Fastmail | Fastmail sign-in, or app password | JMAP with push; IMAP and SMTP with an app password | CalDAV |
 | iCloud | App password | IMAP, SMTP | CalDAV |
 | Yahoo, AOL, Zoho, GMX, WEB.DE, Yandex | App password | IMAP, SMTP | CalDAV |
 | Proton Mail | [Proton Mail Bridge](https://proton.me/mail/bridge) password | IMAP, SMTP through Bridge | — |
@@ -271,9 +273,9 @@ Press <kbd>?</kbd> in the app to see every shortcut. Settings › Keyboard chang
 <summary><b>Usage data: what Hyperbox sends</b></summary>
 <br>
 
-Anonymous usage data shows which features people use and what breaks. Never your mail.
+Anonymous usage data shows which features people use and what breaks. Never your mail. Hyperbox tells you before it sends anything.
 
-**Turn it off:** Settings › General › Send anonymous usage data. With `DO_NOT_TRACK=1` or `HYPERBOX_NO_ANALYTICS=1`, Hyperbox sends nothing at all. Debug builds and `--demo` send nothing.
+**Turn it off:** "See more" on the welcome page, or Settings › General › Send anonymous usage data. Hyperbox then sends one count with no install ID, and nothing more. With `DO_NOT_TRACK=1` or `HYPERBOX_NO_ANALYTICS=1`, Hyperbox sends nothing at all. Debug builds and `--demo` send nothing.
 
 **It sends:**
 - the app version, the system (OS, version, architecture, desktop, screen scale, GPU maker);
@@ -317,6 +319,14 @@ I paid for the audit with my own money. An authorized lab tests Hyperbox's sourc
 Hyperbox is free and open source, and it always will be. I build it alone, with no investors and no ads. If Hyperbox makes your mail a little better, a donation gives me more time to work on it: new features, faster fixes, and the costs of keeping it running. Every donation helps, big or small. Thank you!
 
 <a href="https://paypal.me/hossamsaraya"><img src="https://img.shields.io/badge/Donate%20with%20PayPal-5a49f0?style=for-the-badge&logo=paypal&logoColor=white" alt="Donate with PayPal" height="40"></a>
+
+## Contributors
+
+A lot of what works in Hyperbox works because someone here fixed it. They got stuck IMAP and Outlook accounts syncing again, made the trackpad scroll right on macOS, and made attachments open on Windows. Save as PDF came from them too. Thank you, all of you!
+
+<a href="https://github.com/daedlock/hyperbox/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=daedlock/hyperbox" alt="Photos of the people who contributed to Hyperbox">
+</a>
 
 ## Community and support
 

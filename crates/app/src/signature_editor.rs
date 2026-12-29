@@ -496,7 +496,7 @@ fn signature_html_images(sig: &Signature) -> Vec<String> {
 }
 
 /// Every image the signature shows: the logo and the ones in its HTML.
-fn image_urls(sig: &Signature) -> Vec<String> {
+pub(crate) fn image_urls(sig: &Signature) -> Vec<String> {
     let mut urls: Vec<String> = sig.fields.logo.iter().map(|l| l.url.clone()).collect();
     for url in signature_html_images(sig) {
         if !urls.contains(&url) {
@@ -738,7 +738,7 @@ impl qobject::SignatureEditor {
         let qt = self.qt_thread();
         let generation = self.rust().open_generation;
         crate::thread_reader::image_runtime().spawn(async move {
-            let Some(bytes) = crate::thread_reader::remote_image(&logo.url).await else {
+            let Some(bytes) = crate::signature_images::load(&logo.url).await else {
                 return;
             };
             let Ok(picked) = logo::read(bytes) else {
@@ -790,7 +790,7 @@ impl qobject::SignatureEditor {
         let qt = self.qt_thread();
         let generation = self.rust().open_generation;
         crate::thread_reader::image_runtime().spawn(async move {
-            let Some(bytes) = crate::thread_reader::remote_image(&url).await else {
+            let Some(bytes) = crate::signature_images::load(&url).await else {
                 return;
             };
             let _ = qt.queue(move |mut editor| {
@@ -1566,9 +1566,11 @@ async fn upload_bytes(bytes: Vec<u8>) -> Result<String, ()> {
         log::warn!("signature: no image host key: {e}");
     })?;
     let host = hyperbox_signature::HttpImageHost::new(&key).map_err(|_| ())?;
-    host.upload(bytes).await.map(|h| h.url).map_err(|e| {
+    let hosted = host.upload(bytes.clone()).await.map_err(|e| {
         log::info!("signature: the upload failed: {e}");
-    })
+    })?;
+    crate::signature_images::keep(&hosted.url, bytes).await;
+    Ok(hosted.url)
 }
 
 #[cfg(test)]

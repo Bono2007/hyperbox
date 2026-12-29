@@ -90,6 +90,7 @@ fn main() {
                     "qml/MailSidebarState.qml",
                     "qml/UpdateFlow.qml",
                     "qml/UpdateStatus.qml",
+                    "qml/UsageDataDialog.qml",
                     "qml/UsageSettings.qml",
                     "qml/ReaderActions.qml",
                     "qml/ReaderState.qml",

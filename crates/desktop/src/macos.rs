@@ -9,4 +9,5 @@ pub mod language;
 pub mod network;
 pub mod open;
 pub mod power;
+pub(crate) mod sound;
 pub mod system;

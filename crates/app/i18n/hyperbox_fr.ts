@@ -262,6 +262,22 @@
         <translation>Compte Microsoft</translation>
     </message>
     <message>
+        <source>Fastmail account</source>
+        <translation>Compte Fastmail</translation>
+    </message>
+    <message>
+        <source>Signed in with Fastmail.</source>
+        <translation>Connecté avec Fastmail.</translation>
+    </message>
+    <message>
+        <source>Fastmail ended the sign-in. Mail, sending and calendar are paused until you sign in again.</source>
+        <translation>Fastmail a mis fin à la connexion. Le courrier, l’envoi et le calendrier sont en pause jusqu’à ce que vous vous reconnectiez.</translation>
+    </message>
+    <message>
+        <source>Fastmail ended the sign-in. Mail and sending are paused until you sign in again.</source>
+        <translation>Fastmail a mis fin à la connexion. Le courrier et l’envoi sont en pause jusqu’à ce que vous vous reconnectiez.</translation>
+    </message>
+    <message>
         <source>Signed in with Microsoft.</source>
         <translation>Connecté avec Microsoft.</translation>
     </message>
@@ -1296,6 +1312,18 @@
         <translation>Ajouter un compte</translation>
     </message>
     <message>
+        <source>Fastmail</source>
+        <translation>Fastmail</translation>
+    </message>
+    <message>
+        <source>Fastmail account found</source>
+        <translation>Compte Fastmail trouvé</translation>
+    </message>
+    <message>
+        <source>Continue with Fastmail</source>
+        <translation>Continuer avec Fastmail</translation>
+    </message>
+    <message>
         <source>Trust and connect</source>
         <translation>Approuver et connecter</translation>
     </message>
@@ -1340,6 +1368,10 @@
         <translation>Connectez-vous à Microsoft, puis revenez.</translation>
     </message>
     <message>
+        <source>Sign in to Fastmail, then come back.</source>
+        <translation>Connectez-vous à Fastmail, puis revenez ici.</translation>
+    </message>
+    <message>
         <source>Sign in to Google, then come back.</source>
         <translation>Connectez-vous à Google, puis revenez.</translation>
     </message>
@@ -1354,6 +1386,38 @@
     <message>
         <source>Continue in your browser</source>
         <translation>Continuez dans votre navigateur</translation>
+    </message>
+    <message>
+        <source>Checking your account</source>
+        <translation>Vérification de votre compte</translation>
+    </message>
+    <message>
+        <source>Fastmail signed you in. Hyperbox checks each part before it saves the account.</source>
+        <translation>Vous êtes connecté à Fastmail. Hyperbox vérifie chaque élément avant d’enregistrer le compte.</translation>
+    </message>
+    <message>
+        <source>Fastmail did not accept Hyperbox</source>
+        <translation>Fastmail n’a pas accepté Hyperbox</translation>
+    </message>
+    <message>
+        <source>Fastmail refused the browser sign-in for this device. Use an app password: it gives the same mail, sending and calendar.</source>
+        <translation>Fastmail a refusé la connexion par le navigateur pour cet appareil. Utilisez un mot de passe d’application&#xa0;: il donne le même accès au courrier, à l’envoi et au calendrier.</translation>
+    </message>
+    <message>
+        <source>Sign-in stopped</source>
+        <translation>Connexion interrompue</translation>
+    </message>
+    <message>
+        <source>The browser sign-in did not finish, so Hyperbox saved nothing. Sign in again when you are ready.</source>
+        <translation>La connexion par le navigateur n’a pas abouti&#xa0;: Hyperbox n’a rien enregistré. Reconnectez-vous quand vous serez prêt.</translation>
+    </message>
+    <message>
+        <source>You are offline</source>
+        <translation>Vous êtes hors ligne</translation>
+    </message>
+    <message>
+        <source>Hyperbox could not reach Fastmail. Connect to the internet, then try again.</source>
+        <translation>Hyperbox n’a pas pu joindre Fastmail. Connectez-vous à Internet, puis réessayez.</translation>
     </message>
     <message>
         <source>Google did not let Hyperbox sign in</source>
@@ -1492,6 +1556,10 @@
         <translation>Microsoft vous a connecté en tant que %1.</translation>
     </message>
     <message>
+        <source>Fastmail signed you in as %1.</source>
+        <translation>Vous êtes connecté à Fastmail en tant que %1.</translation>
+    </message>
+    <message>
         <source>Getting your mail</source>
         <translation>Récupération de vos messages</translation>
     </message>
@@ -1536,6 +1604,10 @@
         <translation>%1 comptes importés. Leurs messages se synchronisent depuis le serveur.</translation>
     </message>
     <message>
+        <source>Use an app password instead</source>
+        <translation>Utiliser plutôt un mot de passe d’application</translation>
+    </message>
+    <message>
         <source>Use the Google sign-in</source>
         <translation>Utiliser la connexion Google</translation>
     </message>
@@ -1550,6 +1622,14 @@
     <message>
         <source>Google client file (*.json)</source>
         <translation>Fichier client Google (*.json)</translation>
+    </message>
+    <message>
+        <source>Hyperbox collects anonymous usage data.</source>
+        <translation>Hyperbox collecte des données d’utilisation anonymes.</translation>
+    </message>
+    <message>
+        <source>See more</source>
+        <translation>En savoir plus</translation>
     </message>
     <message>
         <source>Found %1</source>
@@ -1608,8 +1688,16 @@
         <translation>Réglages publiés par %1</translation>
     </message>
     <message>
+        <source>Signed in as %1</source>
+        <translation>Connecté en tant que %1</translation>
+    </message>
+    <message>
         <source>Calendar</source>
         <translation>Calendrier</translation>
+    </message>
+    <message>
+        <source>Hyperbox could not read your calendars. Connect them later on the calendar page.</source>
+        <translation>Hyperbox n’a pas pu lire vos calendriers. Connectez-les plus tard depuis la page du calendrier.</translation>
     </message>
     <message>
         <source>1 calendar</source>
@@ -2025,11 +2113,11 @@
     </message>
     <message>
         <source>Hyperbox sends anonymous usage data, never your mail. You can turn it off in Settings.</source>
-        <translation>Hyperbox envoie des statistiques d’utilisation anonymes, jamais vos messages. Vous pouvez les désactiver dans les réglages.</translation>
+        <translation type="vanished">Hyperbox envoie des statistiques d’utilisation anonymes, jamais vos messages. Vous pouvez les désactiver dans les réglages.</translation>
     </message>
     <message>
         <source>What Hyperbox sends</source>
-        <translation>Ce qu’Hyperbox envoie</translation>
+        <translation type="vanished">Ce qu’Hyperbox envoie</translation>
     </message>
     <message>
         <source>Port</source>
@@ -3300,6 +3388,10 @@
         <translation>Les %1 conversations affichées sont sélectionnées.</translation>
     </message>
     <message>
+        <source>All %1 drafts in view are selected.</source>
+        <translation>Les %1 brouillons affichés sont sélectionnés.</translation>
+    </message>
+    <message>
         <source>Compose</source>
         <translation>Écrire</translation>
     </message>
@@ -3497,6 +3589,18 @@
     <message>
         <source>%1 and %2</source>
         <translation>%1 et %2</translation>
+    </message>
+    <message>
+        <source>Every draft in view</source>
+        <translation>Tous les brouillons affichés</translation>
+    </message>
+    <message>
+        <source>To %1</source>
+        <translation>À %1</translation>
+    </message>
+    <message>
+        <source>No recipients</source>
+        <translation>Aucun destinataire</translation>
     </message>
     <message>
         <source>Every thread in view</source>
@@ -7718,6 +7822,22 @@
         <translation>Brouillon supprimé</translation>
     </message>
     <message>
+        <source>%1 drafts discarded</source>
+        <translation>%1 brouillons supprimés</translation>
+    </message>
+    <message>
+        <source>%1, but Hyperbox could not discard %2</source>
+        <translation>%1, mais Hyperbox n’a pas pu en supprimer %2</translation>
+    </message>
+    <message>
+        <source>The draft is open or on its way, so Hyperbox did not discard it</source>
+        <translation>Le brouillon est ouvert ou en cours d’envoi&#xa0;: Hyperbox ne l’a pas supprimé</translation>
+    </message>
+    <message>
+        <source>%1 drafts are open or on their way, so Hyperbox did not discard them</source>
+        <translation>%1 brouillons sont ouverts ou en cours d’envoi&#xa0;: Hyperbox ne les a pas supprimés</translation>
+    </message>
+    <message>
         <source>Send this message?</source>
         <translation>Envoyer ce message&#xa0;?</translation>
     </message>
@@ -7808,6 +7928,14 @@
     <message>
         <source>Edit draft</source>
         <translation>Modifier le brouillon</translation>
+    </message>
+    <message>
+        <source>Hyperbox could not restore 1 draft</source>
+        <translation>Hyperbox n’a pas pu restaurer 1 brouillon</translation>
+    </message>
+    <message>
+        <source>Hyperbox could not restore %1 drafts</source>
+        <translation>Hyperbox n’a pas pu restaurer %1 brouillons</translation>
     </message>
     <message>
         <source>Hyperbox could not show the quoted text. Try again</source>
@@ -11227,6 +11355,10 @@
         <translation>Nouveautés</translation>
     </message>
     <message>
+        <source>Hyperbox is back to version %1</source>
+        <translation>Hyperbox est revenu à la version %1</translation>
+    </message>
+    <message>
         <source>Hyperbox %1 did not install</source>
         <translation>Hyperbox %1 n’a pas pu être installé</translation>
     </message>
@@ -12734,6 +12866,10 @@
         </translation>
     </message>
     <message>
+        <source>Copy code</source>
+        <translation>Copier le code</translation>
+    </message>
+    <message>
         <source>Pick threads from one account to move them.</source>
         <translation>Choisissez des conversations d’un seul compte pour les déplacer.</translation>
     </message>
@@ -12806,6 +12942,14 @@
         <translation>Supprimer le brouillon</translation>
     </message>
     <message>
+        <source>Open</source>
+        <translation>Ouvrir</translation>
+    </message>
+    <message>
+        <source>Discard drafts</source>
+        <translation>Supprimer les brouillons</translation>
+    </message>
+    <message>
         <source>Copy</source>
         <translation>Copier</translation>
     </message>
@@ -12844,6 +12988,10 @@
     <message>
         <source>Copy message ID</source>
         <translation>Copier l’identifiant du message</translation>
+    </message>
+    <message>
+        <source>Code copied</source>
+        <translation>Code copié</translation>
     </message>
     <message>
         <source>PDF documents (*.pdf)</source>
@@ -13129,6 +13277,21 @@
     </message>
 </context>
 <context>
+    <name>RowCode</name>
+    <message>
+        <source>Copy code %1</source>
+        <translation>Copier le code %1</translation>
+    </message>
+    <message>
+        <source>Copied</source>
+        <translation>Copié</translation>
+    </message>
+    <message>
+        <source>Copy code</source>
+        <translation>Copier le code</translation>
+    </message>
+</context>
+<context>
     <name>RowSwipe</name>
     <message>
         <source>Archive</source>
@@ -13396,6 +13559,14 @@
 </context>
 <context>
     <name>SelectionSummary</name>
+    <message>
+        <source>1 draft selected</source>
+        <translation>1 brouillon sélectionné</translation>
+    </message>
+    <message>
+        <source>%1 drafts selected</source>
+        <translation>%1 brouillons sélectionnés</translation>
+    </message>
     <message>
         <source>1 thread selected</source>
         <translation>1 conversation sélectionnée</translation>
@@ -13777,6 +13948,18 @@
         <translation>Quitter Hyperbox</translation>
     </message>
     <message>
+        <source>Sounds</source>
+        <translation>Sons</translation>
+    </message>
+    <message>
+        <source>Play sounds</source>
+        <translation>Émettre des sons</translation>
+    </message>
+    <message>
+        <source>For new mail, sent mail, mail that was not sent and calendar notifications.</source>
+        <translation>Pour les nouveaux messages, les messages envoyés, les échecs d’envoi et les notifications du calendrier.</translation>
+    </message>
+    <message>
         <source>Reading</source>
         <translation>Lecture</translation>
     </message>
@@ -13850,6 +14033,30 @@
     <message>
         <source>Updates</source>
         <translation>Mises à jour</translation>
+    </message>
+    <message>
+        <source>Version</source>
+        <translation>Version</translation>
+    </message>
+    <message>
+        <source>The newest features, every night. Can have bugs.</source>
+        <translation>Les dernières nouveautés, chaque nuit. Peut contenir des bugs.</translation>
+    </message>
+    <message>
+        <source>Hyperbox replaces this nightly version with a stable one.</source>
+        <translation>Hyperbox remplace cette version de nuit par une version stable.</translation>
+    </message>
+    <message>
+        <source>Tested updates, about once a week.</source>
+        <translation>Des mises à jour testées, environ une fois par semaine.</translation>
+    </message>
+    <message>
+        <source>Stable</source>
+        <translation>Stable</translation>
+    </message>
+    <message>
+        <source>Nightly</source>
+        <translation>Version de nuit</translation>
     </message>
     <message>
         <source>Check for updates automatically</source>
@@ -13929,7 +14136,11 @@
     </message>
     <message>
         <source>When you turn this off: one last event that says so, then nothing.</source>
-        <translation>Quand vous désactivez cette option&#xa0;: un dernier événement qui l’indique, puis plus rien.</translation>
+        <translation type="vanished">Quand vous désactivez cette option&#xa0;: un dernier événement qui l’indique, puis plus rien.</translation>
+    </message>
+    <message>
+        <source>When you turn this off: one count with no install ID, then nothing.</source>
+        <translation>Si vous désactivez cette option&#xa0;: un seul décompte, sans identifiant d’installation, puis plus rien.</translation>
     </message>
     <message>
         <source>Hyperbox stopped sending usage data</source>
@@ -14433,6 +14644,14 @@
     <message>
         <source>Problems that stop your mail still notify you.</source>
         <translation>Les problèmes qui bloquent vos messages vous sont toujours signalés.</translation>
+    </message>
+    <message>
+        <source>Sign-in codes</source>
+        <translation>Codes de connexion</translation>
+    </message>
+    <message>
+        <source>Show the code in the thread list and in a notification, even if you choose Mail from people.</source>
+        <translation>Afficher le code dans la liste des conversations et dans une notification, même si vous choisissez «&#xa0;Messages de personnes&#xa0;».</translation>
     </message>
     <message>
         <source>By account</source>
@@ -16795,6 +17014,10 @@
         <translation>Non lu. </translation>
     </message>
     <message>
+        <source>code %1</source>
+        <translation>code %1</translation>
+    </message>
+    <message>
         <source>. Not sent</source>
         <translation>. Non envoyé</translation>
     </message>
@@ -16939,6 +17162,14 @@
         <translation>La dernière vérification n’a pas abouti.</translation>
     </message>
     <message>
+        <source>Waiting for the next stable version</source>
+        <translation>En attente de la prochaine version stable</translation>
+    </message>
+    <message>
+        <source>The current one is too old for your mail data.</source>
+        <translation>La version actuelle est trop ancienne pour vos données de messagerie.</translation>
+    </message>
+    <message>
         <source>Hyperbox is up to date</source>
         <translation>Hyperbox est à jour</translation>
     </message>
@@ -17077,6 +17308,53 @@
     <message>
         <source>What is new in %1</source>
         <translation>Nouveautés de la version %1</translation>
+    </message>
+</context>
+<context>
+    <name>UsageDataDialog</name>
+    <message>
+        <source>Anonymous usage data</source>
+        <translation>Données d’utilisation anonymes</translation>
+    </message>
+    <message>
+        <source>It helps fix bugs and decide what to build next. Hyperbox sends:</source>
+        <translation>Elles aident à corriger les bugs et à choisir les prochaines fonctions. Hyperbox envoie&#xa0;:</translation>
+    </message>
+    <message>
+        <source>Done</source>
+        <translation>Terminé</translation>
+    </message>
+    <message>
+        <source>App version, system and country</source>
+        <translation>La version de l’application, le système et le pays</translation>
+    </message>
+    <message>
+        <source>Features and settings you use</source>
+        <translation>Les fonctions et réglages que vous utilisez</translation>
+    </message>
+    <message>
+        <source>Types of account you add, like Gmail</source>
+        <translation>Les types de compte que vous ajoutez, comme Gmail</translation>
+    </message>
+    <message>
+        <source>Crashes and errors</source>
+        <translation>Les plantages et les erreurs</translation>
+    </message>
+    <message>
+        <source>It is tied to a random ID, not to you. Your mail, contacts and searches are never sent. %1</source>
+        <translation>Elles sont liées à un identifiant aléatoire, pas à vous. Vos messages, contacts et recherches ne sont jamais envoyés. %1</translation>
+    </message>
+    <message>
+        <source>Privacy policy</source>
+        <translation>Politique de confidentialité</translation>
+    </message>
+    <message>
+        <source>It is tied to a random ID, not to you. Your mail, contacts and searches are never sent.</source>
+        <translation>Elles sont liées à un identifiant aléatoire, pas à vous. Vos messages, contacts et recherches ne sont jamais envoyés.</translation>
+    </message>
+    <message>
+        <source>Share usage data</source>
+        <translation>Partager les données d’utilisation</translation>
     </message>
 </context>
 <context>

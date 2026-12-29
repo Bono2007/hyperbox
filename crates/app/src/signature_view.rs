@@ -60,7 +60,9 @@ use hyperbox_core::contract::model::AccountId;
 use hyperbox_signature::Signature;
 
 use crate::service::service;
-use crate::signature_editor::preview::{self, IconCache};
+use crate::signature_editor::image_urls;
+use crate::signature_editor::preview::{self, IconCache, LocalLogo};
+use crate::signature_images;
 
 /// How many sent messages the search reads (as the signature window).
 const SENT_MESSAGES: usize = 30;
@@ -100,15 +102,21 @@ fn worker() -> &'static Mutex<mpsc::Sender<Work>> {
 }
 
 /// The preview page of `stored` on its paper. The text colour is the paper's ink, for a
-/// signature that sets none (the first form).
-pub(crate) fn preview_page(stored: &str, dark: bool, cache: &mut IconCache) -> String {
+/// signature that sets none (the first form). `images` gives the images at hand of the addresses
+/// it gets; the page asks for the others.
+pub(crate) fn preview_page(
+    stored: &str,
+    dark: bool,
+    cache: &mut IconCache,
+    images: impl FnOnce(Vec<String>) -> Vec<LocalLogo>,
+) -> String {
     let Some(sig) = serde_json::from_str(stored)
         .ok()
         .and_then(|v| Signature::from_stored(&v).ok())
     else {
         return String::new();
     };
-    let shown = preview::render_all(&sig, cache, &[]);
+    let shown = preview::render_all(&sig, cache, &images(image_urls(&sig)));
     let (page, ink) = if dark {
         (shown.dark, "#ececf1")
     } else {
@@ -154,7 +162,7 @@ impl qobject::SignatureView {
         let dark = self.dark;
         let qt = self.qt_thread();
         let work: Work = Box::new(move |cache| {
-            let page = preview_page(&stored, dark, cache);
+            let page = preview_page(&stored, dark, cache, signature_images::kept);
             let _ = qt.queue(move |mut view| {
                 if view.rust().generation == generation {
                     view.as_mut().set_html(QString::from(page.as_str()));
@@ -181,7 +189,7 @@ impl qobject::SignatureView {
             let waits: &[u64] = if hosted { &[0, 2, 5, 10] } else { &[0] };
             for &wait in waits {
                 tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
-                if let Some(bytes) = crate::thread_reader::remote_image(&target).await {
+                if let Some(bytes) = signature_images::load(&target).await {
                     let _ = qt.queue(move |view| {
                         view.image_ready(url, QByteArray::from(bytes.as_slice()))
                     });
@@ -241,8 +249,8 @@ mod tests {
             "fields": { "name": "Lina Haddad", "links": [{ "url": "github.com/lina" }] },
         })
         .to_string();
-        let light = preview_page(&designed, false, &mut cache);
-        let dark = preview_page(&designed, true, &mut cache);
+        let light = preview_page(&designed, false, &mut cache, |_| Vec::new());
+        let dark = preview_page(&designed, true, &mut cache, |_| Vec::new());
         for page in [&light, &dark] {
             assert!(page.contains("Lina Haddad"), "{page}");
             assert!(
@@ -256,12 +264,32 @@ mod tests {
         // The first form shows as it is (Custom), through the sanitizer.
         let first =
             serde_json::json!({"html": "<p><b>Hossam</b></p><script>x()</script>"}).to_string();
-        let page = preview_page(&first, true, &mut cache);
+        let page = preview_page(&first, true, &mut cache, |_| Vec::new());
         assert!(
             page.contains("<b>Hossam</b>") && !page.contains("script"),
             "{page}"
         );
-        assert_eq!(preview_page("null", false, &mut cache), "");
-        assert_eq!(preview_page("{\"v\": 9}", false, &mut cache), "");
+        // An image at hand is in the page: nothing is asked for.
+        let url = "https://example.com/logo.png";
+        let own = serde_json::json!({
+            "v": 2, "design": "custom", "html": format!("<img src=\"{url}\">"),
+        })
+        .to_string();
+        let page = preview_page(&own, false, &mut cache, |urls| {
+            assert_eq!(urls, [url]);
+            vec![LocalLogo {
+                url: url.into(),
+                data: preview::image_data_url(b"logo"),
+            }]
+        });
+        assert!(
+            page.contains("src=\"data:image/") && !page.contains(url),
+            "{page}"
+        );
+        assert_eq!(preview_page("null", false, &mut cache, |_| Vec::new()), "");
+        assert_eq!(
+            preview_page("{\"v\": 9}", false, &mut cache, |_| Vec::new()),
+            ""
+        );
     }
 }

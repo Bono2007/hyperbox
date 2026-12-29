@@ -47,8 +47,9 @@ AppFrame {
     // Settings › General › Mark as read: open | seconds | manual.
     property string markRead: "open"
     // How long a thread shows before it is marked read (ms); -1: only the person marks it. "open"
-    // waits longer than one key repeat, so the threads a held arrow key passes stay unread.
-    readonly property int readDelay: markRead === "manual" ? -1 : Number(markRead) * 1000 || 100
+    // waits longer than a quick press of J or an arrow key, so the threads passed on the way stay
+    // unread.
+    readonly property int readDelay: markRead === "manual" ? -1 : Number(markRead) * 1000 || 300
     // Settings › Advanced › Text editor (Main's `advancedSettings`), for the composers.
     property QtObject editorSettings: null
     signal editorSettingsRequested()
@@ -77,8 +78,9 @@ AppFrame {
     property Item appRail: null
     // The rail shows beside the shell, except on a narrow window's list and thread pages (S10).
     readonly property bool railShown: !compact || page === 0
-    // The rail's sidebar button: "Collapse sidebar" while the panel shows.
-    readonly property bool panelShown: docked ? sidebarExpanded : overlay.visible
+    // The rail's sidebar button: "Collapse sidebar" while the panel shows. In a narrow window the
+    // panel is the first page.
+    readonly property bool panelShown: compact ? page === 0 : docked ? sidebarExpanded : overlay.visible
     property int lastMailPage: 1
     // Settings opened from the rail give the focus back to the rail (Main.qml); from the mail,
     // to where it was.
@@ -164,19 +166,24 @@ AppFrame {
     // cursor and the open thread pane shows the summary; Enter opens the cursor's thread
     // (`openedThread`). With one page at a time there is no summary: the reader page shows only a
     // thread.
-    readonly property var selection: JSON.parse(inbox.selectionJson || "{}")
-    readonly property bool selecting: inbox.checkedCount > 0 && !draftsView
+    // In Drafts the rows are drafts, with their own checks (DraftListModel): `inbox` still holds
+    // threads that nobody sees there, and in the Outbox, so nothing may check those.
+    readonly property var checks: draftsView ? draftRows : inbox
+    readonly property bool canSelect: !outboxView
+    readonly property var selection: !canSelect ? ({}) : draftsView ? draftRows.selection : JSON.parse(inbox.selectionJson || "{}")
+    readonly property bool selecting: canSelect && checks.checkedCount > 0
     property real openedThread: -1
-    readonly property bool summaryWanted: selecting && openedThread !== currentThread
+    // Drafts has no open thread until a reply draft opens.
+    readonly property bool summaryWanted: selecting && (openedThread !== currentThread || (draftsView && currentThread < 0))
     readonly property bool showSummary: summaryWanted && !paged && paneOpen
     // The reader page: its thread is the target of the keys, whatever is checked.
     readonly property bool readerPaged: paged && page === 2
     // The thread the reader last showed: it comes back when the checks clear.
     property real heldThread: -1
-    onOpenedThreadChanged: if (openedThread >= 0) heldThread = openedThread
+    onOpenedThreadChanged: if (openedThread >= 0 && !draftsView) heldThread = openedThread
     onSelectingChanged: {
         if (selecting) {
-            heldThread = currentThread
+            heldThread = draftsView ? -1 : currentThread
             if (readerPaged) showPage(1)
             return
         }
@@ -245,6 +252,7 @@ AppFrame {
     // The composer's "Edit signature": the signature window for this From address.
     signal signatureWindowRequested(real account, int tone, string address, string name)
     signal mailRequested(int reason)
+    signal sendPressed()
     signal addAccount()
     // Opens Settings (Main.qml): the rail's settings button.
     signal openSettings(int reason)
@@ -267,8 +275,11 @@ AppFrame {
 
     // Apply the global preference to every mailbox.
     property bool searchOnServer: true
+    // Settings › Notifications › Sign-in codes.
+    property bool signInCodes: true
     ThreadListModel {
         id: inbox
+        codes: root.signInCodes
         // The first rows arrive after the first sync: open the newest Thread.
         onThreadCountChanged: if (!root.draftsView && !root.restoringMailbox && root.pendingThread < 0 && !searching && !root.searchReturn && list.currentIndex < 0 && threadCount > 0 && root.addedAccount === "" && root.viewing === null) list.currentIndex = 0
     }
@@ -403,24 +414,27 @@ AppFrame {
     // A bulk Archive, Delete, Move to Inbox or Move (ActionBar README "Motion"): the rows fade
     // together over duration-exit, then fold while the rows below close the gap over
     // duration-base, then leave. The cursor goes to the thread that comes back to the reader, or
-    // to the first row after them; the toast names the count.
+    // to the first row after them; the toast names the count. The checked drafts leave the same
+    // way (`kind` "drafts"), each row by its entryKey. `detail`: a move's { destination, name },
+    // and for drafts how many checked ones stay (`kept`).
     property var removal: null
-    function removeTogether(rows, kind, destination = -1, name = "") {
+    function removeTogether(rows, kind, detail = {}) {
         // A second action while rows still leave: the first ends at once, so neither is lost.
         if (removal) {
             endRemoval()
-            rows = rows.filter(r => inbox.rowOf(r.id) >= 0)
+            rows = rows.filter(r => checks.rowOf(r.id) >= 0)
             if (rows.length === 0) return
         }
         const ids = rows.map(r => r.id)
-        const at = ids.map(id => inbox.rowOf(id)).filter(i => i >= 0)
-        let next = !paged && paneOpen && inbox.rowOf(heldThread) >= 0 && !ids.includes(heldThread) ? heldThread : -1
-        for (let i = Math.max(...at) + 1; i < list.listView.count && next < 0; i++)
-            if (!ids.includes(inbox.threadId(i))) next = inbox.threadId(i)
-        for (let i = Math.min(...at) - 1; i >= 0 && next < 0; i--)
-            if (!ids.includes(inbox.threadId(i))) next = inbox.threadId(i)
-        removal = { rows, kind, destination, name, next }
-        list.leavingThreads = ids
+        const at = ids.map(id => checks.rowOf(id)).filter(i => i >= 0)
+        const idAt = i => kind === "drafts" ? draftRows.get(i).entryKey : inbox.threadId(i)
+        let next = kind !== "drafts" && !paged && paneOpen && inbox.rowOf(heldThread) >= 0 && !ids.includes(heldThread) ? heldThread : null
+        for (let i = Math.max(...at) + 1; i < list.listView.count && next === null; i++)
+            if (!ids.includes(idAt(i))) next = idAt(i)
+        for (let i = Math.min(...at) - 1; i >= 0 && next === null; i--)
+            if (!ids.includes(idAt(i))) next = idAt(i)
+        removal = Object.assign({ rows, kind, next }, detail)
+        list.leavingRows = ids
         fadeRows.restart()
     }
     Timer {
@@ -437,15 +451,21 @@ AppFrame {
     function finishRemoval() {
         const r = removal
         removal = null
+        if (r.kind === "drafts") {
+            compose.discardDrafts(r.rows, r.kept)
+            list.leavingRows = []
+            if (draftsView && r.next !== null) list.currentIndex = draftRows.rowOf(r.next)
+            return
+        }
         for (const row of r.rows) {
             if (r.kind === "archive") inbox.archive(row.id)
             else if (r.kind === "delete") inbox.trash(row.id)
             else if (r.kind === "inbox") inbox.moveTo(row.id, row.inboxId, row.inSpam ? row.spamId : row.inTrash ? row.trashId : actions.sourceFolder(row))
             else inbox.moveTo(row.id, r.destination, actions.sourceFolder(row))
         }
-        list.leavingThreads = []
+        list.leavingRows = []
         inbox.clearChecked()
-        if (r.next >= 0) list.currentIndex = inbox.rowOf(r.next)
+        if (r.next !== null) list.currentIndex = inbox.rowOf(r.next)
         if (r.kind === "archive" || r.kind === "delete") {
             const ids = r.rows.map(row => row.id)
             if (r.kind === "archive") offerUnarchive(ids)
@@ -558,23 +578,23 @@ AppFrame {
     KeyAction { action: "view.zoomOut"; enabled: root.listKeys && root.thread !== null; onActivated: pane.zoomTo(messageStack.stepZoom(-1)) }
     KeyAction { action: "view.zoomReset"; enabled: root.listKeys && root.thread !== null; onActivated: pane.zoomTo(1) }
     KeyAction { action: "mail.archive"; enabled: root.listKeys && root.currentThread >= 0; onActivated: root.archive() }
-    KeyAction { action: "mail.delete"; enabled: root.listKeys && (root.currentThread >= 0 || root.draftRowAimed); onActivated: root.trash() }
+    KeyAction { action: "mail.delete"; enabled: root.listKeys && (root.currentThread >= 0 || root.draftRowAimed || (root.draftsView && root.selecting)); onActivated: root.trash() }
     KeyAction { action: "mail.star"; enabled: root.listKeys && root.currentThread >= 0; onActivated: root.toggleStar() }
     KeyAction { action: "mail.toggleRead"; enabled: root.listKeys && root.currentThread >= 0; onActivated: root.markUnread() }
     KeyAction { action: "mail.move"; enabled: root.listKeys && root.currentThread >= 0; onActivated: actions.runCurrent("move") }
-    KeyAction { action: "mail.select"; enabled: root.listKeys && !root.draftsView && list.currentIndex >= 0; onActivated: inbox.toggleChecked(list.currentIndex) }
-    KeyAction { action: "mail.selectDown"; enabled: root.listKeys && !root.draftsView && list.currentIndex >= 0; onActivated: root.extendSelection(1) }
-    KeyAction { action: "mail.selectUp"; enabled: root.listKeys && !root.draftsView && list.currentIndex >= 0; onActivated: root.extendSelection(-1) }
-    // Ctrl A checks every thread only while the list has the focus: in the reader it selects the
+    KeyAction { action: "mail.select"; enabled: root.listKeys && root.canSelect && list.currentIndex >= 0; onActivated: root.checks.toggleChecked(list.currentIndex) }
+    KeyAction { action: "mail.selectDown"; enabled: root.listKeys && root.canSelect && list.currentIndex >= 0; onActivated: root.extendSelection(1) }
+    KeyAction { action: "mail.selectUp"; enabled: root.listKeys && root.canSelect && list.currentIndex >= 0; onActivated: root.extendSelection(-1) }
+    // Ctrl A checks every row only while the list has the focus: in the reader it selects the
     // mail's text, and in an editor it selects the text (a page takes no shortcut override).
-    KeyAction { action: "mail.selectAll"; enabled: root.listKeys && !root.draftsView && root.inside(root.Window.activeFocusItem, list); onActivated: inbox.checkAll() }
+    KeyAction { action: "mail.selectAll"; enabled: root.listKeys && root.canSelect && root.inside(root.Window.activeFocusItem, list); onActivated: root.checks.checkAll() }
     // Select all and Select unread of the command palette and the selection menu: the loaded
     // threads, wherever the focus is. The list then takes the focus, so the keys act on the
     // selection.
-    readonly property bool canSelectAll: !draftsView && !outboxView && list.listView.count > 0
-    readonly property bool canSelectUnread: canSelectAll && inbox.unreadRows > 0
+    readonly property bool canSelectAll: canSelect && list.listView.count > 0
+    readonly property bool canSelectUnread: canSelectAll && !draftsView && inbox.unreadRows > 0
     function selectAll() {
-        inbox.checkAll()
+        checks.checkAll()
         showSelected()
     }
     function selectUnread() {
@@ -588,7 +608,7 @@ AppFrame {
     // Enter opens the cursor's thread; the checks and the bar stay.
     KeyAction {
         action: "mail.open"
-        enabled: root.listKeys && root.showSummary && root.currentThread >= 0
+        enabled: root.listKeys && root.showSummary && !root.draftsView && root.currentThread >= 0
         onActivated: {
             root.openedThread = root.currentThread
             root.choose(root.currentThread)
@@ -599,7 +619,7 @@ AppFrame {
         const from = list.currentIndex
         const to = Math.max(0, Math.min(list.listView.count - 1, from + by))
         // The check comes first: the selection keeps the thread the reader shows.
-        inbox.checkRange(from, to)
+        checks.checkRange(from, to)
         list.currentIndex = to
     }
     KeyAction { action: "workspace.search"; enabled: root.mailKeys; onActivated: list.search.input.forceActiveFocus() }
@@ -651,8 +671,8 @@ AppFrame {
         // A popup sits in the window's overlay: it hides with the mail view (Settings, the
         // calendar) on its own, and shows again with the checks when the mail comes back.
         visible: root.mailContentActive && root.selecting && !root.readerPaged && !root.paletteOpen && !commands.opened && root.removal === null
-        count: inbox.checkedCount
-        place: root.mailbox === "trash" && root.folder === "" ? "trash"
+        count: root.checks.checkedCount
+        place: root.draftsView ? "drafts" : root.mailbox === "trash" && root.folder === "" ? "trash"
             : root.mailbox === "inbox" && root.folder === "" && !inbox.searching ? "inbox" : "folder"
         markLabel: root.selection.unread ? qsTr("Mark as read") : qsTr("Mark as unread")
         starLabel: root.selection.starred ? qsTr("Unstar") : qsTr("Star")
@@ -660,7 +680,7 @@ AppFrame {
         // Delete forever needs the engine's call.
         deleteBlocked: place === "trash" ? qsTr("Delete forever is not available yet.") : ""
         menuOpen: actions.menu.visible && actions.fromBar
-        onClearClicked: inbox.clearChecked()
+        onClearClicked: root.checks.clearChecked()
         onArchiveClicked: root.archive("selection_bar")
         onMoveClicked: actions.runCurrent("move", "selection_bar")
         onStarClicked: root.toggleStar("selection_bar")
@@ -675,12 +695,16 @@ AppFrame {
         id: compose
         onBookingSetupRequested: reply => root.bookingSetupFromReply(reply)
         onAnswering: root.readerUsed()
+        onSendPressed: root.sendPressed()
         onSignatureEditRequested: (account, tone, address, name) => root.signatureWindowRequested(account, tone, address, name)
         // Scheduled mail waits for its time, not for a quit: the quit warning leaves it out.
         outbox: JSON.parse(Composer.outboxJson).filter(m => !m.scheduled)
         canArchive: thread => actions.current?.id === thread && actions.current.inInbox && actions.current.canArchive
         onArchiveRequested: thread => inbox.archive(thread)
         onLeaving: root.endRemoval()
+        onDraftsTaken: (batch, keys) => draftRows.hide(batch, keys)
+        onDraftsSettled: (batch, stayed) => draftRows.settle(batch, stayed)
+        onDraftsReturned: batch => draftRows.giveBack(batch)
         // Undo of Send and archive: the thread is in the Inbox again and opens there.
         onArchiveUndone: thread => {
             MailService.unarchiveThread(thread)
@@ -938,6 +962,8 @@ AppFrame {
             if (!draftsView || (scope >= 0 && scope !== account)) go(account, "drafts", "")
             draftReaderThread = thread
         }
+        // Over the summary of the checked drafts, as a row's click in the other mailboxes.
+        if (selecting) openedThread = thread
         openReader()
         return true
     }
@@ -962,9 +988,7 @@ AppFrame {
     readonly property bool threadHasDraft: compose.replying || compose.replyLine !== null || draftCard !== null
     function discardDraft(via) {
         if (via === "shortcut" && draftRowAimed) {
-            const row = draftRows.get(list.currentIndex)
-            if (row.draftId) compose.discardDraft(row.draftId)
-            else compose.discardDraftMessage({ id: row.serverMessage, draft_key: "" })
+            discardDraftRow(draftRows.get(list.currentIndex).entryKey)
         } else if (compose.replying) {
             compose.discardReply()
         } else if (compose.replyLine) {
@@ -972,6 +996,30 @@ AppFrame {
         } else if (draftCard) {
             compose.discardDraftMessage(draftCard)
         }
+    }
+
+    // One Drafts row, by its DraftListModel entryKey: a menu can outlive its row's index.
+    function openDraftRow(key) {
+        const row = draftRows.entries.find(r => r.entryKey === key)
+        if (!row) return
+        draftReaderThread = -1
+        if (row.draftId) compose.resumeDraft(row.draftId)
+        else compose.editDraftMessage({ id: row.serverMessage, draft_key: "" })
+    }
+    function discardDraftRow(key) {
+        const row = draftRows.entries.find(r => r.entryKey === key)
+        if (!row) return
+        // Its row goes at once, as in a bulk discard. One that a composer holds is discarded there.
+        if (compose.canDiscard(row)) compose.discardDrafts([row])
+        else if (row.draftId) compose.discardDraft(row.draftId)
+        else compose.discardDraftMessage({ id: row.serverMessage, draft_key: "" })
+    }
+    // Every checked draft goes with one toast. One that stays keeps its check.
+    function discardChecked() {
+        const rows = draftRows.checkedRows()
+        const going = rows.filter(r => compose.canDiscard(r))
+        if (!going.length) compose.discardDrafts(rows)
+        else removeTogether(going.map(r => Object.assign({ id: r.entryKey }, r)), "drafts", { kept: rows.length - going.length })
     }
 
     // The words of the mailbox on screen: its title, and its empty state (reading.md "Mailboxes").
@@ -1015,6 +1063,7 @@ AppFrame {
         }
         actions.dismiss()
         inbox.clearChecked()
+        draftRows.clearChecked()
         scope = account
         mailbox = key
         folder = folderName
@@ -1945,7 +1994,7 @@ AppFrame {
             openedThread = -1
             if (readerPaged) showPage(1)
         }
-        else inbox.clearChecked()
+        else checks.clearChecked()
         list.listView.forceActiveFocus()
     }
     TapHandler {
@@ -2016,6 +2065,7 @@ AppFrame {
             status.askRefresh()
             root.scope < 0 ? MailService.retry() : MailService.retryAccount(root.scope)
         }
+        onCodeCopyRequested: code => root.messageStack.copyText(code)
         enabled: root.mailContentActive
         markAccounts: !listOptions.oneAccount && listOptions.group !== "account"
         accountMarks: {
@@ -2070,13 +2120,15 @@ AppFrame {
         }
         selecting: root.selecting
         contextThread: actions.outlinedThread
-        onToggleRequested: index => inbox.toggleChecked(index)
+        contextEntry: actions.outlinedDraft
+        onToggleRequested: index => root.checks.toggleChecked(index)
         onRangeRequested: (from, to) => {
-            inbox.checkRange(from, to)
+            root.checks.checkRange(from, to)
             list.currentIndex = to
         }
-        onCheckDragStarted: index => inbox.beginCheckDrag(index)
-        onCheckDragMoved: index => inbox.checkDragTo(index)
+        onCheckDragStarted: index => root.checks.beginCheckDrag(index)
+        onCheckDragMoved: index => root.checks.checkDragTo(index)
+        onRowMenuRequested: (index, anchor, x, y, keyboard) => actions.showDraft(draftRows.get(index), anchor, x, y, keyboard)
         onThreadMenuRequested: (id, anchor, x, y, keyboard) => actions.showThread(id, anchor, x, y, keyboard)
         // Within 100 px of the end, or no scrolling at all: 50 more (local first, then the
         // server), as in GNOME Geary.
@@ -2100,17 +2152,14 @@ AppFrame {
         onRowSwipeAction: (thread, action) => actions.request(thread, "action", null, 0, 0, false,
             ({ archive: "archiveKey", delete: "delete", read: "readKey" })[action], false, false, "row_swipe")
         plainRows: root.draftsView || root.outboxView
+        selectable: root.canSelect
         replyDraftThreads: draftRows.replyThreads
         sendRows: root.sendRows
         pendingTop: root.viewing !== null
         onRowRested: index => root.prepareThread(inbox.threadId(index))
         onRowActivated: index => {
             if (root.outboxView) root.openReader()
-            if (!root.draftsView || index < 0 || index >= draftRows.count) return
-            const row = draftRows.get(index)
-            root.draftReaderThread = -1
-            if (row.draftId) compose.resumeDraft(row.draftId)
-            else Composer.openServerDraft(row.serverMessage)
+            if (root.draftsView && index >= 0 && index < draftRows.count) root.openDraftRow(draftRows.get(index).entryKey)
         }
         currentIndex: -1
         serverGroup: inbox.searching && root.searchState.remote > 0
@@ -2201,7 +2250,7 @@ AppFrame {
             // Ctrl A (artboard Selection, state all): every loaded thread is checked. The offer
             // to select the whole mailbox waits for the bulk-by-query contract.
             Rectangle {
-                visible: root.selecting && inbox.checkedCount > 1 && inbox.checkedCount === list.listView.count
+                visible: root.selecting && root.checks.checkedCount > 1 && root.checks.checkedCount === list.listView.count
                 Layout.fillWidth: true
                 Layout.leftMargin: 12
                 Layout.rightMargin: 12
@@ -2218,7 +2267,7 @@ AppFrame {
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WordWrap
                     font.features: { "tnum": 1 }
-                    text: qsTr("All %1 threads in view are selected.").arg(inbox.checkedCount.toLocaleString(Format.locale, "f", 0))
+                    text: (root.draftsView ? qsTr("All %1 drafts in view are selected.") : qsTr("All %1 threads in view are selected.")).arg(root.checks.checkedCount.toLocaleString(Format.locale, "f", 0))
                 }
             }
         ]
@@ -2506,7 +2555,8 @@ AppFrame {
         }
         SelectionSummary {
             anchors.centerIn: parent
-            count: inbox.checkedCount
+            count: root.checks.checkedCount
+            drafts: root.draftsView
             items: root.selection.deck ?? []
             detail: root.selectionDetail(root.selection)
         }
@@ -2517,9 +2567,11 @@ AppFrame {
         const join = names => names.length < 2 ? names.join("")
             : qsTr("%1 and %2").arg(names.slice(0, -1).join(", ")).arg(names[names.length - 1])
         const senders = s.senders ?? []
-        const who = inbox.checkedCount > 1 && inbox.checkedCount === list.listView.count ? qsTr("Every thread in view")
-            : senders.length > 3 ? qsTr("%1, %2, %3 and %n others", "", senders.length - 3).arg(senders[0]).arg(senders[1]).arg(senders[2])
+        const all = checks.checkedCount > 1 && checks.checkedCount === list.listView.count
+        const names = senders.length > 3 ? qsTr("%1, %2, %3 and %n others", "", senders.length - 3).arg(senders[0]).arg(senders[1]).arg(senders[2])
             : join(senders)
+        const who = draftsView ? (all ? qsTr("Every draft in view") : names ? qsTr("To %1").arg(names) : qsTr("No recipients"))
+            : all ? qsTr("Every thread in view") : names
         const accounts = (s.accounts ?? []).map(id => root.accounts.find(a => a.id === id)?.name).filter(n => !!n)
         return accounts.length && !root.singleAccount ? qsTr("%1, from %2.").arg(who).arg(join(accounts)) : who ? who + "." : ""
     }

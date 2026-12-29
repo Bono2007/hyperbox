@@ -96,6 +96,8 @@ pub const KEYS: &[(&str, Kind)] = &[
     ("keyboard/keymap", Keymap),
     ("notifications/scope", Choice(NOTIFY)),
     ("notifications/accountScopes", Scopes),
+    ("notifications/codes", Bool),
+    ("notifications/sounds", Bool),
     (
         "notifications/showIn",
         Choice(&["dockAndMenuBar", "dock", "menuBar"]),
