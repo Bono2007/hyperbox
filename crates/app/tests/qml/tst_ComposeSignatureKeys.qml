@@ -5,11 +5,12 @@ import Hyperbox.Ui
 import "../../../ui/tests/support"
 
 // Run by crates/app/tests/qml.rs. The signature block goes with the keys, on the mail engine with
-// real clicks and keys. In a new message a click on the block gives it the focus and Delete removes
-// it; the text stays, and the toast's Undo puts it back. Select all shows the
-// block selected: Backspace then removes the text and the block, also with no text, but not after
-// another key or a click. Backspace in the text alone never removes it. In a reply the same keys
-// remove its block, and the open thread stays.
+// real clicks and keys. In a new message a click on the block selects it and leaves the focus in the
+// text: a letter and a paste go into the text and the block stays, Delete removes the block alone, and
+// the toast's Undo puts it back. With the keyboard focus, Delete and the bar's Remove take it away too,
+// and the next key is the text's. Select all selects the text and the block: Backspace then removes
+// both, also with no text, but not after another key or a click. Backspace in the text alone never
+// removes it. In a reply the same keys do the same, and the open thread stays.
 Item {
     id: test
     readonly property bool busy: driver.busy
@@ -76,9 +77,28 @@ Item {
                   sheet.bodyEditor.insert(0, "See you")
                   key(Qt.Key_Backspace)
                   check(text(sheet.bodyEditor) === "See yo" && sheet.signatureItem !== null, "Backspace in the text is the text's: " + text(sheet.bodyEditor))
+                  sheet.bodyEditor.cursorPosition = 0
                   click(sheet.signatureItem)
               } },
-            { what: "a click gives the block the focus and shows its bar", until: () => sheet.signatureItem.activeFocus && sheet.signatureItem.barShown,
+            { what: "a click selects the block, and the text has the focus", until: () => sheet.signatureItem.selected && sheet.bodyEditor.activeFocus,
+              then: () => {
+                  key(Qt.Key_X)
+                  check(text(sheet.bodyEditor) === "See yox", "a letter goes to the end of the text: " + text(sheet.bodyEditor))
+                  check(sheet.signatureItem !== null && !sheet.signatureItem.selected, "the block stays, not selected")
+                  key(Qt.Key_Backspace)
+                  check(text(sheet.bodyEditor) === "See yo" && sheet.signatureItem !== null, "Backspace is the text's again: " + text(sheet.bodyEditor))
+                  sheet.bodyEditor.select(0, 3)
+                  sheet.bodyEditor.copy()
+                  click(sheet.signatureItem)
+              } },
+            { what: "a second click selects it again", until: () => sheet.signatureItem.selected,
+              then: () => {
+                  key(Qt.Key_V, Qt.ControlModifier)
+                  check(text(sheet.bodyEditor) === "See yoSee" && sheet.signatureItem !== null, "a paste goes into the text: " + text(sheet.bodyEditor))
+                  sheet.bodyEditor.remove(6, 9)
+                  click(sheet.signatureItem)
+              } },
+            { what: "a third click selects it", until: () => sheet.signatureItem.selected,
               then: () => key(Qt.Key_Delete) },
             { what: "Delete removes the block", until: () => !sheet.signatureItem && toast.visible,
               then: () => {
@@ -86,6 +106,29 @@ Item {
                   check(compose.sheetState.signatureOff, "this message keeps no signature")
                   check(text(sheet.bodyEditor) === "See yo", "the text stays: " + text(sheet.bodyEditor))
                   check(sheet.bodyEditor.activeFocus, "the text has the focus")
+                  toast.actionClicked()
+              } },
+            { what: "Undo puts it back for the keyboard", until: () => shows(sheet),
+              then: () => {
+                  sheet.signatureItem.forceActiveFocus(Qt.TabFocusReason)
+                  key(Qt.Key_Delete)
+              } },
+            { what: "with the keyboard focus, Delete removes it", until: () => !sheet.signatureItem && toast.visible,
+              then: () => {
+                  check(sheet.bodyEditor.activeFocus, "the text gets the focus")
+                  toast.actionClicked()
+              } },
+            { what: "Undo puts it back for the bar", until: () => shows(sheet),
+              then: () => sheet.signatureItem.forceActiveFocus(Qt.TabFocusReason) },
+            { what: "the bar shows", until: () => sheet.signatureItem.barShown && sheet.signatureItem.removeButton.visible,
+              then: () => click(sheet.signatureItem.removeButton) },
+            { what: "the bar's Remove removes it", until: () => !sheet.signatureItem && toast.visible,
+              then: () => {
+                  check(sheet.bodyEditor.activeFocus, "the text gets the focus after the bar")
+                  sheet.bodyEditor.cursorPosition = sheet.bodyEditor.length
+                  key(Qt.Key_Backspace)
+                  check(text(sheet.bodyEditor) === "See y", "the next Backspace is the text's: " + text(sheet.bodyEditor))
+                  sheet.bodyEditor.insert(5, "o")
                   toast.actionClicked()
               } },
             { what: "Undo puts it back", until: () => shows(sheet),
@@ -127,13 +170,21 @@ Item {
             { what: "a reply shows the block", until: () => compose.replying && reply.editor.activeFocus && shows(reply),
               then: () => {
                   reply.editor.insert(0, "Sure.")
+                  reply.editor.cursorPosition = 2
                   click(reply.signatureItem)
               } },
-            { what: "a click gives the reply's block the focus", until: () => reply.signatureItem.activeFocus,
+            { what: "a click selects the reply's block, and the text has the focus", until: () => reply.signatureItem.selected && reply.editor.activeFocus,
+              then: () => {
+                  key(Qt.Key_X)
+                  check(text(reply.editor) === "Suxre." && reply.signatureItem !== null, "a letter goes to the caret: " + text(reply.editor))
+                  reply.editor.selectAll()
+                  click(reply.signatureItem)
+              } },
+            { what: "a click selects the block alone", until: () => reply.signatureItem.selected && reply.editor.selectedText === "",
               then: () => key(Qt.Key_Delete) },
             { what: "Delete removes the reply's block", until: () => !reply.signatureItem && toast.visible,
               then: () => {
-                  check(text(reply.editor) === "Sure." && reply.editor.activeFocus, "the reply keeps its text and the focus: " + text(reply.editor))
+                  check(text(reply.editor) === "Suxre." && reply.editor.activeFocus, "the reply keeps its text and the focus: " + text(reply.editor))
                   check(shell.currentThread === test.opened && shell.threads.threadCount === test.threads, "the thread stays")
                   toast.actionClicked()
               } },

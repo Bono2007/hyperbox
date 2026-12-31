@@ -3,10 +3,10 @@ import QtQuick.Layouts
 import Hyperbox.Ui
 
 // The composer's signature (artboard Signatures, "compose"): one block under the person's text,
-// drawn as the mail will look in this theme; it is not text in the editor. Hover or focus (a click
-// or Tab) shows a ring and a small bar: "Edit signature" (the signature window for this From
-// address) and Remove (from this message only; the flow offers Undo). With the focus, Backspace
-// or Delete removes it too.
+// drawn as the mail will look in this theme; it is not text in the editor. Hover or keyboard
+// focus shows a ring and a small bar: "Edit signature" (the signature window for this From
+// address) and Remove (from this message only; the flow offers Undo). A click selects it (the ring),
+// and the text has the focus. Backspace or Delete removes it, selected or with the keyboard focus.
 //     ComposeSignature { stored: JSON.stringify(state.signature.stored); onEditClicked: …; onRemoveClicked: … }
 Item {
     id: root
@@ -14,7 +14,7 @@ Item {
     // The stored signature as JSON (either form).
     property string stored
     readonly property bool dark: Theme.surface.hslLightness < 0.5
-    // Part of the editor's Select all (the form sets it): the ring shows, without the bar.
+    // The editor has the block selected (the form sets it): the ring shows.
     property bool selected: false
     readonly property bool focusInside: activeFocus || editButton.activeFocus || removeButton.activeFocus
     readonly property bool barShown: hover.hovered || focusInside
@@ -23,6 +23,7 @@ Item {
     readonly property alias editButton: editButton
     readonly property alias removeButton: removeButton
 
+    signal clicked()
     signal editClicked()
     signal removeClicked()
 
@@ -33,9 +34,10 @@ Item {
     Accessible.name: qsTr("Signature")
 
     HoverHandler { id: hover }
+    // It only watches: the press goes on to the text under the block, which puts the caret. A click on
+    // the bar's buttons comes here too.
     TapHandler {
-        gesturePolicy: TapHandler.ReleaseWithinBounds
-        onTapped: root.forceActiveFocus(Qt.MouseFocusReason)
+        onTapped: point => { if (!bar.visible || !bar.contains(bar.mapFromItem(root, point.position))) root.clicked() }
     }
 
     function removes(event) {

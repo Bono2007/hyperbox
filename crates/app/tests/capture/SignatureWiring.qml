@@ -206,7 +206,7 @@ Item {
                   const body = w.form.bodyEditor
                   body.forceActiveFocus()
                   body.selectAll()
-                  body.allSelected = true
+                  body.blockSelected = true
               }
               test.target = w.contentItem
               test.mark = Date.now()
