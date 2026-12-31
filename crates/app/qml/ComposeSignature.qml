@@ -34,10 +34,7 @@ Item {
     Accessible.name: qsTr("Signature")
 
     HoverHandler { id: hover }
-    // A click on the bar's buttons comes here too.
-    TapHandler {
-        onTapped: point => { if (!bar.visible || !bar.contains(bar.mapFromItem(root, point.position))) root.clicked() }
-    }
+    TapHandler { onTapped: root.clicked() }
 
     function removes(event) {
         return (event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete)

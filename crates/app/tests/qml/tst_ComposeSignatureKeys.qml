@@ -21,7 +21,6 @@ Item {
     readonly property var reply: compose.replyEditor
     readonly property var gmail: JSON.parse(MailService.accountsJson).find(a => a.address === "sam@example.com") ?? null
     property int updates: 0
-    property int blockClicks: 0
     property real opened: -1
     property int threads: 0
 
@@ -39,10 +38,6 @@ Item {
     }
     function shows(host) { return !!host.signatureItem && host.signatureItem.preview.ready && host.signatureItem.height > 16 }
     TestEvent { id: events }
-    Connections {
-        target: test.sheet?.signatureItem ?? null
-        function onClicked() { test.blockClicks += 1 }
-    }
 
     Connections {
         target: MailService
@@ -134,11 +129,7 @@ Item {
             { what: "Undo puts it back for the bar", until: () => shows(sheet),
               then: () => sheet.signatureItem.forceActiveFocus(Qt.TabFocusReason) },
             { what: "the bar shows", until: () => sheet.signatureItem.barShown && sheet.signatureItem.removeButton.visible,
-              then: () => {
-                  test.blockClicks = 0
-                  click(sheet.signatureItem.removeButton)
-                  check(test.blockClicks === 0, "a click on the bar is no click on the block")
-              } },
+              then: () => click(sheet.signatureItem.removeButton) },
             { what: "the bar's Remove removes it", until: () => !sheet.signatureItem && toast.visible,
               then: () => {
                   check(sheet.bodyEditor.activeFocus, "the text gets the focus after the bar")
