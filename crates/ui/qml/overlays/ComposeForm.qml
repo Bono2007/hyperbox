@@ -443,7 +443,11 @@ T.Control {
                     onBlockRemoved: control.signatureItem?.removeClicked()
                     Connections {
                         target: control.signatureItem
-                        function onClicked() { bodyEdit.selectBlock() }
+                        // The caret goes where a click under the text puts it.
+                        function onClicked() {
+                            bodyEdit.cursorPosition = bodyEdit.length
+                            bodyEdit.selectBlock()
+                        }
                     }
                     Binding {
                         target: control.signatureItem

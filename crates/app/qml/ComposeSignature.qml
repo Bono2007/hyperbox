@@ -34,8 +34,7 @@ Item {
     Accessible.name: qsTr("Signature")
 
     HoverHandler { id: hover }
-    // It only watches: the press goes on to the text under the block, which puts the caret. A click on
-    // the bar's buttons comes here too.
+    // A click on the bar's buttons comes here too.
     TapHandler {
         onTapped: point => { if (!bar.visible || !bar.contains(bar.mapFromItem(root, point.position))) root.clicked() }
     }
