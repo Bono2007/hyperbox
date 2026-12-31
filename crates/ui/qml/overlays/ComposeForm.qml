@@ -85,7 +85,8 @@ T.Control {
     property string quoteLabel: qsTr("Show quoted text")
     signal quoteOpened()
     // The signature: the app's block (a Component), under the person's text and above the folded
-    // quote, or after the quote (`signatureBelow`). It is not text in the editor.
+    // quote, or after the quote (`signatureBelow`). It is not text in the editor, but Select all
+    // covers it: its item has `selected` and `removeClicked()`.
     property Component signatureBlock: null
     property bool signatureBelow: false
     readonly property alias signatureItem: signatureLoader.item
@@ -439,6 +440,13 @@ T.Control {
                     Component.onCompleted: if (control.body) load(control.body, "")
 
                     keyHandler: snippetPicker
+                    onAllRemoved: control.signatureItem?.removeClicked()
+                    Binding {
+                        target: control.signatureItem
+                        property: "selected"
+                        value: bodyEdit.allSelected
+                        when: control.signatureItem !== null
+                    }
                     SpellCheck {
                         id: spellCheck
                         editor: bodyEdit

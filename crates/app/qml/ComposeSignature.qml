@@ -3,9 +3,10 @@ import QtQuick.Layouts
 import Hyperbox.Ui
 
 // The composer's signature (artboard Signatures, "compose"): one block under the person's text,
-// drawn as the mail will look in this theme; it is not text in the editor. Hover or keyboard
-// focus shows a ring and a small bar: "Edit signature" (the signature window for this From
-// address) and Remove (from this message only; the flow offers Undo).
+// drawn as the mail will look in this theme; it is not text in the editor. Hover or focus (a click
+// or Tab) shows a ring and a small bar: "Edit signature" (the signature window for this From
+// address) and Remove (from this message only; the flow offers Undo). With the focus, Backspace
+// or Delete removes it too.
 //     ComposeSignature { stored: JSON.stringify(state.signature.stored); onEditClicked: …; onRemoveClicked: … }
 Item {
     id: root
@@ -13,7 +14,10 @@ Item {
     // The stored signature as JSON (either form).
     property string stored
     readonly property bool dark: Theme.surface.hslLightness < 0.5
-    readonly property bool barShown: hover.hovered || activeFocus || editButton.activeFocus || removeButton.activeFocus
+    // Part of the editor's Select all (the form sets it): the ring shows, without the bar.
+    property bool selected: false
+    readonly property bool focusInside: activeFocus || editButton.activeFocus || removeButton.activeFocus
+    readonly property bool barShown: hover.hovered || focusInside
     // For tests.
     readonly property alias preview: preview
     readonly property alias editButton: editButton
@@ -29,6 +33,19 @@ Item {
     Accessible.name: qsTr("Signature")
 
     HoverHandler { id: hover }
+    TapHandler {
+        gesturePolicy: TapHandler.ReleaseWithinBounds
+        onTapped: root.forceActiveFocus(Qt.MouseFocusReason)
+    }
+
+    function removes(event) {
+        return (event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete)
+            && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier
+    }
+    Keys.onPressed: event => {
+        event.accepted = removes(event)
+        if (event.accepted) removeClicked()
+    }
 
     // .sb-csig:hover: an inset 1 px ring in line-strong.
     Rectangle {
@@ -36,7 +53,7 @@ Item {
         radius: Theme.radiusMd
         color: "transparent"
         border.width: 1
-        border.color: root.barShown ? Theme.lineStrong : "transparent"
+        border.color: root.barShown || root.selected ? Theme.lineStrong : "transparent"
         Behavior on border.color { ColorAnimation { duration: Theme.duration.fast * Theme.motionScale; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easing.standard } }
     }
 
