@@ -182,6 +182,7 @@ async fn first_page(api: &Api, mut state: State, first: First, limit: usize) -> 
         changes,
         cursor: state.cursor(),
         more: true,
+        unopened: Vec::new(),
     })
 }
 
@@ -277,6 +278,7 @@ async fn changes(api: &Api, mut state: State, limit: usize) -> Result<Changes> {
         changes,
         cursor: state.cursor(),
         more,
+        unopened: Vec::new(),
     })
 }
 
@@ -292,6 +294,7 @@ pub(crate) async fn older(
             changes: Vec::new(),
             cursor: from.cloned().unwrap_or(SyncCursor(String::new())),
             more: false,
+            unopened: Vec::new(),
         });
     };
     let account = api.session().await?.account.clone();
@@ -328,6 +331,7 @@ pub(crate) async fn older(
         changes,
         cursor: SyncCursor(serde_json::to_string(&state).expect("the cursor is plain JSON")),
         more: !done,
+        unopened: Vec::new(),
     })
 }
 
@@ -378,6 +382,7 @@ pub(crate) async fn folder_page(
         changes,
         cursor: SyncCursor(serde_json::to_string(&page).expect("the cursor is plain JSON")),
         more: !done,
+        unopened: Vec::new(),
     })
 }
 
@@ -485,6 +490,24 @@ fn got(answer: Value, ids: &[String]) -> Result<Got> {
     let mut reading = Reading::new(ids);
     reading.add(&answer)?;
     reading.done()
+}
+
+/// One look at an Email: the Email state of the account (for `ifInState`), and the mailboxes
+/// that hold the Email, `None` when the server has no such Email.
+pub(crate) async fn look(
+    api: &Api,
+    account: &str,
+    id: &str,
+) -> Result<(String, Option<Vec<String>>)> {
+    let ids = [id.to_owned()];
+    let get = Call {
+        name: "Email/get",
+        args: json!({ "accountId": account, "ids": ids, "properties": ["id", "mailboxIds"] }),
+    };
+    let answer = api.call_in(&[get], Lane::Now).await?.remove(0);
+    let state = state_of(&answer, "state")?;
+    let email = got(answer, &ids)?.found.pop();
+    Ok((state, email.map(|email| email.folders()).transpose()?))
 }
 
 /// The answers of `Email/get` for a set of asked ids: every one is found or not found, once,

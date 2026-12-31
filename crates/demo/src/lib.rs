@@ -8,6 +8,7 @@
 
 mod mail;
 
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use hyperbox_core::contract::model::{
@@ -15,11 +16,12 @@ use hyperbox_core::contract::model::{
     ProfileId, ServiceConfig, SubmitBackend, Timestamp,
 };
 use hyperbox_core::contract::source::{
-    Action, Applied, Change, Changes, DeltaKind, MailCapabilities, MailSource, MailSubmission,
-    PushKind, RemoteFolder, RemoteMessage, SentCopy, SyncCursor,
+    Action, Applied, Change, Changes, DeltaKind, FolderRights, MailCapabilities, MailSource,
+    MailSubmission, PushKind, RemoteFolder, RemoteMessage, SentCopy, SyncCursor,
 };
 use hyperbox_core::contract::{BoxFuture, Error, Result};
 use hyperbox_core::demo::demo;
+use hyperbox_core::folder_path;
 
 use mail::DemoMessage;
 pub use mail::{LONG_THREAD, LONG_THREAD_LIST, QUOTED_IMAGES};
@@ -58,11 +60,13 @@ fn account(a: hyperbox_core::mail::Account) -> Account {
 pub struct Recorded {
     pub actions: Vec<Action>,
     /// Current server draft copies, by their Message-ID.
-    pub drafts: std::collections::HashMap<String, Vec<u8>>,
+    pub drafts: HashMap<String, Vec<u8>>,
     /// Each sent message and its provider thread.
     pub sent: Vec<(Vec<u8>, Option<String>)>,
     /// Each appended message: Folder, bytes and flags.
     pub appended: Vec<(String, Vec<u8>, Flags)>,
+    /// The Messages deleted for good.
+    pub gone: HashSet<String>,
 }
 
 /// The demo server of one Account: its Folders and its mail, newest first.
@@ -72,43 +76,54 @@ pub struct DemoSource {
     recorded: Mutex<Recorded>,
 }
 
+const SPAM: &str = "SPAM";
+
 /// The Folders of the demo Account with `tone`, as the Gmail source lists labels: the system
 /// labels, and the user labels of the sidebar artboards (Main). The first Account also
 /// has Gmail's inbox categories.
 fn folders(tone: u8) -> Vec<RemoteFolder> {
-    let folder = |remote_id: &str, name: &str, role| RemoteFolder {
-        remote_id: remote_id.into(),
-        name: name.into(),
-        role,
+    let system = |remote_id: &str, name: &str, role| RemoteFolder {
+        rights: FolderRights {
+            add_mail: !matches!(role, Some(FolderRole::Sent | FolderRole::Drafts)),
+            add_folder: false,
+            rename: false,
+            delete: false,
+            ..FolderRights::all()
+        },
+        ..RemoteFolder::new(remote_id, name, role)
     };
+    let user = |remote_id: &str, name: &str| RemoteFolder::new(remote_id, name, None);
     let mut list = vec![
-        folder(mail::INBOX, "Inbox", Some(FolderRole::Inbox)),
-        folder(mail::SENT, "Sent", Some(FolderRole::Sent)),
-        folder(mail::DRAFTS, "Drafts", Some(FolderRole::Drafts)),
-        folder(mail::TRASH, "Trash", Some(FolderRole::Trash)),
-        folder("SPAM", "Spam", Some(FolderRole::Spam)),
-        folder(mail::STARRED, "Starred", Some(FolderRole::Starred)),
-        folder("IMPORTANT", "Important", Some(FolderRole::Important)),
-        folder(mail::TRAVEL, "Travel", None),
+        system(mail::INBOX, "Inbox", Some(FolderRole::Inbox)),
+        system(mail::SENT, "Sent", Some(FolderRole::Sent)),
+        system(mail::DRAFTS, "Drafts", Some(FolderRole::Drafts)),
+        system(mail::TRASH, "Trash", Some(FolderRole::Trash)),
+        system(SPAM, "Spam", Some(FolderRole::Spam)),
+        system(mail::STARRED, "Starred", Some(FolderRole::Starred)),
+        system("IMPORTANT", "Important", Some(FolderRole::Important)),
+        user(mail::TRAVEL, "Travel"),
     ];
-    let labels: &[(&str, &str)] = match tone {
-        1 => &[
-            ("CATEGORY_PROMOTIONS", "Promotions"),
-            ("CATEGORY_SOCIAL", "Social"),
-            ("CATEGORY_UPDATES", "Updates"),
-            ("CATEGORY_FORUMS", "Forums"),
-            ("Label_2", "Legal"),
-            ("Label_3", "Receipts"),
-            ("Label_4", "Travel/2026"),
-        ],
-        3 => &[
-            ("Label_2", "Clients"),
-            ("Label_3", "Clients/North"),
-            ("Label_4", "Invoices"),
-        ],
-        _ => &[],
-    };
-    list.extend(labels.iter().map(|(id, name)| folder(id, name, None)));
+    match tone {
+        1 => list.extend([
+            system("CATEGORY_PROMOTIONS", "Promotions", None),
+            system("CATEGORY_SOCIAL", "Social", None),
+            system("CATEGORY_UPDATES", "Updates", None),
+            system("CATEGORY_FORUMS", "Forums", None),
+            user("Label_2", "Legal"),
+            user("Label_3", "Receipts"),
+            user("Label_4", "Travel/2026"),
+        ]),
+        3 => list.extend([
+            user("Label_2", "Clients"),
+            user("Label_3", "Clients/North"),
+            user("Label_4", "Invoices"),
+        ]),
+        _ => {}
+    }
+    folder_path::nest(
+        list.iter_mut()
+            .filter(|f| f.remote_id.starts_with("Label_")),
+    );
     list
 }
 
@@ -240,6 +255,17 @@ impl DemoSource {
         self.recorded.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Deletes a Message for good, when it is in the trash or Spam. Returns whether it is gone.
+    fn delete(&self, remote_id: &str) -> bool {
+        let stays = self.messages().iter().any(|m| {
+            m.remote_id == remote_id && !m.folders.iter().any(|f| f == mail::TRASH || f == SPAM)
+        });
+        if !stays {
+            self.record().gone.insert(remote_id.to_owned());
+        }
+        !stays
+    }
+
     fn messages(&self) -> MutexGuard<'_, Vec<DemoMessage>> {
         self.mail.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -248,11 +274,21 @@ impl DemoSource {
     fn page(&self, start: usize, limit: usize) -> Changes {
         let mail = self.messages();
         let end = start.saturating_add(limit.max(1)).min(mail.len());
-        let changes = mail[start..end].iter().map(remote_change).collect();
+        let gone = self.record().gone.clone();
+        let changes = mail[start..end]
+            .iter()
+            .map(|m| match gone.contains(&m.remote_id) {
+                true => Change::Deleted {
+                    remote_id: m.remote_id.clone(),
+                },
+                false => remote_change(m),
+            })
+            .collect();
         Changes {
             changes,
             cursor: SyncCursor(format!("demo:{end}")),
             more: end < mail.len(),
+            unopened: Vec::new(),
         }
     }
 
@@ -319,6 +355,7 @@ impl MailSource for DemoSource {
             if !self.folders.iter().any(|f| f.remote_id == folder) {
                 return Err(Error::NotFound("unknown demo folder".into()));
             }
+            let gone = self.record().gone.clone();
             let mail = self.messages();
             let prefix = format!("demo:{folder}:");
             let start = match from {
@@ -336,7 +373,8 @@ impl MailSource for DemoSource {
                 .iter()
                 .enumerate()
                 .skip(start)
-                .filter(|(_, m)| m.folders.iter().any(|f| f == folder));
+                .filter(|(_, m)| m.folders.iter().any(|f| f == folder))
+                .filter(|(_, m)| !gone.contains(&m.remote_id));
             let mut next = start;
             let changes = pending
                 .by_ref()
@@ -350,6 +388,7 @@ impl MailSource for DemoSource {
                 changes,
                 cursor: SyncCursor(format!("{prefix}{next}")),
                 more: pending.next().is_some(),
+                unopened: Vec::new(),
             })
         })
     }
@@ -383,7 +422,8 @@ impl MailSource for DemoSource {
     fn apply<'a>(&'a self, action: &'a Action) -> BoxFuture<'a, Result<Applied>> {
         let (Action::Move { remote_id, .. }
         | Action::SetFlags { remote_id, .. }
-        | Action::Trash { remote_id }) = action;
+        | Action::Trash { remote_id }
+        | Action::Delete { remote_id }) = action;
         if let Some(m) = self
             .messages()
             .iter_mut()
@@ -416,10 +456,17 @@ impl MailSource for DemoSource {
                 Action::Trash { .. } => {
                     m.folders = vec![mail::TRASH.into()];
                 }
+                Action::Delete { .. } => {}
             }
         }
+        let gone = matches!(action, Action::Delete { .. }) && self.delete(remote_id);
         self.record().actions.push(action.clone());
-        Box::pin(std::future::ready(Ok(Applied::Unchanged)))
+        let applied = if gone {
+            Applied::Gone
+        } else {
+            Applied::Unchanged
+        };
+        Box::pin(std::future::ready(Ok(applied)))
     }
 
     fn mirror_draft<'a>(

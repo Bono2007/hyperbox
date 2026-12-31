@@ -126,7 +126,7 @@ pub(crate) async fn queue(worker: &Worker, request: &str, targets: &[Target]) ->
         });
     }
     if !ids.is_empty() {
-        worker.signals.kick();
+        worker.signals.outbox.notify_one();
     }
     Ok(())
 }

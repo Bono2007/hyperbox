@@ -51,9 +51,11 @@ ReaderPane {
     // pane's own buttons keep it with no thread too.
     toolbarVisible: threadId >= 0 || toolbar.paneButtonsShown
     toolbar.ready: thread !== null
-    toolbar.place: actions.current && !actions.current.inInbox ? (actions.current.inTrash || actions.current.inSpam ? "trash" : "folder") : "inbox"
+    toolbar.place: actions.current && !actions.current.inInbox ? "folder" : "inbox"
+    toolbar.forever: !actions.inDrafts && actions.current !== null && actions.binsOf(actions.current).length > 0
+    toolbar.deleteBlocked: toolbar.forever ? actions.offlineReason([actions.current.accountAddress]) : ""
     // In Drafts, Delete discards the thread's draft.
-    toolbar.deleteAvailable: actions.inDrafts ? shell.threadHasDraft : actions.current?.canDelete ?? true
+    toolbar.deleteAvailable: actions.inDrafts ? shell.threadHasDraft : toolbar.forever || (actions.current?.canDelete ?? true)
     toolbar.starred: messages.some(m => m.starred)
 
     Connections {

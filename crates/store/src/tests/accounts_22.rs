@@ -153,12 +153,9 @@ fn step_22_keeps_every_grant_byte_equal() {
         "{grants_before:?}"
     );
 
-    crate::schema::migrate(&mut conn).unwrap();
+    crate::schema::migrate_to(&mut conn, 22).unwrap();
 
-    assert_eq!(
-        crate::schema::version(&conn).unwrap(),
-        crate::schema::VERSION
-    );
+    assert_eq!(crate::schema::version(&conn).unwrap(), 22);
     assert_eq!(rows(&conn, "oauth_grants"), grants_before);
     assert_eq!(rows(&conn, "accounts"), accounts_before);
     assert_eq!(shape(&conn), shape_before);

@@ -101,20 +101,20 @@ Item {
         selectedAccount: 41
         readonly property string longParent: "Organization/Engineering/Shared projects/Development/"
         property var sample: [
-            { key: "sent", folder: "", label: "Sent", icon: "send", count: 0 },
-            { key: "", folder: "Social", label: "Social", icon: "folder", count: 0 },
-            { key: "", folder: "Work/2026", label: "2026", icon: "folder", count: 4 },
-            { key: "", folder: "Travel/2026", label: "2026", icon: "folder", count: 1 },
-            { key: "", folder: longParent + "Planning", label: "Planning", icon: "folder", count: 0 },
-            { key: "", folder: longParent + "Delivery", label: "Delivery", icon: "folder", count: 0 },
-            { key: "", folder: "Not counted", label: "Not counted", icon: "folder", count: -1 }
+            { key: "sent", id: -1, folder: "", label: "Sent", icon: "send", count: 0 },
+            { key: "", id: 1, folder: "Social", label: "Social", icon: "folder", count: 0 },
+            { key: "", id: 2, folder: "2026", label: "2026", icon: "folder", count: 4 },
+            { key: "", id: 3, folder: "2026", label: "2026", icon: "folder", count: 1 },
+            { key: "", id: 4, folder: longParent + "Planning", label: "Planning", icon: "folder", count: 0 },
+            { key: "", id: 5, folder: longParent + "Delivery", label: "Delivery", icon: "folder", count: 0 },
+            { key: "", id: 6, folder: "Not counted", label: "Not counted", icon: "folder", count: -1 }
         ]
         property var sampleRows: sample
         property string problem: ""
         accounts: [{ id: 41, name: "Demo", rows: sampleRows, new: 5, unread: 7, health: problem, healthText: "Offline" }]
-        onMailboxActivated: (account, key, path) => {
+        onMailboxActivated: (account, key, folder) => {
             test.check(account === 41 && key === "", "single account and folder key")
-            selectedFolder = path
+            selectedFolder = folder.id
         }
     }
 
@@ -206,10 +206,16 @@ Item {
                   check(row.count === 0, "new mail again: no number on a folder")
                   test.press(test.control(single, "Planning"))
               } },
-            { what: "a nested folder opens", until: () => single.selectedFolder === single.longParent + "Planning",
+            { what: "a nested folder opens", until: () => single.selectedFolder === 4,
               then: () => {
                   check(test.control(single, "Planning").current, "the folder is the current row")
-                  single.sampleRows = [single.sample[0], { key: "inbox", folder: "", label: "Inbox", icon: "inbox", count: 7 }]
+                  test.press(test.findBy(single, c => c.modelData?.id === 3))
+              } },
+            { what: "the second of two folders named 2026 opens", until: () => single.selectedFolder === 3,
+              then: () => {
+                  check(test.findBy(single, c => c.current === true && c.modelData?.id === 3) !== null, "its row is current")
+                  check(test.findBy(single, c => c.current === true && c.modelData?.id !== 3) === null, "no other row is current")
+                  single.sampleRows = [single.sample[0], { key: "inbox", id: -1, folder: "", label: "Inbox", icon: "inbox", count: 7 }]
               } },
             { what: "sync removes the folders", until: () => !test.control(single, "Planning"),
               then: () => {
@@ -226,7 +232,7 @@ Item {
             // A folder opened from an empty mailbox: the empty state never reads a mailbox key ""
             // (AppShell.qml printed TypeErrors here).
             { what: "Work's empty Spam", until: () => test.emptyState()?.title === "No spam",
-              then: () => shell.go(test.work.id, "", "Clients") },
+              then: () => shell.go(test.work.id, "", test.work.rows.find(r => r.folder === "Clients")) },
             { what: "Clients from the empty Spam", until: () => test.emptyState()?.title === "Nothing in Clients",
               then: () => {
                   // Fastmail's unread mail from a person came after an old mark (notifications.md C1).

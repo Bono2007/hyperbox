@@ -5,12 +5,20 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 
+use hyperbox_core::contract::model::MailSemantics;
 use rusqlite::{Connection, params};
 use serde_json::Value;
 
 use super::rows::{About, AccountRow, SignIn};
 use super::schema::{APPLICATION_ID, SCHEMA, VERSION};
 use super::{Error, Result, lock};
+
+/// The semantics with `labels`, which a Hyperbox from before `many_folders` and `no_folder` needs.
+fn semantics(semantics: &MailSemantics) -> Result<String> {
+    let mut value = serde_json::to_value(semantics)?;
+    value["labels"] = semantics.no_folder.into();
+    Ok(value.to_string())
+}
 
 /// A file that is being made. Dropping it removes the working file.
 pub struct Writer {
@@ -98,7 +106,7 @@ impl Writer {
                 serde_json::to_string(&a.mail)?,
                 serde_json::to_string(&a.submit)?,
                 calendar,
-                serde_json::to_string(&a.semantics)?,
+                semantics(&a.semantics)?,
                 json(&a.signatures),
                 json(&a.icon),
                 serde_json::to_string(&a.choices)?,

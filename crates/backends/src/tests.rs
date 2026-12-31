@@ -1221,7 +1221,11 @@ async fn a_refused_sync_and_calendar_give_the_admin_page_at_work_only() {
             .with_microsoft(microsoft.clone())
             .with_graph_origin(&fake.uri());
         let session = backends.build(&account).unwrap();
-        fake.fault(403, None, Some("ErrorAccessDenied"));
+        // The tenant refuses every request. The first one only asks for folder changes, and its
+        // refusal alone never stops an account.
+        for _ in 0..2 {
+            fake.fault(403, None, Some("ErrorAccessDenied"));
+        }
         let mail = session.mail.sync(None, 10).await.unwrap_err();
         fake.fault(403, None, Some("ErrorAccessDenied"));
         let calendar = session

@@ -9,7 +9,7 @@ use hyperbox_conformance::jmap::{
     self, ACCOUNT, FakeJmap, Fault, HOST, PASSWORD, SESSION, TOKEN, USER, mailbox,
 };
 use hyperbox_core::contract::model::FolderRole;
-use hyperbox_core::contract::source::PasswordSource;
+use hyperbox_core::contract::source::{FolderRights, PasswordSource, RemoteFolder};
 use hyperbox_core::contract::{BoxFuture, Error, Result};
 use hyperbox_jmap::{Jmap, Limits, SignIn};
 use serde_json::{Value, json};
@@ -329,7 +329,7 @@ async fn a_localized_name_gives_a_role_no_mailbox_has() {
     fake.state()
         .mailboxes
         .push(mailbox("mb-arkhiv", "Архив", None));
-    let role_of = |folders: &[hyperbox_core::contract::source::RemoteFolder], id: &str| {
+    let role_of = |folders: &[RemoteFolder], id: &str| {
         folders
             .iter()
             .find(|f| f.remote_id == id)
@@ -343,6 +343,143 @@ async fn a_localized_name_gives_a_role_no_mailbox_has() {
     let folders = client(&fake).folders().await.unwrap();
     assert_eq!(role_of(&folders, "mb-nested"), None);
     assert_eq!(role_of(&folders, "mb-arkhiv"), Some(FolderRole::Archive));
+}
+
+/// [`mailbox`] with other values, as the server gives them.
+fn mailbox_with(id: &str, name: &str, values: Value) -> Value {
+    let mut mailbox = mailbox(id, name, None);
+    let values = values.as_object().unwrap().clone();
+    mailbox.as_object_mut().unwrap().extend(values);
+    mailbox
+}
+
+/// The folders of an account that has `mailboxes` only.
+async fn folders_of(mailboxes: Vec<Value>) -> Vec<RemoteFolder> {
+    let fake = FakeJmap::start().await;
+    fake.state().mailboxes = mailboxes;
+    client(&fake).folders().await.unwrap()
+}
+
+#[tokio::test]
+async fn a_folder_comes_with_its_parent_its_place_and_its_rights() {
+    let folders = folders_of(vec![
+        // Before its parent, and one of two with this name.
+        mailbox_with("mb-a26", "2026", json!({ "parentId": "mb-acme" })),
+        mailbox_with(
+            "mb-clients",
+            "Clients",
+            json!({ "parentId": null, "sortOrder": 2_147_483_647, "isSubscribed": true }),
+        ),
+        mailbox_with(
+            "mb-acme",
+            "Acme",
+            json!({ "parentId": "mb-clients", "sortOrder": 0, "isSubscribed": false }),
+        ),
+        mailbox("mb-private", "Private", None),
+        mailbox_with("mb-p26", "2026", json!({ "parentId": "mb-private" })),
+        // In a folder of someone else, which the list does not have.
+        mailbox_with("mb-lost", "Lost", json!({ "parentId": "mb-foreign" })),
+    ])
+    .await;
+    let plain = |id: &str, name: &str| RemoteFolder::new(id, name, None);
+    let inside = |id: &str, name: &str, parent: &str| RemoteFolder {
+        parent: Some(parent.into()),
+        ..plain(id, name)
+    };
+    assert_eq!(
+        folders,
+        [
+            inside("mb-a26", "2026", "mb-acme"),
+            RemoteFolder {
+                order: Some(2_147_483_647),
+                ..plain("mb-clients", "Clients")
+            },
+            RemoteFolder {
+                order: Some(0),
+                hidden: true,
+                ..inside("mb-acme", "Acme", "mb-clients")
+            },
+            plain("mb-private", "Private"),
+            inside("mb-p26", "2026", "mb-private"),
+            plain("mb-lost", "Lost"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn each_right_of_a_folder_is_read_on_its_own() {
+    let all = FolderRights::all();
+    for (right, want) in [
+        (
+            "mayAddItems",
+            FolderRights {
+                add_mail: false,
+                ..all
+            },
+        ),
+        (
+            "mayRemoveItems",
+            FolderRights {
+                remove_mail: false,
+                ..all
+            },
+        ),
+        (
+            "mayCreateChild",
+            FolderRights {
+                add_folder: false,
+                ..all
+            },
+        ),
+        (
+            "mayRename",
+            FolderRights {
+                rename: false,
+                ..all
+            },
+        ),
+        (
+            "mayDelete",
+            FolderRights {
+                delete: false,
+                ..all
+            },
+        ),
+        ("maySubmit", all),
+    ] {
+        let mut rights = json!({
+            "mayReadItems": true, "mayAddItems": true, "mayRemoveItems": true,
+            "maySetSeen": true, "maySetKeywords": true, "mayCreateChild": true,
+            "mayRename": true, "mayDelete": true, "maySubmit": true,
+        });
+        rights[right] = json!(false);
+        let mailbox = mailbox_with("mb-1", "Work", json!({ "myRights": rights }));
+        assert_eq!(folders_of(vec![mailbox]).await[0].rights, want, "{right}");
+    }
+}
+
+/// An account that syncs must not stop for a value that only says how a folder shows.
+#[tokio::test]
+async fn a_wrong_value_of_a_folder_counts_as_a_missing_one() {
+    let plain = [RemoteFolder::new("mb-1", "Work", None)];
+    for wrong in [
+        json!({ "parentId": 7 }),
+        json!({ "parentId": ["mb-1"] }),
+        json!({ "sortOrder": null }),
+        json!({ "sortOrder": "3" }),
+        json!({ "sortOrder": -1 }),
+        json!({ "sortOrder": 1.5 }),
+        json!({ "sortOrder": 1e30 }),
+        json!({ "isSubscribed": null }),
+        json!({ "isSubscribed": 0 }),
+        json!({ "myRights": null }),
+        json!({ "myRights": false }),
+        json!({ "myRights": [false] }),
+        json!({ "myRights": { "mayAddItems": null, "mayDelete": "false" } }),
+    ] {
+        let folders = folders_of(vec![mailbox_with("mb-1", "Work", wrong.clone())]).await;
+        assert_eq!(folders, plain, "{wrong}");
+    }
 }
 
 #[tokio::test]
@@ -381,7 +518,7 @@ async fn a_request_is_split_to_the_servers_size_limit() {
     let fake = FakeJmap::start().await;
     fake.set_limit("maxObjectsInGet", json!(1));
     // About two of the gets fit in one request body.
-    fake.set_limit("maxSizeRequest", json!(400));
+    fake.set_limit("maxSizeRequest", json!(520));
     let folders = client(&fake).folders().await.unwrap();
     assert_eq!(folders.len(), 7);
     let gets: usize = fake
@@ -678,7 +815,10 @@ async fn hostile_json_never_panics_and_never_lists_a_foreign_folder() {
     let get = json!({
         "methodResponses": [["Mailbox/get", {
             "accountId": ACCOUNT, "state": "m1", "notFound": [],
-            "list": [{"id": "mb-inbox", "name": "Inbox", "role": "inbox"}]
+            "list": [{
+                "id": "mb-inbox", "name": "Inbox", "role": "inbox", "parentId": "mb-inbox",
+                "sortOrder": 1, "isSubscribed": true, "myRights": {"mayAddItems": true}
+            }]
         }, "c0"]],
         "sessionState": "s1"
     });

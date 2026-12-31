@@ -753,6 +753,7 @@ mod tests {
                     "app-password".into(),
                     None,
                     None,
+                    false,
                 )
                 .await
                 .unwrap();

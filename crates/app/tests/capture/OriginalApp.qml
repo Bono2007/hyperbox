@@ -24,7 +24,7 @@ Item {
     ThreadListModel { id: threads }
     Component.onCompleted: {
         Theme.motionScale = 0
-        threads.setView(-1, "inbox", "")
+        threads.setView(-1, "inbox", 0)
     }
     Loader {
         id: frame

@@ -50,7 +50,7 @@ Item {
 
     property int step: 0
     property var steps: [
-        { ready: () => shell.threads.threadCount === 16, run: () => shell.go(shell.nav.accounts[0].id, "", "Travel") },
+        { ready: () => shell.threads.threadCount === 16, run: () => shell.go(shell.nav.accounts[0].id, "", shell.nav.accounts[0].rows.find(r => r.folder === "Travel")) },
         { ready: () => row() >= 0, run: () => shell.listPane.listView.currentIndex = row() },
         { ready: () => shell.thread?.subject === test.subject && quotePage() !== null, wait: 800, run: () => save("folded") },
         { run: () => {

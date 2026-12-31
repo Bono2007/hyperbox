@@ -4,7 +4,15 @@
 //! - `GET /me/mailFolders` and `/me/mailFolders/{id}/childFolders`, in pages of
 //!   [`MailState::folder_page`]; `GET /me/mailFolders/{well-known name or id}` gives the
 //!   folder's id, or 404 when the mailbox has none (no Archive, as on some Outlook.com
-//!   mailboxes).
+//!   mailboxes). [`MailState::refused_names`] fails one name, [`MailState::refused_children`]
+//!   the `childFolders` of one folder. A row has the fields that `$select` names, and the
+//!   container class (`String 0x3613`) only with
+//!   `$expand=singleValueExtendedProperties($filter=id eq 'String 0x3613')`;
+//!   [`MailState::refused_expand`] fails each list that asks for it.
+//! - `GET /me/mailFolders/delta`: every folder of every level, then the folders that changed
+//!   since the link, and `@removed` for the ones that are gone. A request with `$expand` is a
+//!   400. [`MailState::refused_folder_delta`] fails it, and with [`MailState::counts_in_delta`]
+//!   a new message is a change of its folder.
 //! - `GET /me/mailFolders/{id}/messages/delta` and `/me/mailfolders('{id}')/messages/delta`,
 //!   per folder as Graph does it (404 `ErrorItemNotFound` for a folder that is gone): a first round
 //!   gives every message in the folder (newest first with `$orderby=receivedDateTime desc`); a
@@ -28,7 +36,8 @@
 //!   `$filter=receivedDateTime lt {time}`, in pages of `$top` (10 when it is missing) with
 //!   `$skip` in the next link.
 //! - A delta page gives `internetMessageHeaders` only when `$select` names it, as Graph does.
-//!   [`MailState::refused_fields`] makes a delta request whose `$select` names one of them a 400.
+//!   [`MailState::refused_fields`] makes a delta request whose `$select` names one of them a 400;
+//!   [`MailState::refused_folders`] fails every delta request of a folder.
 //! - Without `Prefer: IdType="ImmutableId"` message ids come back in another (mutable) form.
 //! - `PATCH /me/messages/{id}`, `POST /me/messages/{id}/move` and `POST /me/sendMail`, and
 //!   the large send (hidden folders, drafts from MIME, attachments, upload sessions,
@@ -70,6 +79,8 @@ pub const PROJECTS: &str = "f-projects";
 /// A child of [`PROJECTS`].
 pub const CLIENTS: &str = "f-clients";
 pub const SEARCH: &str = "f-search";
+/// The folder `msgfolderroot`: the parent of the top level, in no list.
+pub const ROOT_FOLDER: &str = "f-root";
 
 #[derive(Debug, Clone)]
 pub struct FakeFolder {
@@ -82,6 +93,10 @@ pub struct FakeFolder {
     pub search: bool,
     /// A hidden folder (`isHidden`): a list shows it only with `includeHiddenFolders=true`.
     pub hidden: bool,
+    /// Its container class (`IPF.Note`, `IPF.Appointment`, …).
+    pub class: Option<&'static str>,
+    /// Values of its row in a list that replace the right ones.
+    pub odd: Vec<(&'static str, Value)>,
 }
 
 impl FakeFolder {
@@ -93,8 +108,60 @@ impl FakeFolder {
             well_known: None,
             search: false,
             hidden: false,
+            class: None,
+            odd: Vec::new(),
         }
     }
+
+    pub fn of_class(self, class: &'static str) -> Self {
+        Self {
+            class: Some(class),
+            ..self
+        }
+    }
+
+    pub fn known_as(self, name: &'static str) -> Self {
+        Self {
+            well_known: Some(name),
+            ..self
+        }
+    }
+}
+
+/// The folders of an Outlook.com mailbox that other mail apps used too: folders that are not
+/// for mail, an Outbox whose well-known name Graph does not know, and own names that repeat.
+pub fn personal_folders() -> Vec<FakeFolder> {
+    let top = |id: &str, name: &str| FakeFolder::new(id, name, None).of_class("IPF.Note");
+    let below = |id: &str, name: &str, parent: &str| {
+        FakeFolder::new(id, name, Some(parent)).of_class("IPF.Note")
+    };
+    vec![
+        top("f-calendar", "Calendar").of_class("IPF.Appointment"),
+        FakeFolder::new("f-birthdays", "Birthdays", Some("f-calendar"))
+            .of_class("IPF.Appointment.Birthday"),
+        top("f-contacts", "Contacts").of_class("IPF.Contact"),
+        FakeFolder::new("f-talks", "Conversation History", None).known_as("conversationhistory"),
+        top(TRASH, "Deleted Items").known_as("deleteditems"),
+        top(DRAFTS, "Drafts").known_as("drafts"),
+        top(INBOX, "Inbox").known_as("inbox"),
+        top("f-journal", "Journal").of_class("IPF.Journal"),
+        top(JUNK, "Junk Email").known_as("junkemail"),
+        top("f-notes", "Notes").of_class("IPF.StickyNote"),
+        FakeFolder::new(OUTBOX, "Outbox", None),
+        top(SENT, "Sent Items").known_as("sentitems"),
+        top("f-snoozed", "Snoozed").known_as("scheduled"),
+        top("f-tasks", "Tasks").of_class("IPF.Task"),
+        top("f-mailspring", "Mailspring"),
+        below("f-mailspring-snoozed", "Snoozed", "f-mailspring"),
+        top("f-mailspring-1", "Mailspring (1)"),
+        below("f-mailspring-1-snoozed", "Snoozed", "f-mailspring-1"),
+        top("f-imported", "INBOX"),
+        below("f-imported-sent", "Sent Items", "f-imported"),
+        below("f-travel", "Travel", "f-imported"),
+        below("f-travel-2026", "2026", "f-travel"),
+        top("f-work", "Work"),
+        below("f-work-2026", "2026", "f-work"),
+    ]
 }
 
 /// One message the fake holds.
@@ -136,6 +203,8 @@ pub struct MailState {
     pub failed_message_reads: usize,
     /// The status and Graph code of a failed message read; `None`: 503.
     pub message_read_failure: Option<(u16, &'static str)>,
+    /// What another device does with the message right after the next answered read of it.
+    pub after_message_read: Option<fn(&mut MailState, &str)>,
     /// Links in the slash form `mailFolders/{id}`, not Microsoft's key form.
     pub slash_links: bool,
     /// Entries added after the others to the next round of a folder: (folder, entry).
@@ -144,6 +213,18 @@ pub struct MailState {
     pub mime: BTreeMap<String, Vec<u8>>,
     /// A delta request whose `$select` names one of these fields is a 400 `BadRequest`.
     pub refused_fields: Vec<&'static str>,
+    /// Every delta request of these folders fails with this status and Graph code.
+    pub refused_folders: BTreeMap<String, (u16, &'static str)>,
+    /// Every list of folders with `$expand` fails with this status and Graph code.
+    pub refused_expand: Option<(u16, &'static str)>,
+    /// The lookup of a well-known name fails with this status and Graph code.
+    pub refused_names: BTreeMap<&'static str, (u16, &'static str)>,
+    /// The `childFolders` of these folders fail with this status and Graph code.
+    pub refused_children: BTreeMap<String, (u16, &'static str)>,
+    /// Every `mailFolders/delta` fails with this status and Graph code.
+    pub refused_folder_delta: Option<(u16, &'static str)>,
+    /// The folder delta gives a row for a folder with new mail.
+    pub counts_in_delta: bool,
     /// The next this many writes are made, and then answered 504 (`write.rs`).
     pub lost_writes: usize,
     /// The writes answered normally before [`MailState::lost_writes`] starts to cut answers.
@@ -175,6 +256,8 @@ pub struct MailState {
     rounds: Vec<Round>,
     /// Delta tokens: the folder, the version and the round's received edge.
     deltas: HashMap<String, (String, u64, Option<String>)>,
+    /// The folders at each folder delta link: the number in its token is the place here.
+    folder_deltas: Vec<Vec<(String, Value, usize)>>,
 }
 
 /// An attachment of a draft.
@@ -195,6 +278,29 @@ pub struct Upload {
     pub message: String,
     pub size: usize,
     pub attachment: FakeAttachment,
+}
+
+impl MailState {
+    /// Moves a message to `folder` (another device); its id stays.
+    pub fn move_to(&mut self, id: &str, folder: &str) {
+        self.version += 1;
+        let version = self.version;
+        let message = self.messages.get_mut(id).expect("a fake message");
+        let from = std::mem::replace(&mut message.folder, folder.into());
+        message.left.push((from, version));
+        message.json["parentFolderId"] = folder.into();
+        message.version = version;
+    }
+
+    /// Deletes a message for good.
+    pub fn delete(&mut self, id: &str) {
+        self.version += 1;
+        let version = self.version;
+        let message = self.messages.get_mut(id).expect("a fake message");
+        message.deleted = true;
+        message.left.push((message.folder.clone(), version));
+        message.version = version;
+    }
 }
 
 pub struct FakeGraphMail {
@@ -285,14 +391,7 @@ impl FakeGraphMail {
 
     /// Moves a message to `folder` (another device); its id stays.
     pub fn move_to(&self, id: &str, folder: &str) {
-        let mut state = self.state();
-        state.version += 1;
-        let version = state.version;
-        let message = state.messages.get_mut(id).expect("a fake message");
-        let from = std::mem::replace(&mut message.folder, folder.into());
-        message.left.push((from, version));
-        message.json["parentFolderId"] = folder.into();
-        message.version = version;
+        self.state().move_to(id, folder);
     }
 
     pub fn mark_read(&self, id: &str) {
@@ -306,13 +405,7 @@ impl FakeGraphMail {
 
     /// Deletes a message for good.
     pub fn delete(&self, id: &str) {
-        let mut state = self.state();
-        state.version += 1;
-        let version = state.version;
-        let message = state.messages.get_mut(id).expect("a fake message");
-        message.deleted = true;
-        message.left.push((message.folder.clone(), version));
-        message.version = version;
+        self.state().delete(id);
     }
 
     /// Deletes a folder and its messages for good (as when Deleted Items is emptied).
@@ -352,6 +445,7 @@ impl FakeGraphMail {
         let mut state = self.state();
         state.deltas.clear();
         state.rounds.clear();
+        state.folder_deltas.clear();
     }
 
     pub fn fault(
@@ -510,7 +604,11 @@ fn answer(
         ["v1.0", "me", "mailFolders", parent, "childFolders"] => {
             folder_list(state, Some(parent), &query, request)
         }
+        ["v1.0", "me", "mailFolders", "delta"] => folder_delta(state, &query),
         ["v1.0", "me", "mailFolders", name] => {
+            if let Some((status, code)) = state.refused_names.get(name) {
+                return error(*status, code);
+            }
             let folder = state.folders.iter().find(|f| {
                 f.id == *name || f.well_known.is_some_and(|w| w.eq_ignore_ascii_case(name))
             });
@@ -541,10 +639,16 @@ fn answer(
                 .unwrap_or((503, "ServiceUnavailable"));
             error(status, code)
         }
-        ["v1.0", "me", "messages", id] => match state.messages.get(*id).filter(|m| !m.deleted) {
-            Some(m) => ok(m.json.clone()),
-            None => error(404, "ErrorItemNotFound"),
-        },
+        ["v1.0", "me", "messages", id] => {
+            let Some(m) = state.messages.get(*id).filter(|m| !m.deleted) else {
+                return error(404, "ErrorItemNotFound");
+            };
+            let answer = ok(m.json.clone());
+            if let Some(change) = state.after_message_read.take() {
+                change(state, id);
+            }
+            answer
+        }
         _ => error(400, "BadRequest"),
     }
 }
@@ -819,6 +923,19 @@ fn folder_list(
     if parent.is_some_and(|p| !state.folders.iter().any(|f| f.id == p)) {
         return error(404, "ErrorItemNotFound");
     }
+    if let Some((status, code)) = parent.and_then(|p| state.refused_children.get(p)) {
+        return error(*status, code);
+    }
+    let classes = match query.get("$expand").map(String::as_str) {
+        None => false,
+        Some("singleValueExtendedProperties($filter=id eq 'String 0x3613')") => {
+            if let Some((status, code)) = state.refused_expand {
+                return error(status, code);
+            }
+            true
+        }
+        Some(_) => return error(400, "BadRequest"),
+    };
     let hidden = query
         .get("includeHiddenFolders")
         .is_some_and(|v| v == "true");
@@ -843,28 +960,135 @@ fn folder_list(
         .skip(from)
         .take(page)
         .map(|f| {
-            let mut json = json!({
-                "id": f.id,
-                "displayName": f.name,
-                "childFolderCount": state.folders.iter().filter(|c| c.parent.as_deref() == Some(&f.id)).count(),
-                "isHidden": f.hidden,
-            });
-            if f.search {
-                json["@odata.type"] = "#microsoft.graph.mailSearchFolder".into();
+            let mut row = folder_row(state, f);
+            if let Some(class) = f.class.filter(|_| classes) {
+                row["singleValueExtendedProperties"] =
+                    json!([{ "id": "String 0x3613", "value": class }]);
             }
-            json
+            for (field, value) in &f.odd {
+                row[*field] = value.clone();
+            }
+            selected(row, query)
         })
         .collect();
     let mut body = json!({ "value": value });
     if from + page < children.len() {
-        body["@odata.nextLink"] = format!(
-            "{ROOT}{}?$skiptoken={}",
-            request.url.path().trim_start_matches("/v1.0"),
-            from + page
-        )
-        .into();
+        let path = request.url.path().trim_start_matches("/v1.0");
+        let mut next = reqwest::Url::parse(&format!("{ROOT}{path}")).expect("a Graph URL");
+        next.query_pairs_mut()
+            .extend_pairs(query.iter().filter(|(name, _)| *name != "$skiptoken"))
+            .append_pair("$skiptoken", &(from + page).to_string());
+        body["@odata.nextLink"] = next.to_string().into();
     }
     ok(body)
+}
+
+/// A folder with every field but its class.
+fn folder_row(state: &MailState, f: &FakeFolder) -> Value {
+    let inside = |c: &&FakeFolder| c.parent.as_deref() == Some(&f.id);
+    let mut row = json!({
+        "id": f.id,
+        "displayName": f.name,
+        "parentFolderId": f.parent.as_deref().unwrap_or(ROOT_FOLDER),
+        "childFolderCount": state.folders.iter().filter(inside).count(),
+        "isHidden": f.hidden,
+    });
+    if f.search {
+        row["@odata.type"] = "#microsoft.graph.mailSearchFolder".into();
+    }
+    row
+}
+
+/// The fields of `row` that `$select` names (all without it), the id and what `$expand` gave.
+fn selected(mut row: Value, query: &HashMap<String, String>) -> Value {
+    if let (Some(select), Some(fields)) = (query.get("$select"), row.as_object_mut()) {
+        fields.retain(|name, _| {
+            name == "id"
+                || name.starts_with('@')
+                || name == "singleValueExtendedProperties"
+                || select.split(',').any(|s| s == name)
+        });
+    }
+    row
+}
+
+/// `GET /me/mailFolders/delta`, in pages of [`MailState::folder_page`].
+fn folder_delta(state: &mut MailState, query: &HashMap<String, String>) -> Reply {
+    if let Some((status, code)) = state.refused_folder_delta {
+        return error(status, code);
+    }
+    if query.contains_key("$expand") {
+        return error(400, "BadRequest");
+    }
+    let number = |name: &str, tag: char| {
+        let token = query.get(name)?;
+        token.strip_prefix(tag)?.parse::<usize>().ok()
+    };
+    // A page link: "F{new snapshot}.{old snapshot}.{offset}", where the old one can be "-".
+    let (now, since, offset) = if let Some(token) = query.get("$skiptoken") {
+        let parts: Vec<Option<usize>> = token
+            .trim_start_matches('F')
+            .split('.')
+            .map(|n| n.parse().ok())
+            .collect();
+        match parts.as_slice() {
+            [Some(now), since, Some(offset)] if *now < state.folder_deltas.len() => {
+                (*now, *since, *offset)
+            }
+            _ => return error(410, "syncStateNotFound"),
+        }
+    } else {
+        let since = number("$deltatoken", 'F');
+        if query.contains_key("$deltatoken")
+            && since.is_none_or(|at| at >= state.folder_deltas.len())
+        {
+            return error(410, "syncStateNotFound");
+        }
+        let messages = |f: &FakeFolder| {
+            let inside = |m: &&FakeMessage| !m.deleted && m.folder == f.id;
+            state.messages.values().filter(inside).count()
+        };
+        let snapshot = state
+            .folders
+            .iter()
+            .map(|f| (f.id.clone(), folder_row(state, f), messages(f)))
+            .collect();
+        state.folder_deltas.push(snapshot);
+        (state.folder_deltas.len() - 1, since, 0)
+    };
+    let (snapshot, empty) = (&state.folder_deltas[now], Vec::new());
+    let old = since.map_or(&empty, |at| &state.folder_deltas[at]);
+    let same = |(id, row, count): &(String, Value, usize)| {
+        old.iter().any(|(other, before, had)| {
+            other == id && before == row && (count == had || !state.counts_in_delta)
+        })
+    };
+    let mut rows: Vec<Value> = snapshot
+        .iter()
+        .filter(|folder| !same(folder))
+        .map(|(_, row, _)| selected(row.clone(), query))
+        .collect();
+    rows.extend(
+        old.iter()
+            .filter(|(id, ..)| !snapshot.iter().any(|(other, ..)| other == id))
+            .map(|(id, ..)| json!({ "id": id, "@removed": { "reason": "deleted" } })),
+    );
+    let page = state.folder_page.max(1);
+    let value: Vec<Value> = rows.iter().skip(offset).take(page).cloned().collect();
+    let mut next =
+        reqwest::Url::parse(&format!("{ROOT}/me/mailFolders/delta")).expect("a Graph URL");
+    let (link, token) = if offset + page < rows.len() {
+        let since = since.map_or("-".into(), |at| at.to_string());
+        let token = format!("F{now}.{since}.{}", offset + page);
+        ("@odata.nextLink", ("$skiptoken", token))
+    } else {
+        ("@odata.deltaLink", ("$deltatoken", format!("F{now}")))
+    };
+    if let Some(select) = query.get("$select") {
+        next.query_pairs_mut().append_pair("$select", select);
+    }
+    next.query_pairs_mut().append_pair(token.0, &token.1);
+    ok(json!({ "value": value, link: next.to_string() }))
 }
 
 fn delta(
@@ -875,6 +1099,9 @@ fn delta(
 ) -> Reply {
     if !state.folders.iter().any(|f| f.id == folder) {
         return error(404, "ErrorItemNotFound");
+    }
+    if let Some((status, code)) = state.refused_folders.get(folder) {
+        return error(*status, code);
     }
     let selects = |field: &str| {
         query

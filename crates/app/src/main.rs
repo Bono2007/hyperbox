@@ -115,11 +115,12 @@ fn main() {
     hyperbox::memory::start();
     hyperbox_ui::register_fonts();
     hyperbox::install_wheel_debug();
+    hyperbox::hidden_popups::end_transitions();
     hyperbox::attachment_files::watch_input();
     if let Some(app) = app.as_mut() {
         hyperbox::set_identity(app);
     }
-    hyperbox::i18n::install(hyperbox::i18n::Choice::App);
+    hyperbox::i18n::install();
     let mut engine = QQmlApplicationEngine::new();
     if let Some(mut engine) = engine.as_mut() {
         if hyperbox::qml_dev::from_source() {

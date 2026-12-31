@@ -15,6 +15,7 @@ mod m20;
 mod m21;
 mod m22;
 mod m27;
+mod m29;
 
 /// One schema step: SQL, or code where the copy needs the store's own functions.
 enum Migration {
@@ -454,6 +455,10 @@ const MIGRATIONS: &[Migration] = &[
     ALTER TABLE messages ADD COLUMN code TEXT;
     ALTER TABLE threads ADD COLUMN code TEXT;
     "#),
+    // 29: Contract v24. A Folder has a parent, and says if it holds mail, if the user hid it,
+    // its place (`position`, for `order`) and the rights of the user; `labels` of the semantics
+    // is two values. Gmail labels get their parents from their names. Frozen in `m29`.
+    Code(m29::upgrade),
 ];
 
 /// The schema version this build writes.

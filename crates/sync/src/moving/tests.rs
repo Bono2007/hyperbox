@@ -1,11 +1,14 @@
 //! The switch cut after each store step, and the plan's pairs.
 
+mod gmail;
+
 use std::cell::Cell;
 use std::path::Path;
 
 use hyperbox_core::contract::model::{
     Account, CredentialRef, Endpoint, GrantId, MailSemantics, ProfileId, Security, Smtp,
 };
+use hyperbox_core::contract::source::FolderRights;
 use hyperbox_store::SqliteStore;
 
 use super::*;
@@ -63,11 +66,22 @@ fn outlook() -> Account {
 }
 
 fn remote(id: &str, name: &str, role: Option<FolderRole>) -> RemoteFolder {
-    RemoteFolder {
-        remote_id: id.into(),
-        name: name.into(),
-        role,
-    }
+    RemoteFolder::new(id, name, role)
+}
+
+/// A switch that an older version started keeps its folders without the values of today.
+#[test]
+fn a_saved_folder_of_an_older_version_is_a_plain_folder() {
+    let saved = r#"[{"remote_id":"gWork","name":"Work","role":null},
+        {"remote_id":"gInbox","name":"Inbox","role":"Inbox"}]"#;
+    let folders: Vec<RemoteFolder> = parse(saved).unwrap();
+    let plain = [
+        remote("gWork", "Work", None),
+        remote("gInbox", "Inbox", Some(FolderRole::Inbox)),
+    ];
+    assert_eq!(folders, plain);
+    let again: Vec<RemoteFolder> = parse(&json(&folders).unwrap()).unwrap();
+    assert_eq!(again, plain);
 }
 
 fn open(dir: &Path) -> State {
@@ -331,6 +345,11 @@ fn a_message_without_a_message_id_and_a_surplus_copy_are_left() {
         remote_id: "INBOX".into(),
         name: "Inbox".into(),
         role: Some(FolderRole::Inbox),
+        parent: None,
+        holds_mail: true,
+        hidden: false,
+        order: None,
+        rights: FolderRights::all(),
     }];
     let graph = [remote("gInbox", "Inbox", Some(FolderRole::Inbox))];
     let keys = [MessageKey {

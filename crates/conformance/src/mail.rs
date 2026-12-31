@@ -1,7 +1,7 @@
 //! A scripted in-memory `MailSource` and fixture mail (example.com addresses only).
 //! No network, no real accounts.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ use hyperbox_core::contract::source::{
     SyncCursor,
 };
 use hyperbox_core::contract::{BoxFuture, Error, Result};
+use hyperbox_core::groups::{one_by_one, split};
 use tokio::time::Instant;
 
 /// How the server names a Message after a move or trash. With `Copyuid` and `Unknown` the ids
@@ -44,6 +45,8 @@ pub struct Remote {
 #[derive(Default)]
 pub struct Script {
     pub mirror_hold: Option<Arc<tokio::sync::Notify>>,
+    /// Answers to `mirror_draft`, in order; `Ok` when none is left.
+    pub mirror_answers: VecDeque<Result<()>>,
     /// `connect` says the server keeps no draft copies (JMAP), and `mirror_draft`
     /// refuses as the contract's default does.
     pub no_draft_mirror: bool,
@@ -52,6 +55,9 @@ pub struct Script {
     /// changes it.
     pub server: BTreeMap<String, Remote>,
     pub ids: Ids,
+    /// The server has labels (Gmail): a delete takes the whole Message, with its other labels.
+    /// Else (IMAP, JMAP) a copy in another Folder stays.
+    pub labels: bool,
     /// `connect` says the server can only diff (`DeltaKind::FullDiff`); else it has a history.
     pub full_diff: bool,
     /// Moves that gave a Message a new id: (old, new).
@@ -59,6 +65,15 @@ pub struct Script {
     next_uid: u32,
     /// `apply` waits this long before it acts (an action in flight).
     pub apply_delay: Option<Duration>,
+    /// The server did a change (`apply`, or a request of a group), and its answer needs this long.
+    pub answer_delay: Option<Duration>,
+    /// One request changes many Messages (contract v26), and the server refuses it as a whole
+    /// when it cannot change one of them. Each request is one `apply_all` in `calls`.
+    pub groups: bool,
+    /// The changes and the priority of each `apply_all`.
+    pub group_sizes: Vec<(usize, Priority)>,
+    /// The next `apply_all` gives only this many results (a bug in a source).
+    pub short_answer: Option<usize>,
     /// `folders` panics (a bug in a source).
     pub panic_on_folders: bool,
     /// The next `apply` acts, then answers `Offline` (the answer was lost).
@@ -119,6 +134,8 @@ pub struct Script {
     pub older_pages: VecDeque<Result<Changes>>,
     pub older_cursors: Vec<Option<SyncCursor>>,
     pub search_page: Vec<RemoteSummary>,
+    /// The query of each `search` call, in order.
+    pub searches: Vec<Query>,
     pub search_headers: Vec<String>,
     pub folder_pages: VecDeque<Result<Changes>>,
     /// IDLE-style push (contract v14c): a notify per Folder that `watch` reports. Empty: no
@@ -134,6 +151,9 @@ pub struct Script {
     pub refreshes: usize,
     pub rechecks: Vec<Vec<String>>,
     pub rechecked_changes: Vec<Change>,
+    /// `recheck_members` fails with these errors first, in order.
+    pub recheck_errors: VecDeque<Error>,
+    pub recheck_delay: Option<Duration>,
     pub folder_reads: Vec<(String, Option<SyncCursor>)>,
 
     /// Every call: its name and tokio time.
@@ -165,6 +185,7 @@ impl Fake {
             changes,
             cursor: SyncCursor(cursor.into()),
             more,
+            unopened: Vec::new(),
         }));
     }
 
@@ -243,6 +264,17 @@ impl Fake {
         self.script().server.get(remote_id).cloned()
     }
 
+    /// Every Message on the server with its Folders: `"m1: INBOX, Travel"`.
+    pub fn listing(&self) -> Vec<String> {
+        let server = &self.script().server;
+        let mut rows: Vec<String> = server
+            .iter()
+            .map(|(id, m)| row(id, m.folders.iter().map(String::as_str)))
+            .collect();
+        rows.sort();
+        rows
+    }
+
     /// A sync answer that reports the renames so far: the old id deleted, the new one new.
     pub fn rename_page(&self, cursor: &str) {
         let changes = self.script().rename_changes();
@@ -287,6 +319,51 @@ impl Fake {
         }
     }
 
+    /// One request that does the changes of all these Messages, or of none.
+    async fn request(&self, actions: &[Action]) -> Result<Vec<Applied>> {
+        let delay = self.call("apply_all")?.apply_delay;
+        if let Some(d) = delay {
+            tokio::time::sleep(d).await;
+        }
+        let (applied, lost, delay) = {
+            let mut s = self.script();
+            s.apply_answers.pop_front().unwrap_or(Ok(()))?;
+            let bad = actions.iter().find_map(|a| s.apply_errors.get(target(a)));
+            if let Some(error) = bad {
+                return Err(error.clone());
+            }
+            let mailbox_uids = matches!(s.ids, Ids::Copyuid | Ids::Unknown);
+            let gone = |a: &Action| {
+                let refused = match a {
+                    Action::SetFlags { .. } => true,
+                    Action::Move { .. } | Action::Trash { .. } => !mailbox_uids,
+                    Action::Delete { .. } => false,
+                };
+                refused && !s.server.contains_key(target(a))
+            };
+            if actions.iter().any(gone) {
+                return Err(Error::NotFound("no such message".into()));
+            }
+            let mut applied = Vec::with_capacity(actions.len());
+            for action in actions {
+                applied.push(s.act(action)?);
+                s.applied.push(action.clone());
+            }
+            (
+                applied,
+                std::mem::take(&mut s.lose_next_answer),
+                s.answer_delay,
+            )
+        };
+        if let Some(d) = delay {
+            tokio::time::sleep(d).await;
+        }
+        if lost {
+            return Err(Error::Offline("connection lost".into()));
+        }
+        Ok(applied)
+    }
+
     fn call(&self, name: &'static str) -> Result<MutexGuard<'_, Script>> {
         let mut s = self.script();
         s.calls.push((name, Instant::now()));
@@ -304,9 +381,7 @@ impl Script {
         std::mem::take(&mut self.renames)
             .into_iter()
             .flat_map(|(old, new)| {
-                let m = self.server[&new].clone();
-                [
-                    Change::Deleted { remote_id: old },
+                let moved = self.server.get(&new).cloned().map(|m| {
                     Change::New(RemoteMessage {
                         remote_id: new,
                         provider_thread: m.thread,
@@ -314,9 +389,11 @@ impl Script {
                         flags: m.flags,
                         received: None,
                         raw: m.raw,
-                    }),
-                ]
+                    })
+                });
+                [Some(Change::Deleted { remote_id: old }), moved]
             })
+            .flatten()
             .collect()
     }
 
@@ -326,6 +403,7 @@ impl Script {
             Action::SetFlags { remote_id, .. }
             | Action::Move { remote_id, .. }
             | Action::Trash { remote_id } => remote_id.clone(),
+            Action::Delete { remote_id } => return Ok(self.delete(remote_id)),
         };
         let mailbox_uids = matches!(self.ids, Ids::Copyuid | Ids::Unknown);
         let mut m = match self.server.remove(&id) {
@@ -362,6 +440,7 @@ impl Script {
                     .find(|f| f.role == Some(FolderRole::Trash));
                 m.folders = trash.map(|f| f.remote_id.clone()).into_iter().collect();
             }
+            Action::Delete { .. } => unreachable!("answered above"),
         }
         let renamed = !matches!(action, Action::SetFlags { .. })
             && matches!(self.ids, Ids::Copyuid | Ids::Unknown);
@@ -381,6 +460,32 @@ impl Script {
             Ids::Copyuid => Applied::Renamed(new_id),
             Ids::Silent | Ids::Unknown => Applied::Unknown,
         })
+    }
+
+    /// `Action::Delete`: only what is in the trash or in Spam now.
+    fn delete(&mut self, id: &str) -> Applied {
+        let bin = |f: &String| {
+            self.folders.iter().any(|known| {
+                known.remote_id == *f
+                    && matches!(known.role, Some(FolderRole::Trash | FolderRole::Spam))
+            })
+        };
+        let Some(mut m) = self.server.get(id).cloned() else {
+            return match self.ids {
+                Ids::Copyuid | Ids::Unknown => Applied::Unknown,
+                Ids::Stable | Ids::Silent => Applied::Gone,
+            };
+        };
+        if !m.folders.iter().any(bin) {
+            return Applied::Unchanged;
+        }
+        m.folders.retain(|f| !bin(f));
+        if self.labels || m.folders.is_empty() {
+            self.server.remove(id);
+            return Applied::Gone;
+        }
+        self.server.insert(id.to_string(), m);
+        Applied::Unchanged
     }
 }
 
@@ -421,14 +526,15 @@ impl MailSource for Fake {
 
     fn search<'a>(
         &'a self,
-        _query: &'a Query,
+        query: &'a Query,
         limit: usize,
         _cursor: Option<&'a SyncCursor>,
         stored: &'a dyn hyperbox_core::contract::source::StoredMessages,
     ) -> BoxFuture<'a, Result<SearchPage>> {
         Box::pin(async move {
             let (mut messages, more) = {
-                let script = self.call("search")?;
+                let mut script = self.call("search")?;
+                script.searches.push(query.clone());
                 (
                     script
                         .search_page
@@ -478,6 +584,7 @@ impl MailSource for Fake {
                     changes: s.rename_changes(),
                     cursor: since.cloned().unwrap_or(SyncCursor("empty".into())),
                     more: false,
+                    unopened: Vec::new(),
                 })
             })
         })
@@ -588,9 +695,19 @@ impl MailSource for Fake {
 
     fn recheck_members<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, Result<Vec<Change>>> {
         Box::pin(async move {
+            let delay = {
+                let mut s = self.script();
+                s.rechecks.push(ids.to_vec());
+                s.recheck_delay
+            };
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
             let mut s = self.script();
-            s.rechecks.push(ids.to_vec());
-            Ok(std::mem::take(&mut s.rechecked_changes))
+            match s.recheck_errors.pop_front() {
+                Some(error) => Err(error),
+                None => Ok(std::mem::take(&mut s.rechecked_changes)),
+            }
         })
     }
 
@@ -662,6 +779,7 @@ impl MailSource for Fake {
                     changes: Vec::new(),
                     cursor: SyncCursor("older-end".into()),
                     more: false,
+                    unopened: Vec::new(),
                 })
             })
         });
@@ -674,22 +792,54 @@ impl MailSource for Fake {
             if let Some(d) = delay {
                 tokio::time::sleep(d).await;
             }
-            let mut s = self.script();
-            s.apply_answers.pop_front().unwrap_or(Ok(()))?;
-            let remote_id = match action {
-                Action::SetFlags { remote_id, .. }
-                | Action::Move { remote_id, .. }
-                | Action::Trash { remote_id } => remote_id,
+            let (applied, lost, delay) = {
+                let mut s = self.script();
+                s.apply_answers.pop_front().unwrap_or(Ok(()))?;
+                if let Some(error) = s.apply_errors.get(target(action)) {
+                    return Err(error.clone());
+                }
+                let applied = s.act(action)?;
+                s.applied.push(action.clone());
+                (
+                    applied,
+                    std::mem::take(&mut s.lose_next_answer),
+                    s.answer_delay,
+                )
             };
-            if let Some(error) = s.apply_errors.get(remote_id) {
-                return Err(error.clone());
+            if let Some(d) = delay {
+                tokio::time::sleep(d).await;
             }
-            let applied = s.act(action)?;
-            s.applied.push(action.clone());
-            if std::mem::take(&mut s.lose_next_answer) {
+            if lost {
                 return Err(Error::Offline("connection lost".into()));
             }
             Ok(applied)
+        })
+    }
+
+    fn apply_all<'a>(
+        &'a self,
+        actions: &'a [Action],
+        priority: Priority,
+    ) -> BoxFuture<'a, Vec<Result<Applied>>> {
+        Box::pin(async move {
+            let (groups, short) = {
+                let mut s = self.script();
+                s.group_sizes.push((actions.len(), priority));
+                let messages: HashSet<&str> = actions.iter().map(target).collect();
+                assert_eq!(
+                    messages.len(),
+                    actions.len(),
+                    "one message twice in a group"
+                );
+                (s.groups, s.short_answer.take())
+            };
+            let mut results = if groups {
+                split(actions, |part| self.request(part)).await
+            } else {
+                one_by_one(self, actions).await
+            };
+            results.truncate(short.unwrap_or(actions.len()));
+            results
         })
     }
 
@@ -711,7 +861,9 @@ impl MailSource for Fake {
             if let Some(hold) = hold {
                 hold.notified().await;
             }
-            self.script()
+            let mut script = self.script();
+            script.mirror_answers.pop_front().unwrap_or(Ok(()))?;
+            script
                 .mirrored
                 .push((draft.revision(), raw.map(ToOwned::to_owned)));
             Ok(Some(format!("remote-{}", draft.revision())))
@@ -732,6 +884,15 @@ impl MailSource for Fake {
         });
         Box::pin(async move { r })
     }
+}
+
+/// The Message of an action.
+pub fn target(action: &Action) -> &str {
+    let (Action::SetFlags { remote_id, .. }
+    | Action::Move { remote_id, .. }
+    | Action::Trash { remote_id }
+    | Action::Delete { remote_id }) = action;
+    remote_id
 }
 
 impl MailSubmission for Fake {
@@ -764,12 +925,15 @@ impl MailSubmission for Fake {
     }
 }
 
+/// One line of a listing: the Message and its Folders in order.
+pub(crate) fn row<'a>(remote_id: &str, folders: impl Iterator<Item = &'a str>) -> String {
+    let mut on: Vec<&str> = folders.collect();
+    on.sort();
+    format!("{remote_id}: {}", on.join(", "))
+}
+
 pub fn folder(remote_id: &str, name: &str, role: Option<FolderRole>) -> RemoteFolder {
-    RemoteFolder {
-        remote_id: remote_id.into(),
-        name: name.into(),
-        role,
-    }
+    RemoteFolder::new(remote_id, name, role)
 }
 
 pub fn gmail_folders() -> Vec<RemoteFolder> {

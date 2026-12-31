@@ -8,21 +8,24 @@ use hyperbox_core::contract::Result;
 use hyperbox_core::contract::source::TokenSource;
 use hyperbox_core::debug_fetch::{self, Tag};
 use hyperbox_net::http::Builder;
-use hyperbox_net::{Answer, Gate, Http, Lane, Limiter, Received};
+use hyperbox_net::{Answer, Gate, Http, Lane, Limiter, Pass, Received};
 use reqwest::header::CONTENT_LENGTH;
-use reqwest::{Method, RequestBuilder, Url};
+use reqwest::{Method, RequestBuilder, StatusCode, Url};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::time::Instant;
 
 use crate::error;
 use crate::quota;
+use crate::wire::Message;
 
 /// The body limit of normal Gmail API JSON answers (labels, lists, history, metadata).
 const JSON_LIMIT: usize = 32 << 20;
 /// The body limit of raw message and attachment downloads (covers Gmail's 50 MB received
 /// messages in base64url JSON).
 const RAW_LIMIT: usize = 80 << 20;
+/// The query of a `messages.get` that answers with the labels and no part of the mail.
+const LABELS_ONLY: &[(&str, &str)] = &[("format", "minimal")];
 
 /// The builder of every client in this crate.
 #[cfg(not(test))]
@@ -202,6 +205,64 @@ impl Api {
         .map(drop)
     }
 
+    /// Deletes a Message for good when `may_go` accepts its labels. `false`: it stays.
+    ///
+    /// Gmail has no delete with a condition, so nothing waits between the look at the labels and
+    /// the delete: the units of both are spent before, and both go with the same token. A new
+    /// token starts again with the look.
+    pub(crate) async fn delete_message(
+        &self,
+        id: &str,
+        may_go: impl Fn(&[String]) -> bool,
+    ) -> Result<bool> {
+        let units = quota::cost(&Method::GET, &["messages", id], LABELS_ONLY)
+            + quota::cost(&Method::DELETE, &["messages", id], &[]);
+        let cost = Cost::new(units, Lane::Now);
+        self.pay(cost).await;
+        let pass = self.gate.pass().await;
+        let token = self.token.access_token().await?;
+        let mut answer = self.look_and_delete(id, &may_go, &token, cost).await?;
+        if answer.as_ref().is_some_and(|a| a.refresh) {
+            let token = self.new_token(pass, &token).await?;
+            self.pay(cost).await;
+            answer = self.look_and_delete(id, &may_go, &token, cost).await?;
+            if answer.as_ref().is_some_and(|a| a.refresh) {
+                self.token.invalidate(&token);
+            }
+        }
+        let Some(answer) = answer else {
+            return Ok(false);
+        };
+        self.body(answer, RequestKind::Normal, false).await?;
+        Ok(true)
+    }
+
+    /// The answer to the delete, or to a look that failed. `None`: `may_go` refused the labels.
+    async fn look_and_delete(
+        &self,
+        id: &str,
+        may_go: &impl Fn(&[String]) -> bool,
+        token: &str,
+        cost: Cost,
+    ) -> Result<Option<Answer>> {
+        let (path, kind, limit) = (["messages", id], RequestKind::Normal, self.json_limit);
+        let look = self.request(Method::GET, &path).query(LABELS_ONLY);
+        let answer = self.attempt(look, token, cost, kind, limit, None).await?;
+        if !answer.is_success() {
+            return Ok(Some(answer));
+        }
+        let message: Message = serde_json::from_slice(&answer.body).map_err(error::bad_json)?;
+        if !may_go(&message.label_ids.unwrap_or_default()) {
+            return Ok(None);
+        }
+        let delete = self.request(Method::DELETE, &path);
+        let answer = self.attempt(delete, token, cost, kind, limit, None).await?;
+        if answer.status == StatusCode::FORBIDDEN && answer.busy.is_none() {
+            return Err(error::may_not_delete());
+        }
+        Ok(Some(answer))
+    }
+
     /// The URL of `users/me/<path>`. Each segment is percent-encoded, so ids from the server or
     /// the store cannot change the path.
     fn url(&self, path: &[&str]) -> Url {
@@ -236,9 +297,8 @@ impl Api {
         })
     }
 
-    /// Adds a token, sends, and gives the body of a success answer. On a 401 one runner drops
-    /// the refused token and gets a new one while the account's other runners wait at the
-    /// gate; then the request goes once more with the new token. A second 401 is `Auth`.
+    /// Adds a token, sends, and gives the body of a success answer. On a 401 the request goes once
+    /// more with a new token. A second 401 is `Auth`.
     async fn send(
         &self,
         req: RequestBuilder,
@@ -257,14 +317,7 @@ impl Api {
             .attempt(req, &token, cost, kind, limit, received)
             .await?;
         if answer.refresh {
-            let token = self
-                .gate
-                .refresh(
-                    pass,
-                    || self.token.invalidate(&token),
-                    || self.token.access_token(),
-                )
-                .await?;
+            let token = self.new_token(pass, &token).await?;
             if let Some(retry) = retry {
                 let cost = Cost {
                     paid: false,
@@ -279,6 +332,23 @@ impl Api {
                 }
             }
         }
+        self.body(answer, kind, raw).await
+    }
+
+    /// After a 401 one runner drops the refused token and gets a new one, while the account's
+    /// other runners wait at the gate.
+    async fn new_token(&self, pass: Pass, refused: &str) -> Result<String> {
+        self.gate
+            .refresh(
+                pass,
+                || self.token.invalidate(refused),
+                || self.token.access_token(),
+            )
+            .await
+    }
+
+    /// The body of a success answer, or the error for it. A quota answer slows the account down.
+    async fn body(&self, answer: Answer, kind: RequestKind, raw: bool) -> Result<Vec<u8>> {
         if answer.is_success() {
             Ok(answer.body)
         } else {
@@ -485,6 +555,39 @@ mod tests {
         let start = Instant::now();
         api.http.limiter().take(1, Lane::Now).await;
         assert_eq!(start.elapsed(), Duration::from_secs(30));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nothing_waits_between_the_labels_and_the_delete() {
+        use futures_util::FutureExt;
+        use wiremock::matchers::method;
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"id": "m1"}"#))
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let api = Api::new(tokens(), &server.uri()).unwrap();
+        let limiter = api.http.limiter();
+
+        assert_eq!(api.delete_message("m1", |_| true).await, Ok(true));
+        // Both requests are paid: 20 and 10 of the 100 units that can go at once.
+        assert!(!limiter.try_take(71, Lane::Now).await);
+
+        // Another request of the account gets a 429 with `Retry-After` at the worst moment.
+        let hold = |_: &[String]| {
+            let until = Instant::now() + Duration::from_secs(60);
+            limiter.throttle(until).now_or_never().unwrap();
+            true
+        };
+        let start = Instant::now();
+        assert_eq!(api.delete_message("m1", hold).await, Ok(true));
+        assert_eq!(start.elapsed(), Duration::ZERO);
     }
 
     #[tokio::test(start_paused = true)]

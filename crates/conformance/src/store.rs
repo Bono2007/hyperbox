@@ -14,13 +14,19 @@ use hyperbox_core::contract::model::{
 use hyperbox_core::contract::query::Query;
 use hyperbox_core::contract::source::{RemoteFolder, SyncCursor};
 use hyperbox_core::contract::store::{
-    CachedFile, CachedKind, CachedSearch, Count, ObjectCopy, Page, Store,
+    CachedFile, CachedKind, CachedSearch, Count, Edit, ObjectCopy, Page, Store,
 };
 use hyperbox_core::contract::{Error, Result};
 use hyperbox_store::SqliteStore;
 use tempfile::TempDir;
 
-/// A store that fails on purpose: `set_message_folders` for one `remote_id`, and `message`.
+/// Hears of a write to one Message (its `remote_id`): before it, and after it (`true`).
+type MessageHook = Box<dyn Fn(&str, bool) + Send>;
+
+/// Hears of an [`Store::apply_edits`]: before it, and after it (`true`).
+type EditsHook = Box<dyn Fn(AccountId, &[Edit], bool) + Send>;
+
+/// A store that fails on purpose: a change of the Folders for one `remote_id`, and `message`.
 pub struct FailingStore {
     pub inner: SqliteStore,
     pub folders_fail_for: Arc<Mutex<Option<String>>>,
@@ -28,7 +34,15 @@ pub struct FailingStore {
     pub flags_fail: Arc<Mutex<bool>>,
     /// Called before and after a successful flags write to simulate abrupt process exit.
     pub flags_write_hook: Option<Box<dyn Fn(Flags, bool) + Send>>,
+    /// Called for `apply_edits`, before and after a successful write.
+    pub edits_write_hook: Option<EditsHook>,
+    /// `apply_edits` fails for this Account.
+    pub edits_fail_for: Arc<Mutex<Option<AccountId>>>,
     pub rename_write_hook: Option<Box<dyn Fn(bool) + Send>>,
+    /// Called for `delete_message` and `upsert_message`.
+    pub message_write_hook: Option<MessageHook>,
+    /// `delete_message` and `upsert_message` fail for this `remote_id` (a full disk).
+    pub message_write_fails_for: Arc<Mutex<Option<String>>>,
     /// The next `remote_ids` fails (a crash before the sweep).
     pub remote_ids_fail_once: Arc<Mutex<bool>>,
     /// `remove_account` fails (a full disk while an Account is removed).
@@ -49,7 +63,11 @@ impl FailingStore {
             message_fails: Arc::default(),
             flags_fail: Arc::default(),
             flags_write_hook: None,
+            edits_write_hook: None,
+            edits_fail_for: Arc::default(),
             rename_write_hook: None,
+            message_write_hook: None,
+            message_write_fails_for: Arc::default(),
             remote_ids_fail_once: Arc::default(),
             remove_fails: Arc::default(),
         }
@@ -61,6 +79,26 @@ impl FailingStore {
             inner: SqliteStore::open(path).unwrap(),
             ..Self::new()
         }
+    }
+
+    /// Writes one Message, with the hook and the full disk of a test.
+    fn write_message<T>(
+        &mut self,
+        remote_id: &str,
+        write: impl FnOnce(&mut SqliteStore) -> Result<T>,
+    ) -> Result<T> {
+        if self.message_write_fails_for.lock().unwrap().as_deref() == Some(remote_id) {
+            return Err(Error::Storage("disk full".into()));
+        }
+        let hook = |after| {
+            if let Some(hook) = &self.message_write_hook {
+                hook(remote_id, after);
+            }
+        };
+        hook(false);
+        let written = write(&mut self.inner)?;
+        hook(true);
+        Ok(written)
     }
 }
 
@@ -173,7 +211,7 @@ impl Store for FailingStore {
         m: &MessageMeta,
         b: &hyperbox_core::contract::model::MessageBody,
     ) -> Result<MessageId> {
-        self.inner.upsert_message(m, b)
+        self.write_message(&m.remote_id, |store| store.upsert_message(m, b))
     }
     fn upsert_messages(
         &mut self,
@@ -234,8 +272,31 @@ impl Store for FailingStore {
         }
         self.inner.set_message_folders(a, r, f)
     }
+    fn apply_edits(&mut self, a: AccountId, edits: &[Edit]) -> Result<()> {
+        let folders_fail = self.folders_fail_for.lock().unwrap().clone();
+        let fails = |e: &Edit| e.folders.is_some() && folders_fail.as_ref() == Some(&e.remote_id);
+        let flags = || edits.iter().filter_map(|e| e.flags);
+        if *self.edits_fail_for.lock().unwrap() == Some(a)
+            || edits.iter().any(fails)
+            || (*self.flags_fail.lock().unwrap() && flags().next().is_some())
+        {
+            return Err(Error::Storage("disk full".into()));
+        }
+        let hook = |after| {
+            if let Some(hook) = &self.edits_write_hook {
+                hook(a, edits, after);
+            }
+            if let Some(hook) = &self.flags_write_hook {
+                flags().for_each(|f| hook(f, after));
+            }
+        };
+        hook(false);
+        self.inner.apply_edits(a, edits)?;
+        hook(true);
+        Ok(())
+    }
     fn delete_message(&mut self, a: AccountId, r: &str) -> Result<()> {
-        self.inner.delete_message(a, r)
+        self.write_message(r, |store| store.delete_message(a, r))
     }
     fn rename_message(&mut self, a: AccountId, old: &str, new: &str) -> Result<()> {
         if let Some(hook) = &self.rename_write_hook {

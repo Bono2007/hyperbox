@@ -14,7 +14,8 @@ QtObject {
     // An Inbox of `scope`, or the Unified Inbox, is on screen and the window has focus.
     required property bool looking
 
-    readonly property var nav: JSON.parse(boxes.json)
+    // Not read-only for tst_SameNameFolders.qml: every folder of the demo has its own name.
+    property var nav: JSON.parse(boxes.json)
     // Mail that comes while you look at its Inbox is not new (C2).
     onNavChanged: markNow(lookedAt.filter(id => nav.accounts.find(a => a.id === id)?.new > 0))
     // Each account's sidebar entry with its open state, its health (S6) and its new mail. An Inbox

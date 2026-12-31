@@ -452,6 +452,7 @@ async fn a_first_sync_stopped_mid_page_keeps_its_downloaded_bodies() {
             changes: page.clone(),
             cursor: SyncCursor("c3".into()),
             more: false,
+            unopened: Vec::new(),
         },
     ));
     let engine = Engine::open(
@@ -534,6 +535,7 @@ async fn older_mail_loads_page_by_page_after_the_first_sync() {
         changes: older,
         cursor: SyncCursor("o1".into()),
         more: true,
+        unopened: Vec::new(),
     }));
     fake.script()
         .older_pages
@@ -543,6 +545,7 @@ async fn older_mail_loads_page_by_page_after_the_first_sync() {
         changes: older,
         cursor: SyncCursor("o2".into()),
         more: false,
+        unopened: Vec::new(),
     }));
     let mut t = setup(gmail_account(), fake.clone()).await;
     t.start();
@@ -623,6 +626,7 @@ async fn older_mail_waits_while_a_first_sync_is_unfinished() {
         changes: older,
         cursor: SyncCursor("o1".into()),
         more: false,
+        unopened: Vec::new(),
     }));
     let mut t = setup(gmail_account(), fake.clone()).await;
     t.start();
@@ -853,6 +857,7 @@ async fn new_mail_gets_its_body_while_the_sync_holds_the_background_connection()
             changes,
             more: false,
             cursor: SyncCursor("head".into()),
+            unopened: Vec::new(),
         })
     };
     fake.script().folder_pages.push_back(page(vec![]));

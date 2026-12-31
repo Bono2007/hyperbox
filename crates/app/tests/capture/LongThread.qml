@@ -114,7 +114,7 @@ Item {
 
     Component.onCompleted: {
         const open = [
-            { ready: () => shell.threads.threadCount === 16, run: () => shell.go(shell.nav.accounts[0].id, "", "Travel") },
+            { ready: () => shell.threads.threadCount === 16, run: () => shell.go(shell.nav.accounts[0].id, "", shell.nav.accounts[0].rows.find(r => r.folder === "Travel")) },
             { ready: () => row(test.subject) >= 0, run: () => shell.listPane.listView.currentIndex = row(test.subject) },
             // A compact window opens the reader page from the row (LongThreadNarrow).
             { wait: 300, run: () => { if (shell.compact) click(shell.listPane.listView.currentItem) } },

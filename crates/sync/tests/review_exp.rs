@@ -223,6 +223,7 @@ async fn exp4_two_cutoffs_in_a_row() {
             changes: vec![inbox(4)],
             cursor: SyncCursor("c2".into()),
             more: false,
+            unopened: Vec::new(),
         },
     ));
     fake.page(vec![inbox(3)], "f2", true);
@@ -283,6 +284,7 @@ async fn exp5_restart_between_last_page_and_sweep() {
             changes: vec![inbox(4)],
             cursor: SyncCursor("f2".into()),
             more: false,
+            unopened: Vec::new(),
         },
     ));
     let engine = Engine::open(

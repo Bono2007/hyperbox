@@ -22,7 +22,10 @@ serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
+rusqlite = { version = "0.40", features = ["hooks"] }
 hyperbox-gmail = { path = "../gmail" }
+hyperbox-graph = { path = "../graph", features = ["fake"] }
+hyperbox-jmap = { path = "../jmap", features = ["fake"] }
 wiremock = "0.6"
 hyperbox-conformance = { path = "../conformance" }
 hyperbox-store = { path = "../store" }

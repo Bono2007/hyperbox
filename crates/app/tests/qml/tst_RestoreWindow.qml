@@ -1,3 +1,4 @@
+import QtCore
 import QtQuick
 import Hyperbox
 import Hyperbox.Ui
@@ -11,9 +12,11 @@ Item {
     // The window that closed, until Qt has destroyed it (then null).
     property var closed: null
     property real account
+    property string address
     property int restoredWidth
     readonly property var shell: window?.contentItem.children[0]?.children.find(c => c.item?.compose)?.item ?? null
     Component { id: appWindow; Main {} }
+    Settings { id: place; location: AppInfo.settingsFile; category: "window" }
     Component.onCompleted: window = appWindow.createObject(test)
 
     function check(value, message) {
@@ -21,6 +24,9 @@ Item {
     }
     function ready() {
         return test.window?.visible && test.shell?.mailboxChosen && test.shell.nav.accounts.length
+    }
+    function folderRow(name) {
+        return test.shell.nav.accounts.find(a => a.id === test.account).rows.find(r => r.folder === name)
     }
     // destroy() is deferred: the window and its Settings objects go at the next turn of the event
     // loop. QtCore Settings writes a change 500 ms later, or when its object goes, so a new window
@@ -83,7 +89,8 @@ Item {
                   test.window.width = test.restoredWidth - 40
                   test.window.followDesktop()
                   check(test.window.width === test.restoredWidth - 40, "a theme change keeps the window size, got " + test.window.width)
-                  shell.go(test.account, "", "no-longer-on-server")
+                  // Another folder has the name of the missing one.
+                  shell.go(test.account, "", { id: 999999, folder: "Travel", remoteId: "no-longer-on-server" })
                   test.closeWindow()
               } },
             { what: "the old window is gone, a new one opens", until: () => test.closed === null, then: () => test.openWindow() },
@@ -91,7 +98,46 @@ Item {
               then: () => {
                   const shell = test.shell
                   check(shell.scope === test.account && shell.mailbox === "inbox" && !shell.folder,
-                        "a missing folder returns to Inbox in the same account")
+                        "a missing folder returns to Inbox in the same account, got " + shell.folder)
+                  // "Receipts" had the name that "Travel" has.
+                  shell.go(test.account, "", Object.assign({}, test.folderRow("Receipts"), { folder: "Travel" }))
+                  test.closeWindow()
+              } },
+            { what: "the old window is gone, a new one opens", until: () => test.closed === null, then: () => test.openWindow() },
+            { what: "a folder opens again by its ID, not by its name", until: () => test.ready(),
+              then: () => {
+                  const shell = test.shell
+                  check(shell.scope === test.account && shell.folderId === test.folderRow("Receipts").id,
+                        "the folder that was open opens again, got " + shell.folder)
+                  test.address = shell.nav.accounts.find(a => a.id === test.account).address
+                  test.closeWindow()
+              } },
+            { what: "the old window is gone, one with the saved place of an older version opens", until: () => test.closed === null,
+              then: () => {
+                  place.setValue("lastMailbox", { account: test.account, address: test.address, key: "", folder: "Travel" })
+                  test.openWindow()
+              } },
+            { what: "a saved place with only a name opens the folder with this name", until: () => test.ready(),
+              then: () => {
+                  const shell = test.shell
+                  check(shell.scope === test.account && shell.folderId === test.folderRow("Travel").id,
+                        "the folder with the saved name opens, got " + shell.folder)
+                  test.closeWindow()
+              } },
+            { what: "the old window is gone, one with the own name of a nested folder opens", until: () => test.closed === null,
+              then: () => {
+                  place.setValue("lastMailbox", { account: test.account, address: test.address, key: "", folder: "2026" })
+                  test.openWindow()
+              } },
+            { what: "a saved own name opens the nested folder", until: () => test.ready(),
+              then: () => {
+                  const shell = test.shell
+                  check(shell.scope === test.account && shell.folderId === test.folderRow("Travel/2026").id,
+                        "the only folder with the saved own name opens, got " + shell.mailbox + shell.folder)
+                  const rows = ["Work/2026", "Home/2026", "Home", "Work/Home", "Work"]
+                      .map((folder, id) => ({ key: "", id, folder, label: folder.split("/").pop() }))
+                  check(shell.rowNamed(rows, "2026") === undefined, "two folders with this own name: none of them")
+                  check(shell.rowNamed(rows, "Home")?.folder === "Home", "a path comes before an own name")
                   test.window.showMaximized()
               } },
             { what: "the window is maximized", until: () => test.ready() && test.window.visibility === Window.Maximized,

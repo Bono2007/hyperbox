@@ -126,7 +126,7 @@ impl Jmap {
 
     /// The mailboxes, each with its role. Reads the session first when none is known.
     pub async fn folders(&self) -> Result<Vec<RemoteFolder>> {
-        folders::folders(&self.api).await
+        folders::folders(&self.api, Lane::Sync).await
     }
 }
 
@@ -233,6 +233,7 @@ impl MailSource for Jmap {
     ) -> BoxFuture<'a, Result<Option<Vec<u8>>>> {
         let lane = match priority {
             Priority::Now => Lane::Now,
+            Priority::Bulk => Lane::Sync,
             Priority::Background => Lane::Background,
         };
         Box::pin(async move {

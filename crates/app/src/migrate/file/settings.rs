@@ -33,7 +33,8 @@ pub enum Kind {
     Senders,
     /// `{account key: choice}` as JSON text.
     Scopes,
-    /// `{"<account>/<mailbox>/<folder>": {group, only}}` as JSON text.
+    /// `{"<account>/<mailbox>/": {group, only}}` as JSON text. A folder has the key
+    /// `<account>/folder/<the server's ID for it>`, from older versions `<account>//<its name>`.
     Views,
 }
 
@@ -364,7 +365,7 @@ fn scope_key(key: &str, remap: &Remap, accounts: &[Account]) -> Option<String> {
     Some(account_key(here.0, &account.address))
 }
 
-/// "<account>/<mailbox>/<folder>" with the account's id here; -1 is every account.
+/// The key of a view with the account's id here; -1 is every account.
 fn view_key(key: &str, remap: &Remap) -> Option<String> {
     let (account, rest) = key.split_once('/')?;
     let account: i64 = account.parse().ok()?;
@@ -489,12 +490,12 @@ mod tests {
         let own = json!(json!({ &key: "all" }).to_string());
         assert_eq!(join(name, own, file), None);
 
-        let views = r#"{"3/folder/Travel/2026":{"group":"date","only":[]},"-1/inbox/":{"group":"none","only":["unread"]},"8/inbox/":{"group":"date","only":[]}}"#;
+        let views = r#"{"3/folder/Work/2026":{"group":"date","only":[]},"3//2026":{"group":"sender","only":[]},"-1/inbox/":{"group":"none","only":["unread"]},"8/inbox/":{"group":"date","only":[]}}"#;
         let made = join("viewOptions/views", json!("{}"), json!(views)).unwrap();
         let made: Map<String, Value> = serde_json::from_str(made.as_str().unwrap()).unwrap();
-        let keys: Vec<_> = made.keys().collect();
-        assert_eq!(keys.len(), 2);
-        assert!(made.contains_key("7/folder/Travel/2026") && made.contains_key("-1/inbox/"));
+        let mut keys: Vec<_> = made.keys().collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["-1/inbox/", "7//2026", "7/folder/Work/2026"]);
     }
 
     #[test]

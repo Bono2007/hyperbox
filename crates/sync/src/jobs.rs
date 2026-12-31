@@ -5,14 +5,16 @@
 //! - flags + flags: one flag change (the later one wins per flag);
 //! - move + move: the net move (nothing, when it cancels out);
 //! - move + trash: only the trash (flag jobs stay in front);
-//! - flags after a move or trash: done before them, while the old `remote_id` is still good.
+//! - flags after a move or trash: done before them, while the old `remote_id` is still good;
+//! - a permanent delete merges with nothing: it waits for the jobs in front of it, and no later
+//!   job goes ahead of it.
 //!
 //! An IMAP move can give the Message a new `remote_id`. When the source says which, the later
 //! jobs take it ([`Queue::rename`]). When it cannot (no COPYUID), they are held
 //! ([`Queue::hold`]) and the engine syncs at once. At the end of that sync run, they go on only
 //! with the one new Message that has the same Message-ID and is in the move's destination
 //! Folder ([`Queue::release`]); with none or several, they are dropped and reported
-//! ([`Queue::drop_held`]).
+//! ([`Queue::drop_held`]). While that Folder does not open, they wait.
 //!
 //! A job that the server took and whose end this file cannot save (a full disk) stays `sending`.
 //! In this run it never goes out again: each batch tries to save its end ([`Taken`]). A job whose
@@ -22,6 +24,9 @@
 //! `[SERVERBUG]`, a 5xx without `Retry-After`) waits on its own: each such error counts, the
 //! job waits longer after each ([`wait_after`]), and after [`MAX_ATTEMPTS`] it is `failed`
 //! until the person retries or discards it. Offline tries do not count.
+//!
+//! Jobs that make the same change of different Messages go to the source in one call
+//! ([`Queue::claim_group`]). A server error that the whole group gets counts for none of them.
 //!
 //! Order: a job waits while an earlier job of the same Message is in the queue (in any state,
 //! also `failed`), because each job names the Message by the `remote_id` that the jobs before
@@ -53,6 +58,36 @@ pub enum Job {
     /// Never sent: the server moved the Message to `folder` and did not say its new
     /// `remote_id`. While this marker is there, the Message's jobs are held.
     Moved { folder: Option<String> },
+}
+
+impl Job {
+    /// Whether `other` makes the same change of another Message, so both can go in one call. A
+    /// permanent delete goes alone: its end can start another search for the Message.
+    fn joins(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Apply(Action::Delete { .. }), _) => false,
+            (Self::Apply(a), Self::Apply(b)) => same_change(a, b),
+            _ => false,
+        }
+    }
+}
+
+/// Whether two actions differ only in their Message.
+pub(crate) fn same_change(a: &Action, b: &Action) -> bool {
+    match (a, b) {
+        (Action::SetFlags { changes: a, .. }, Action::SetFlags { changes: b, .. }) => a == b,
+        (
+            Action::Move { add, remove, .. },
+            Action::Move {
+                add: to,
+                remove: from,
+                ..
+            },
+        ) => add == to && remove == from,
+        (Action::Trash { .. }, Action::Trash { .. })
+        | (Action::Delete { .. }, Action::Delete { .. }) => true,
+        _ => false,
+    }
 }
 
 /// The Message a job is for.
@@ -92,9 +127,15 @@ pub fn wait_after(attempts: u32) -> Duration {
 
 /// A queued job that may go: no earlier job of the same Message is in the queue, and for a
 /// Sent copy no earlier Sent copy (module doc). `?1` is the account.
+///
+/// `IS` also compares two NULLs, and unlike an `OR` for them it lets SQLite look the Message up
+/// in `actions_by_message`. The queue can hold thousands of jobs, and this runs for each.
 const READY: &str = "a.account = ?1 AND a.state = 'queued' AND NOT EXISTS (
-    SELECT 1 FROM actions b WHERE b.account = a.account AND b.id < a.id
-        AND (b.remote_id = a.remote_id OR (a.remote_id IS NULL AND b.remote_id IS NULL)))";
+    SELECT 1 FROM actions b
+    WHERE b.account = a.account AND b.remote_id IS a.remote_id AND b.id < a.id)";
+
+/// For a group, [`Queue::claim_group`] looks at this many times its size of the waiting jobs.
+const LOOK: usize = 4;
 
 /// A job that failed for good, for the person to retry or discard.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,15 +163,15 @@ pub(crate) struct Taken {
     /// Without its bytes.
     pub job: Queued,
     pub after: Option<AfterMove>,
-    /// The Message whose `remote_id` a move kept ([`Queue::moved_in_place`]).
-    pub in_place: Option<String>,
 }
 
 impl Queue {
     /// The Account's changes that wait for their end to be saved.
-    pub(crate) fn taken(&self, account: AccountId) -> Vec<Taken> {
+    pub(crate) fn taken(&self, account: AccountId) -> Vec<i64> {
         let of_account = self.taken.values().filter(|t| t.account == account);
-        of_account.cloned().collect()
+        let mut ids: Vec<i64> = of_account.map(|t| t.job.id).collect();
+        ids.sort_unstable();
+        ids
     }
 
     pub(crate) fn has_job(&self, id: i64) -> Result<bool> {
@@ -143,26 +184,36 @@ impl Queue {
 
     /// The Account's jobs that are `sending` while its loop sends none, and that no server is known
     /// to have taken: what became of the last try could not be saved. Such a try counts as a server
-    /// error, so the job waits, and it is `failed` in the end. Returns the jobs that are `failed`
-    /// now.
+    /// error, so the job waits, and it is `failed` in the end. Of a group no job counts it: they
+    /// only wait. Returns the jobs that are `failed` now, without the permanent deletes
+    /// ([`Self::stuck_deletes`]).
     pub(crate) fn count_cut_jobs(
         &mut self,
         account: AccountId,
         now_ms: i64,
         error: &Error,
     ) -> Result<usize> {
-        let mut cut: Vec<i64> = self
+        let mut cut: Vec<(i64, bool)> = self
             .conn
-            .prepare_cached("SELECT id FROM actions WHERE account = ? AND state = 'sending'")
+            .prepare_cached(&format!(
+                "SELECT id, {} FROM actions WHERE account = ? AND state = 'sending'",
+                crate::deletes::JOBS
+            ))
             .db()?
-            .query_map([account.0], |r| r.get(0))
+            .query_map([account.0], |r| Ok((r.get(0)?, r.get(1)?)))
             .db()?
             .collect::<rusqlite::Result<_>>()
             .db()?;
-        cut.retain(|id| !self.taken.contains_key(id));
+        cut.retain(|(id, _)| !self.taken.contains_key(id));
+        if cut.len() > 1 {
+            let ids: Vec<i64> = cut.iter().map(|(id, _)| *id).collect();
+            let next_at = now_ms + wait_after(1).as_millis() as i64;
+            self.retry_jobs(&ids, next_at, error)?;
+            return Ok(0);
+        }
         let mut failed = 0;
-        for id in cut {
-            failed += usize::from(self.count_failure(id, now_ms, error)?);
+        for (id, delete) in cut {
+            failed += usize::from(self.count_failure(id, now_ms, error)? && !delete);
         }
         Ok(failed)
     }
@@ -184,49 +235,96 @@ impl Queue {
     }
 
     /// The Account's oldest job that may go at `now_ms` (module doc), now `sending`.
+    #[cfg(test)]
     pub fn claim_job(&mut self, account: AccountId, now_ms: i64) -> Result<Option<Queued>> {
-        let row = self
-            .conn
-            .query_row(
-                &format!(
-                    "UPDATE actions SET state = 'sending' WHERE id = (
-                         SELECT a.id FROM actions a WHERE {READY} AND a.next_at <= ?2
-                         ORDER BY a.id LIMIT 1)
-                     RETURNING id, job, raw, header"
-                ),
-                params![account.0, now_ms],
-                |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, Option<Vec<u8>>>(2)?,
-                        r.get::<_, Option<String>>(3)?,
-                    ))
-                },
-            )
-            .optional()
-            .db()?;
-        row.map(|(id, job, raw, header)| {
-            Ok(Queued {
-                id,
-                job: parse(&job)?,
-                raw: raw.unwrap_or_default(),
-                header,
-            })
-        })
-        .transpose()
+        Ok(self.claim_group(account, now_ms, 1)?.pop())
     }
 
-    /// A job that waits for the account (offline, sign-in, a server that asked to wait), not
-    /// for itself: it goes again at `next_at_ms` and its count stays.
-    pub fn retry_job(&self, id: i64, next_at_ms: i64, error: &Error) -> Result<()> {
+    /// The Account's oldest job that may go at `now_ms` (module doc), and the next jobs that make
+    /// the same change of other Messages: at most `limit` jobs, now `sending`. A job that the
+    /// server failed before goes alone.
+    ///
+    /// It looks at a few times `limit` of the waiting jobs, not at all of them: the queue can hold
+    /// thousands.
+    pub fn claim_group(
+        &mut self,
+        account: AccountId,
+        now_ms: i64,
+        limit: usize,
+    ) -> Result<Vec<Queued>> {
+        let tx = self.conn.transaction().db()?;
+        let first = tx
+            .prepare_cached(&format!(
+                "SELECT a.id, a.job, a.raw, a.header, a.attempts FROM actions a
+                 WHERE {READY} AND a.next_at <= ?2 ORDER BY a.id LIMIT 1"
+            ))
+            .db()?
+            .query_row(params![account.0, now_ms], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<Vec<u8>>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, u32>(4)?,
+                ))
+            })
+            .optional()
+            .db()?;
+        let Some((id, job, raw, header, attempts)) = first else {
+            return Ok(Vec::new());
+        };
+        let mut group = vec![Queued {
+            id,
+            job: parse(&job)?,
+            raw: raw.unwrap_or_default(),
+            header,
+        }];
+        if attempts == 0 && limit > 1 {
+            let mut near = tx
+                .prepare_cached(&format!(
+                    "SELECT a.id, a.job, a.header FROM (
+                         SELECT id, account, remote_id, state, job, header, next_at, attempts
+                         FROM actions WHERE account = ?1 AND state = 'queued' AND id > ?3
+                         ORDER BY id LIMIT ?4) a
+                     WHERE {READY} AND a.next_at <= ?2 AND a.attempts = 0 ORDER BY a.id"
+                ))
+                .db()?;
+            let look = i64::try_from(limit.saturating_mul(LOOK)).unwrap_or(i64::MAX);
+            let mut rows = near.query(params![account.0, now_ms, id, look]).db()?;
+            while group.len() < limit
+                && let Some(row) = rows.next().db()?
+            {
+                let job: Job = parse(&row.get::<_, String>(1).db()?)?;
+                if group[0].job.joins(&job) {
+                    group.push(Queued {
+                        id: row.get(0).db()?,
+                        job,
+                        raw: Vec::new(),
+                        header: row.get(2).db()?,
+                    });
+                }
+            }
+        }
+        let ids: Vec<i64> = group.iter().map(|job| job.id).collect();
+        tx.execute(
+            "UPDATE actions SET state = 'sending' WHERE id IN (SELECT value FROM json_each(?))",
+            [json(&ids)?],
+        )
+        .db()?;
+        tx.commit().db()?;
+        Ok(group)
+    }
+
+    /// Jobs that wait for the account (offline, sign-in, a server that asked to wait), not for
+    /// themselves: they go again at `next_at_ms` and their count stays.
+    pub fn retry_jobs(&self, ids: &[i64], next_at_ms: i64, error: &Error) -> Result<()> {
         let (kind, text) = stored(error);
         self.conn
             .execute(
                 "UPDATE actions SET state = 'queued', next_at = ?,
                      error_kind = coalesce(?, error_kind), error = coalesce(?, error)
-                 WHERE id = ?",
-                params![next_at_ms, kind, text, id],
+                 WHERE id IN (SELECT value FROM json_each(?))",
+                params![next_at_ms, kind, text, json(&ids)?],
             )
             .db()
             .map(drop)
@@ -261,11 +359,16 @@ impl Queue {
         Ok(failed)
     }
 
-    /// When the Account's next job may go (Unix milliseconds), for the loop's wait.
+    /// When the Account's next job may go (Unix milliseconds), for the loop's wait. Most jobs have
+    /// no wait of their own (0, the smallest time): the first one of them ends the search.
     pub fn next_job_due(&self, account: AccountId) -> Result<Option<i64>> {
         self.conn
             .query_row(
-                &format!("SELECT min(a.next_at) FROM actions a WHERE {READY}"),
+                &format!(
+                    "SELECT coalesce(
+                         (SELECT a.next_at FROM actions a WHERE {READY} AND a.next_at = 0 LIMIT 1),
+                         (SELECT min(a.next_at) FROM actions a WHERE {READY}))"
+                ),
                 [account.0],
                 |r| r.get(0),
             )
@@ -298,6 +401,41 @@ impl Queue {
                     },
                     error: restored(kind.as_deref(), text.unwrap_or_default()),
                 })
+            })
+            .collect()
+    }
+
+    /// The Account's permanent deletes that are `failed`, or that wait behind a `failed` job of
+    /// their Message, with the error of that job: none of them goes out on its own any more.
+    ///
+    /// `CROSS JOIN` makes SQLite start from the failed jobs, which are few.
+    pub(crate) fn stuck_deletes(&self, account: AccountId) -> Result<Vec<(Queued, Error)>> {
+        type Row = (i64, String, Option<String>, Option<String>, Option<String>);
+        let rows: Vec<Row> = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT d.id, d.job, d.header, f.error_kind, f.error FROM actions f
+                 CROSS JOIN actions d ON d.account = f.account AND d.remote_id = f.remote_id
+                     AND d.id >= f.id AND d.{}
+                 WHERE f.account = ? AND f.state = 'failed' GROUP BY d.id ORDER BY d.id",
+                crate::deletes::JOBS
+            ))
+            .db()?
+            .query_map([account.0], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .db()?
+            .collect::<rusqlite::Result<_>>()
+            .db()?;
+        rows.into_iter()
+            .map(|(id, job, header, kind, text)| {
+                let job = Queued {
+                    id,
+                    job: parse(&job)?,
+                    raw: Vec::new(),
+                    header,
+                };
+                Ok((job, restored(kind.as_deref(), text.unwrap_or_default())))
             })
             .collect()
     }
@@ -349,6 +487,7 @@ impl Queue {
         ))
     }
 
+    #[cfg(test)]
     pub fn finish_job(&self, id: i64) -> Result<()> {
         self.conn
             .execute("DELETE FROM actions WHERE id = ?", [id])
@@ -359,36 +498,14 @@ impl Queue {
     /// The server gave the Message the `remote_id` `new`: its later jobs use it.
     pub fn rename(&mut self, account: AccountId, old: &str, new: &str) -> Result<()> {
         let tx = self.conn.transaction().db()?;
-        for (id, job) in rows(&tx, account, old, &["queued", "held", "failed"])? {
-            let job = match job {
-                Job::Apply(action) => Job::Apply(with_remote_id(action, new)),
-                other => other,
-            };
-            tx.execute(
-                "UPDATE actions SET remote_id = ?, job = ? WHERE id = ?",
-                params![new, json(&job)?, id],
-            )
-            .db()?;
-        }
-        crate::edits::rename_base(&tx, account, old, new)?;
-        crate::edits::prune(&tx, account, new)?;
-        keep_in_full_sync(&tx, account, new)?;
-        tx.execute("DELETE FROM action_edits WHERE id = 1", [])
-            .db()?;
-        tx.commit().db()
+        let deletes = rename_jobs(&tx, account, old, new)?;
+        tx.commit().db()?;
+        self.deletes_pending |= deletes;
+        Ok(())
     }
 
-    /// A move or trash kept the Message's `remote_id` (`Applied::Unchanged`). A full sync in
-    /// progress may have read the destination before the move and the origin after it, so no
-    /// page gives the Message: its sweep keeps it.
-    pub fn moved_in_place(&mut self, account: AccountId, remote_id: &str) -> Result<()> {
-        keep_in_full_sync(&self.conn, account, remote_id)
-    }
-
-    /// An IMAP move that the source could not give a new `remote_id` for (no COPYUID). A
-    /// `Moved` marker with the move's destination Folder holds the Message's later jobs, and
-    /// new jobs for the old id. The engine syncs at once; the end of that sync run decides
-    /// ([`Queue::markers`], [`Queue::release`], [`Queue::drop_held`]).
+    /// [`hold_jobs`] for the end of a move, in a transaction of its own.
+    #[cfg(test)]
     pub fn hold(
         &mut self,
         account: AccountId,
@@ -397,43 +514,37 @@ impl Queue {
         folder: Option<String>,
     ) -> Result<()> {
         let tx = self.conn.transaction().db()?;
-        tx.execute(
-            "UPDATE actions SET state = 'held', header = coalesce(?, header)
-             WHERE account = ? AND remote_id = ? AND state = 'queued'",
-            params![header, account.0, remote_id],
-        )
-        .db()?;
-        let marker = Target {
-            remote_id: remote_id.into(),
-            header: header.map(str::to_string),
-        };
-        insert(
-            &tx,
-            account,
-            Some(&marker),
-            &Job::Moved { folder },
-            &[],
-            "held",
-        )?;
-        tx.execute("DELETE FROM action_edits WHERE id = 1", [])
-            .db()?;
-        tx.commit().db()
+        hold_jobs(&tx, account, remote_id, header, folder)?;
+        crate::edits::clear(&tx, account, remote_id)?;
+        tx.commit().db()?;
+        self.deletes_pending = true;
+        Ok(())
     }
 
     /// The Account's holds. A sync run reads them when it starts and decides only these: a
     /// hold made during the run waits for the next one.
     pub fn markers(&self, account: AccountId) -> Result<Vec<Marker>> {
+        self.read_markers("account = ?1", params![account.0])
+    }
+
+    /// The Account's holds of Messages with one of these Message-ID headers.
+    pub fn markers_of(&self, account: AccountId, headers: &[&str]) -> Result<Vec<Marker>> {
+        self.read_markers(
+            "account = ?1 AND header IN (SELECT value FROM json_each(?2))",
+            params![account.0, json(&headers)?],
+        )
+    }
+
+    fn read_markers(&self, which: &str, params: impl rusqlite::Params) -> Result<Vec<Marker>> {
         let rows: Vec<(i64, String, Option<String>, String)> = self
             .conn
-            .prepare_cached(
+            .prepare_cached(&format!(
                 "SELECT id, remote_id, header, job FROM actions
-                 WHERE account = ? AND state = 'held' AND job LIKE '{\"Moved\":%'
-                 ORDER BY id",
-            )
+                 WHERE {which} AND state = 'held' AND job LIKE '{{\"Moved\":%'
+                 ORDER BY id"
+            ))
             .db()?
-            .query_map([account.0], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })
+            .query_map(params, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
             .db()?
             .collect::<rusqlite::Result<_>>()
             .db()?;
@@ -473,8 +584,10 @@ impl Queue {
             }
         }
         crate::edits::rename_base(&tx, account, &marker.remote_id, new)?;
+        let deletes = crate::deletes::rename(&tx, account, &marker.remote_id, new)?;
         crate::edits::prune(&tx, account, new)?;
         tx.commit().db()?;
+        self.deletes_pending |= deletes;
         Ok(moved)
     }
 
@@ -490,21 +603,30 @@ impl Queue {
                 dropped.push(action);
             }
         }
+        let ended = crate::deletes::forget(&tx, account, &marker.remote_id)?;
         crate::edits::prune(&tx, account, &marker.remote_id)?;
         tx.commit().db()?;
+        self.deletes_pending |= ended;
         Ok(dropped)
     }
 
-    /// The actions not yet done on the server, per Message, in order.
-    pub fn pending_actions(&self, account: AccountId) -> Result<HashMap<String, Vec<Action>>> {
+    /// The actions of these Messages not yet done on the server, per Message, in order.
+    pub fn pending_actions(
+        &self,
+        account: AccountId,
+        remotes: &[&str],
+    ) -> Result<HashMap<String, Vec<Action>>> {
         let rows: Vec<(String, String)> = self
             .conn
             .prepare_cached(
-                "SELECT remote_id, job FROM actions WHERE account = ? AND remote_id IS NOT NULL
+                "SELECT remote_id, job FROM actions
+                 WHERE account = ? AND remote_id IN (SELECT value FROM json_each(?))
                  ORDER BY id",
             )
             .db()?
-            .query_map([account.0], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_map(params![account.0, json(&remotes)?], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
             .db()?
             .collect::<rusqlite::Result<_>>()
             .db()?;
@@ -517,14 +639,15 @@ impl Queue {
         Ok(pending)
     }
 
-    /// The Messages with any job not yet done (held ones too).
-    pub fn pending(&self, account: AccountId) -> Result<HashSet<String>> {
+    /// Those of these Messages with any job not yet done (held ones too).
+    pub fn pending(&self, account: AccountId, remotes: &[String]) -> Result<HashSet<String>> {
         self.conn
             .prepare_cached(
-                "SELECT DISTINCT remote_id FROM actions WHERE account = ? AND remote_id IS NOT NULL",
+                "SELECT DISTINCT remote_id FROM actions
+                 WHERE account = ? AND remote_id IN (SELECT value FROM json_each(?))",
             )
             .db()?
-            .query_map([account.0], |r| r.get(0))
+            .query_map(params![account.0, json(&remotes)?], |r| r.get(0))
             .db()?
             .collect::<rusqlite::Result<_>>()
             .db()
@@ -576,20 +699,25 @@ pub fn add_action(
     // A new action on the Message is the person's retry of its waiting and failed jobs: they
     // merge with it as unsent jobs, and start their count again. (The merge below also moves
     // jobs from row to row, so a count could not stay with its job.)
-    conn.execute(
+    conn.prepare_cached(
         "UPDATE actions SET attempts = 0, next_at = 0, error_kind = NULL, error = NULL,
              state = CASE state WHEN 'failed' THEN ? ELSE state END
          WHERE account = ? AND remote_id = ? AND state IN ('queued', 'held', 'failed')",
-        params![state, account.0, target.remote_id],
     )
+    .db()?
+    .execute(params![state, account.0, target.remote_id])
     .db()?;
-    let unsent: Vec<(i64, Action)> = all
+    let mut unsent: Vec<(i64, Action)> = all
         .into_iter()
         .filter_map(|(id, job)| match job {
             Job::Apply(action) => Some((id, action)),
             _ => None,
         })
         .collect();
+    let is_delete = |(_, action): &(i64, Action)| matches!(action, Action::Delete { .. });
+    if let Some(last) = unsent.iter().rposition(is_delete) {
+        unsent.drain(..=last);
+    }
     let add = |action: Action| {
         insert(conn, account, Some(target), &Job::Apply(action), &[], state).map(drop)
     };
@@ -606,16 +734,16 @@ pub fn add_action(
             add(action)
         }
         Action::SetFlags { changes, .. } => {
-            let barrier = unsent
-                .iter()
-                .position(|(_, a)| !matches!(a, Action::SetFlags { .. }));
+            // The last one: a job that was on its way when the next one came, and went back, is in
+            // front of it.
+            let flags = |(_, a): &&(i64, Action)| matches!(a, Action::SetFlags { .. });
             if let Some((
                 id,
                 Action::SetFlags {
                     changes: earlier,
                     remote_id,
                 },
-            )) = unsent[..barrier.unwrap_or(unsent.len())].first()
+            )) = unsent.iter().rfind(flags)
             {
                 let merged = Action::SetFlags {
                     remote_id: remote_id.clone(),
@@ -623,20 +751,15 @@ pub fn add_action(
                 };
                 return update(conn, *id, &merged);
             }
-            let Some(barrier) = barrier else {
-                return add(action);
-            };
             // Ahead of the first move or trash, which can give the Message a new remote_id:
             // the jobs from there on move one row later.
-            let mut actions: Vec<Action> =
-                unsent[barrier..].iter().map(|(_, a)| a.clone()).collect();
-            let last = actions
-                .last()
-                .cloned()
-                .ok_or_else(|| Error::Storage("no barrier job".into()))?;
+            let mut actions: Vec<Action> = unsent.iter().map(|(_, a)| a.clone()).collect();
+            let Some(last) = actions.last().cloned() else {
+                return add(action);
+            };
             let new_row = insert(conn, account, Some(target), &Job::Apply(last), &[], state)?;
             actions.insert(0, action);
-            let ids = unsent[barrier..].iter().map(|(id, _)| *id).chain([new_row]);
+            let ids = unsent.iter().map(|(id, _)| *id).chain([new_row]);
             for (id, action) in ids.zip(&actions) {
                 update(conn, id, action)?;
             }
@@ -671,7 +794,71 @@ pub fn add_action(
                 remove: from,
             }),
         },
+        Action::Delete { .. } => add(action),
     }
+}
+
+/// The server gave the Message the `remote_id` `new`: its later jobs use it, and the journal has
+/// no row of the old one any more. Returns whether its permanent delete goes on with the new id.
+pub(crate) fn rename_jobs(
+    conn: &Connection,
+    account: AccountId,
+    old: &str,
+    new: &str,
+) -> Result<bool> {
+    for (id, job) in rows(conn, account, old, &["queued", "held", "failed"])? {
+        let job = match job {
+            Job::Apply(action) => Job::Apply(with_remote_id(action, new)),
+            other => other,
+        };
+        conn.execute(
+            "UPDATE actions SET remote_id = ?, job = ? WHERE id = ?",
+            params![new, json(&job)?, id],
+        )
+        .db()?;
+    }
+    crate::edits::rename_base(conn, account, old, new)?;
+    let deletes = crate::deletes::rename(conn, account, old, new)?;
+    crate::edits::prune(conn, account, new)?;
+    keep_in_full_sync(conn, account, new)?;
+    crate::edits::clear(conn, account, old)?;
+    Ok(deletes)
+}
+
+/// Holds the jobs of a Message whose `remote_id` is no longer known, behind a `Moved` marker
+/// with the Folder to look in: an IMAP move that the source could not give a new `remote_id` for
+/// (no COPYUID). It holds the Message's later jobs, and new jobs for the old id. The engine syncs
+/// at once; the end of that sync run decides ([`Queue::markers`], [`Queue::release`],
+/// [`Queue::drop_held`]).
+pub(crate) fn hold_jobs(
+    conn: &Connection,
+    account: AccountId,
+    remote_id: &str,
+    header: Option<&str>,
+    folder: Option<String>,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE actions SET state = 'held', header = coalesce(?, header)
+         WHERE account = ? AND remote_id = ? AND state IN ('queued', 'sending')",
+        params![header, account.0, remote_id],
+    )
+    .db()?;
+    if let Some(folder) = &folder {
+        crate::deletes::look_in(conn, account, remote_id, folder)?;
+    }
+    let marker = Target {
+        remote_id: remote_id.into(),
+        header: header.map(str::to_string),
+    };
+    insert(
+        conn,
+        account,
+        Some(&marker),
+        &Job::Moved { folder },
+        &[],
+        "held",
+    )
+    .map(drop)
 }
 
 pub fn insert(
@@ -701,24 +888,30 @@ pub fn insert(
     .db()
 }
 
-/// A full sync in progress counts the Message as seen, so its sweep keeps it.
-fn keep_in_full_sync(conn: &Connection, account: AccountId, remote_id: &str) -> Result<()> {
-    conn.execute(
+/// A full sync in progress counts the Message as seen, so its sweep keeps it. A move that kept the
+/// `remote_id` needs this too: the sync may have read the destination before the move and the
+/// origin after it, so no page gives the Message.
+pub(crate) fn keep_in_full_sync(
+    conn: &Connection,
+    account: AccountId,
+    remote_id: &str,
+) -> Result<()> {
+    conn.prepare_cached(
         "INSERT OR IGNORE INTO seen (account, remote_id)
          SELECT account, ? FROM full_sync WHERE account = ?",
-        params![remote_id, account.0],
     )
+    .db()?
+    .execute(params![remote_id, account.0])
     .db()
     .map(drop)
 }
 
 fn update(conn: &Connection, id: i64, action: &Action) -> Result<()> {
-    conn.execute(
-        "UPDATE actions SET job = ? WHERE id = ?",
-        params![json(&Job::Apply(action.clone()))?, id],
-    )
-    .db()
-    .map(drop)
+    conn.prepare_cached("UPDATE actions SET job = ? WHERE id = ?")
+        .db()?
+        .execute(params![json(&Job::Apply(action.clone()))?, id])
+        .db()
+        .map(drop)
 }
 
 /// The Message's jobs in these states, in order.
@@ -774,6 +967,7 @@ fn with_remote_id(action: Action, new: &str) -> Action {
             remove,
         },
         Action::Trash { .. } => Action::Trash { remote_id },
+        Action::Delete { .. } => Action::Delete { remote_id },
     }
 }
 
@@ -890,7 +1084,7 @@ mod tests {
                 Action::SetFlags { remote_id, .. } | Action::Move { remote_id, .. } => {
                     remote_id == "m1"
                 }
-                Action::Trash { .. } => false,
+                Action::Trash { .. } | Action::Delete { .. } => false,
             })
             .collect();
         assert_eq!(
@@ -940,6 +1134,222 @@ mod tests {
         assert_eq!(drain(&mut q), vec![star("u9", true)]);
     }
 
+    /// A queue of two Accounts: several jobs for one Message, jobs without an id, every state.
+    fn random_queue(q: &Queue, rng: &mut fastrand::Rng) {
+        q.conn.execute_batch("DELETE FROM actions").unwrap();
+        for _ in 0..rng.u32(0..40) {
+            let id = rng.u32(0..8);
+            let remote = (id > 0).then(|| format!("m{id}"));
+            let state = ["queued", "queued", "queued", "sending", "held", "failed"];
+            let job = match &remote {
+                Some(remote) => Job::Apply(star(remote, rng.bool())),
+                None => Job::Append {
+                    folder: "Sent".into(),
+                    flags: Flags::default(),
+                },
+            };
+            q.conn
+                .execute(
+                    "INSERT INTO actions (account, remote_id, job, state, next_at)
+                     VALUES (?, ?, ?, ?, ?)",
+                    params![
+                        rng.i64(1..=2),
+                        remote,
+                        json(&job).unwrap(),
+                        state[rng.usize(..state.len())],
+                        rng.i64(0..5) * 10
+                    ],
+                )
+                .unwrap();
+        }
+    }
+
+    /// `next_job_due`, `claim_job` and the reads of a page against a plain reading of the rules.
+    #[test]
+    fn the_queue_answers_the_same_for_each_order_of_jobs() {
+        const PLAIN: &str = "a.account = ?1 AND a.state = 'queued' AND NOT EXISTS (
+            SELECT 1 FROM actions b WHERE b.account = a.account AND b.id < a.id
+            AND (b.remote_id = a.remote_id OR (a.remote_id IS NULL AND b.remote_id IS NULL)))";
+        let (_d, mut q) = queue();
+        let mut rng = fastrand::Rng::with_seed(7);
+        for _ in 0..300 {
+            random_queue(&q, &mut rng);
+            let all: Vec<(String, String)> = q
+                .conn
+                .prepare("SELECT remote_id, job FROM actions WHERE account = 1 AND remote_id NOT NULL ORDER BY id")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            let asked = ["m1", "m2", "m3", "m9"];
+            let mut waiting: HashMap<String, Vec<Action>> = HashMap::new();
+            for (remote, job) in all.iter().filter(|(r, _)| asked.contains(&r.as_str())) {
+                if let Job::Apply(action) = parse(job).unwrap() {
+                    waiting.entry(remote.clone()).or_default().push(action);
+                }
+            }
+            assert_eq!(q.pending_actions(A, &asked).unwrap(), waiting);
+            assert_eq!(
+                q.pending(A, &asked.map(String::from)).unwrap(),
+                waiting.into_keys().collect()
+            );
+            loop {
+                let due: Option<i64> = q
+                    .conn
+                    .query_row(
+                        &format!("SELECT min(a.next_at) FROM actions a WHERE {PLAIN}"),
+                        [A.0],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(q.next_job_due(A).unwrap(), due);
+                let now = rng.i64(0..60);
+                let next: Option<i64> = q
+                    .conn
+                    .query_row(
+                        &format!(
+                            "SELECT min(a.id) FROM actions a WHERE {PLAIN} AND a.next_at <= ?2"
+                        ),
+                        [A.0, now],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                let job = q.claim_job(A, now).unwrap();
+                assert_eq!(job.as_ref().map(|j| j.id), next);
+                match job {
+                    Some(job) => q.finish_job(job.id).unwrap(),
+                    None if due.is_none_or(|due| due <= now) => break,
+                    None => {}
+                }
+            }
+        }
+    }
+
+    /// A lookup by Account alone reads the whole queue again for each job.
+    #[test]
+    fn an_earlier_job_is_looked_up_by_its_message() {
+        let (_d, q) = queue();
+        let plan: Vec<String> = q
+            .conn
+            .prepare(&format!(
+                "EXPLAIN QUERY PLAN SELECT min(a.next_at) FROM actions a WHERE {READY}"
+            ))
+            .unwrap()
+            .query_map([A.0], |r| r.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let earlier = plan.iter().find(|step| step.contains(" b ")).unwrap();
+        assert!(
+            earlier.ends_with("(account=? AND remote_id=? AND rowid<?)"),
+            "{plan:?}"
+        );
+    }
+
+    fn claimed(q: &mut Queue, now: i64, limit: usize) -> Vec<String> {
+        let group = q.claim_group(A, now, limit).unwrap();
+        let id = |queued: Queued| match queued.job {
+            Job::Apply(Action::SetFlags { remote_id, .. })
+            | Job::Apply(Action::Move { remote_id, .. })
+            | Job::Apply(Action::Trash { remote_id })
+            | Job::Apply(Action::Delete { remote_id }) => remote_id,
+            other => format!("{other:?}"),
+        };
+        group.into_iter().map(id).collect()
+    }
+
+    #[test]
+    fn a_group_has_one_change_of_different_messages() {
+        let (_d, mut q) = queue();
+        let archive = |id: &str| mv(id, &["Archive"], &["INBOX"]);
+        for id in ["m1", "m2", "m3", "m4"] {
+            push(&mut q, id, star(id, true));
+            push(&mut q, id, archive(id));
+        }
+        push(&mut q, "m5", star("m5", false));
+        push(&mut q, "m6", archive("m6"));
+        push(&mut q, "m7", mv("m7", &["Archive"], &["Travel"]));
+        push(&mut q, "m8", star("m8", true));
+        // The archives of m1 to m4 wait for the stars.
+        assert_eq!(claimed(&mut q, 0, 3), ["m1", "m2", "m3"]);
+        assert_eq!(claimed(&mut q, 0, 9), ["m4", "m8"]);
+        assert_eq!(claimed(&mut q, 0, 9), ["m5"]);
+        assert_eq!(claimed(&mut q, 0, 9), ["m6"]);
+        assert_eq!(claimed(&mut q, 0, 9), ["m7"]);
+        assert!(claimed(&mut q, 0, 9).is_empty());
+    }
+
+    #[test]
+    fn a_failed_job_a_delete_and_a_job_that_waits_join_no_group() {
+        let (_d, mut q) = queue();
+        for id in ["m1", "m2", "m3", "m4"] {
+            push(&mut q, id, star(id, true));
+        }
+        let first = q.claim_job(A, 0).unwrap().unwrap();
+        q.count_failure(first.id, 0, &bug()).unwrap();
+        let second = q.claim_job(A, 0).unwrap().unwrap();
+        q.retry_jobs(&[second.id], 500, &bug()).unwrap();
+        assert_eq!(claimed(&mut q, 499, 9), ["m3", "m4"]);
+        let later = i64::MAX;
+        assert_eq!(claimed(&mut q, later, 9), ["m1"]);
+        assert_eq!(claimed(&mut q, later, 9), ["m2"]);
+
+        for id in ["m5", "m6"] {
+            let delete = Action::Delete {
+                remote_id: id.into(),
+            };
+            push(&mut q, id, delete);
+        }
+        assert_eq!(claimed(&mut q, 0, 9), ["m5"]);
+        assert_eq!(claimed(&mut q, 0, 9), ["m6"]);
+    }
+
+    /// 50,000 changes wait, and no other one is like the first: a claim looks at a few of them.
+    #[test]
+    fn a_claim_does_not_read_the_whole_queue() {
+        let mut steps = Vec::new();
+        for waiting in [5_000, 50_000] {
+            let (_d, mut q) = queue();
+            let tx = q.conn.transaction().unwrap();
+            for n in 0..waiting {
+                let id = format!("m{n}");
+                let job = Job::Apply(star(&id, n > 0));
+                insert(&tx, A, Some(&target(&id)), &job, &[], "queued").unwrap();
+            }
+            tx.commit().unwrap();
+            let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counter = std::sync::Arc::clone(&count);
+            let tick = move || {
+                counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                false
+            };
+            q.conn.progress_handler(100, Some(tick)).unwrap();
+            assert_eq!(claimed(&mut q, 0, 1000), ["m0"]);
+            steps.push(count.load(std::sync::atomic::Ordering::Relaxed));
+        }
+        assert!(steps[1] <= steps[0] + 1, "{steps:?}");
+    }
+
+    /// A star was on its way when the next change came, and it went back: a third change must not
+    /// go in front of the second one.
+    #[test]
+    fn a_flag_change_merges_with_the_last_one() {
+        for moved in [false, true] {
+            let (_d, mut q) = queue();
+            if moved {
+                push(&mut q, "m1", mv("m1", &["Archive"], &["INBOX"]));
+            } else {
+                push(&mut q, "m1", star("m1", true));
+            }
+            let first = q.claim_job(A, 0).unwrap().unwrap();
+            push(&mut q, "m1", star("m1", false));
+            q.retry_jobs(&[first.id], 0, &bug()).unwrap();
+            push(&mut q, "m1", star("m1", true));
+            assert_eq!(drain(&mut q).last(), Some(&star("m1", true)));
+        }
+    }
+
     /// Moves m1 (in flight), queues a star after it, and holds the star (no new id).
     fn held_star(q: &mut Queue, header: Option<&str>) {
         push(q, "m1", mv("m1", &["Archive"], &["INBOX"]));
@@ -957,7 +1367,7 @@ mod tests {
         push(&mut q, "m1", seen("m1"));
         push(&mut q, "m2", seen("m2"));
         assert_eq!(drain(&mut q), vec![seen("m2")]);
-        assert!(q.pending(A).unwrap().contains("m1"));
+        assert!(q.pending(A, &["m1".into()]).unwrap().contains("m1"));
 
         let markers = q.markers(A).unwrap();
         assert_eq!(markers.len(), 1);
@@ -965,7 +1375,10 @@ mod tests {
         let both = flags("u9", Some(true), Some(true));
         assert_eq!(q.release(A, &markers[0], "u9").unwrap(), vec![both.clone()]);
         assert_eq!(drain(&mut q), vec![both]);
-        assert!(q.pending(A).unwrap().is_empty(), "the marker is gone");
+        assert!(
+            q.pending(A, &["m1".into()]).unwrap().is_empty(),
+            "the marker is gone"
+        );
     }
 
     fn bug() -> Error {
@@ -1062,7 +1475,7 @@ mod tests {
             }]
         );
         assert!(
-            q.pending(A).unwrap().contains("m1"),
+            q.pending(A, &["m1".into()]).unwrap().contains("m1"),
             "its local change stays"
         );
     }
@@ -1120,6 +1533,6 @@ mod tests {
             vec![flags("m1", Some(true), Some(true))]
         );
         assert!(drain(&mut q).is_empty());
-        assert!(q.pending(A).unwrap().is_empty());
+        assert!(q.pending(A, &["m1".into()]).unwrap().is_empty());
     }
 }

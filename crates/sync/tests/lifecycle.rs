@@ -342,6 +342,7 @@ async fn a_full_sync_cut_by_a_restart_never_sweeps_from_the_old_cursor() {
                 changes: vec![inbox(4)],
                 cursor: hyperbox_core::contract::source::SyncCursor("c2".into()),
                 more: false,
+                unopened: Vec::new(),
             },
         ));
     }

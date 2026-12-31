@@ -78,6 +78,8 @@ pub struct Checked {
     pub can_move: bool,
     /// A Folder for Archive: the Archive role, one named "Archive", or the `All` role (F14).
     pub has_archive: bool,
+    /// The server has Gmail's ids (`X-GM-EXT-1`).
+    pub gmail: bool,
 }
 
 /// Tests the settings with the Mozilla root certificates. `fallback_user` is tried when IMAP
@@ -205,6 +207,7 @@ async fn check_imap(
             },
             can_move: session.has("MOVE") || session.has("UIDPLUS"),
             has_archive,
+            gmail: session.has("X-GM-EXT-1"),
         };
         return Ok((checked, user.to_owned()));
     }

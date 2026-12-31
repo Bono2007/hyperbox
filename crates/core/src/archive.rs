@@ -95,15 +95,16 @@ pub fn target<'a>(settings: &Value, folders: &'a [Folder]) -> Target<'a> {
     }
 }
 
-/// The Folder Hyperbox finds by itself: the one with the Archive role, else one named
-/// "Archive", else the one with the `All` role (`[Gmail]/All Mail`).
+/// The Folder Hyperbox finds by itself: the one with the Archive role, else one with the path
+/// "Archive", else the one with the `All` role (`[Gmail]/All Mail`). An "Archive" in another
+/// Folder ("Clients/Archive") is a Folder of the person.
 pub fn automatic(folders: &[Folder]) -> Option<&Folder> {
     let role = |r| folders.iter().find(|f| f.role == Some(r));
     role(FolderRole::Archive)
         .or_else(|| {
             folders
                 .iter()
-                .find(|f| f.name.eq_ignore_ascii_case("archive"))
+                .find(|f| f.parent.is_none() && f.name.eq_ignore_ascii_case("archive"))
         })
         .or_else(|| role(FolderRole::All))
 }
@@ -121,6 +122,7 @@ pub fn can_choose(folder: &Folder) -> bool {
 mod tests {
     use super::*;
     use crate::contract::model::{AccountId, FolderId};
+    use crate::contract::source::FolderRights;
 
     fn folder(id: i64, remote: &str, role: Option<FolderRole>) -> Folder {
         Folder {
@@ -129,6 +131,11 @@ mod tests {
             remote_id: remote.into(),
             name: remote.rsplit('/').next().unwrap_or(remote).into(),
             role,
+            parent: None,
+            holds_mail: true,
+            hidden: false,
+            order: None,
+            rights: FolderRights::all(),
         }
     }
 
@@ -156,6 +163,24 @@ mod tests {
         assert_eq!(pick(&[all.clone(), named]), Some(FolderId(2)));
         assert_eq!(pick(&[inbox.clone(), all]), Some(FolderId(3)));
         assert_eq!(pick(&[inbox]), None);
+    }
+
+    #[test]
+    fn an_archive_in_another_folder_is_only_a_choice() {
+        let folders = [
+            folder(1, "Clients", None),
+            Folder {
+                parent: Some(FolderId(1)),
+                ..folder(2, "Clients/Archive", None)
+            },
+            folder(3, "[Gmail]/All Mail", Some(FolderRole::All)),
+        ];
+        assert_eq!(automatic(&folders), Some(&folders[2]));
+        assert_eq!(automatic(&folders[..2]), None);
+        assert_eq!(
+            target(&chosen("Clients/Archive"), &folders),
+            Target::Folder(&folders[1])
+        );
     }
 
     #[test]

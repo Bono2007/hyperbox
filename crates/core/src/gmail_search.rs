@@ -61,6 +61,11 @@ pub fn gmail_query(query: &Query) -> Result<String> {
             Term::After(time) => format!("after:{time}"),
             Term::Before(time) => format!("before:{time}"),
             Term::In(FolderRef::Name(name)) => format!("label:{}", literal(name)?),
+            Term::In(FolderRef::Id(_)) => {
+                return Err(Error::Invalid(
+                    "Gmail cannot search for this folder.".into(),
+                ));
+            }
             Term::In(FolderRef::Role(role)) => match role {
                 FolderRole::Inbox => "in:inbox",
                 FolderRole::Sent => "in:sent",

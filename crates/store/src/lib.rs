@@ -10,6 +10,7 @@ mod calendar_series;
 mod codec;
 mod contacts;
 mod files;
+mod folders;
 mod messages;
 mod schema;
 mod search;
@@ -29,7 +30,7 @@ use hyperbox_core::contract::calendar::{
     CalendarSync, CalendarUpdate, Conflict, EventAction, FailedCalendar, LocalChange, NextAction,
     ObjectInfo,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -40,13 +41,13 @@ use hyperbox_core::contract::model::{
 use hyperbox_core::contract::query::Query;
 use hyperbox_core::contract::source::{RemoteFolder, SyncCursor};
 use hyperbox_core::contract::store::{
-    CachedFile, CachedKind, CachedSearch, Count, DraftHeader, NoticeMessage, ObjectCopy, Page,
-    Store,
+    CachedFile, CachedKind, CachedSearch, Count, DraftHeader, Edit, NoticeMessage, ObjectCopy,
+    Page, Store,
 };
 use hyperbox_core::contract::{Error, Result};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
-use codec::{Column, Json};
+use codec::Json;
 
 /// The page cache of a connection, in KiB, unless it opens with its own
 /// ([`SqliteStore::open_with_cache`]). The app opens five connections, and a 64 MiB cache in each
@@ -314,61 +315,13 @@ impl Store for SqliteStore {
     fn set_folders(&mut self, account: AccountId, folders: &[RemoteFolder]) -> Result<Vec<Folder>> {
         let tx = self.conn.transaction().db()?;
         require_account(&tx, account)?;
-        let mut saved = Vec::with_capacity(folders.len());
-        {
-            let mut upsert = tx
-                .prepare_cached(
-                    "INSERT INTO folders (account, remote_id, name, role) VALUES (?, ?, ?, ?)
-                     ON CONFLICT (account, remote_id)
-                     DO UPDATE SET name = excluded.name, role = excluded.role
-                     RETURNING id",
-                )
-                .db()?;
-            for f in folders {
-                let id = upsert
-                    .query_row(
-                        params![account.0, f.remote_id, f.name, f.role.map(codec::role)],
-                        |r| r.get(0),
-                    )
-                    .db()?;
-                saved.push(Folder {
-                    id: FolderId(id),
-                    account,
-                    remote_id: f.remote_id.clone(),
-                    name: f.name.clone(),
-                    role: f.role,
-                });
-            }
-        }
-        let keep: Vec<i64> = saved.iter().map(|f| f.id.0).collect();
-        tx.execute(
-            "DELETE FROM folders WHERE account = ? AND id NOT IN (SELECT value FROM json_each(?))",
-            params![account.0, codec::json(&keep)?],
-        )
-        .db()?;
+        let saved = folders::save(&tx, account, folders)?;
         tx.commit().db()?;
         Ok(saved)
     }
 
     fn folders(&self, account: AccountId) -> Result<Vec<Folder>> {
-        let mut stmt = self
-            .conn
-            .prepare_cached(
-                "SELECT id, remote_id, name, role FROM folders WHERE account = ? ORDER BY id",
-            )
-            .db()?;
-        stmt.query_map([account.0], |r| {
-            Ok(Folder {
-                id: FolderId(r.get(0)?),
-                account,
-                remote_id: r.get(1)?,
-                name: r.get(2)?,
-                role: r.get::<_, Option<Column<_>>>(3)?.map(|c| c.0),
-            })
-        })
-        .db()?
-        .collect::<rusqlite::Result<_>>()
-        .db()
+        folders::of_account(&self.conn, account)
     }
 
     fn upsert_message(&mut self, meta: &MessageMeta, body: &MessageBody) -> Result<MessageId> {
@@ -449,22 +402,22 @@ impl Store for SqliteStore {
     ) -> Result<Option<(Flags, Vec<FolderId>)>> {
         let row = self
             .conn
-            .query_row(
+            .prepare_cached(
                 "SELECT id, seen, starred, answered, draft FROM messages
             WHERE account = ? AND remote_id = ?",
-                params![account.0, remote],
-                |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        Flags {
-                            seen: r.get(1)?,
-                            starred: r.get(2)?,
-                            answered: r.get(3)?,
-                            draft: r.get(4)?,
-                        },
-                    ))
-                },
             )
+            .db()?
+            .query_row(params![account.0, remote], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    Flags {
+                        seen: r.get(1)?,
+                        starred: r.get(2)?,
+                        answered: r.get(3)?,
+                        draft: r.get(4)?,
+                    },
+                ))
+            })
             .optional()
             .db()?;
         let Some((id, flags)) = row else {
@@ -483,25 +436,7 @@ impl Store for SqliteStore {
 
     fn set_flags(&mut self, account: AccountId, remote_id: &str, flags: Flags) -> Result<()> {
         let tx = self.conn.transaction().db()?;
-        // An Account on the Gmail API or Graph keeps a saved answered flag (`keeps_answered`).
-        let thread = tx
-            .query_row(
-                "UPDATE messages SET seen = ?1, starred = ?2, draft = ?4,
-                     answered = ?3 OR (answered AND (SELECT json_extract(mail, '$.backend')
-                         FROM accounts WHERE id = ?5) IN ('gmail_rest', 'graph'))
-                 WHERE account = ?5 AND remote_id = ?6 RETURNING thread",
-                params![
-                    flags.seen,
-                    flags.starred,
-                    flags.answered,
-                    flags.draft,
-                    account.0,
-                    remote_id
-                ],
-                |r| r.get(0).map(ThreadId),
-            )
-            .optional()
-            .db()?
+        let thread = messages::set_flags(&tx, account, remote_id, flags)?
             .ok_or_else(|| not_found(remote_id))?;
         threading::refresh(&tx, thread)?;
         tx.commit().db()
@@ -517,6 +452,30 @@ impl Store for SqliteStore {
         let (id, _) =
             messages::find(&tx, account, remote_id)?.ok_or_else(|| not_found(remote_id))?;
         messages::set_folders(&tx, account, id, folders)?;
+        tx.commit().db()
+    }
+
+    fn apply_edits(&mut self, account: AccountId, edits: &[Edit]) -> Result<()> {
+        if edits.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction().db()?;
+        let mut threads = BTreeSet::new();
+        for edit in edits {
+            let remote_id = &edit.remote_id;
+            let (id, thread) =
+                messages::find(&tx, account, remote_id)?.ok_or_else(|| not_found(remote_id))?;
+            if let Some(flags) = edit.flags {
+                messages::set_flags(&tx, account, remote_id, flags)?;
+            }
+            if let Some(folders) = &edit.folders {
+                messages::set_folders(&tx, account, id, folders)?;
+            }
+            threads.insert(thread.0);
+        }
+        for thread in threads {
+            threading::refresh(&tx, ThreadId(thread))?;
+        }
         tx.commit().db()
     }
 

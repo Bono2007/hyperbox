@@ -222,10 +222,6 @@
         <translation>Mot de passe</translation>
     </message>
     <message>
-        <source>The server did not accept the saved password.</source>
-        <translation type="vanished">Le serveur n’a pas accepté le mot de passe enregistré.</translation>
-    </message>
-    <message>
         <source>The server needs the password of this account.</source>
         <translation>Le serveur a besoin du mot de passe de ce compte.</translation>
     </message>
@@ -2112,14 +2108,6 @@
         <translation>Autre fournisseur</translation>
     </message>
     <message>
-        <source>Hyperbox sends anonymous usage data, never your mail. You can turn it off in Settings.</source>
-        <translation type="vanished">Hyperbox envoie des statistiques d’utilisation anonymes, jamais vos messages. Vous pouvez les désactiver dans les réglages.</translation>
-    </message>
-    <message>
-        <source>What Hyperbox sends</source>
-        <translation type="vanished">Ce qu’Hyperbox envoie</translation>
-    </message>
-    <message>
         <source>Port</source>
         <translation>Port</translation>
     </message>
@@ -2981,14 +2969,6 @@
         <translation>Recherche sur le Web</translation>
     </message>
     <message>
-        <source>Downloading a file</source>
-        <translation type="vanished">Téléchargement d’un fichier</translation>
-    </message>
-    <message>
-        <source>Editing an image</source>
-        <translation type="vanished">Modification d’une image</translation>
-    </message>
-    <message>
         <source>%1 is working</source>
         <translation>%1 travaille</translation>
     </message>
@@ -3091,10 +3071,6 @@
         <translation>%1 ajouté</translation>
     </message>
     <message>
-        <source>Moved %1 to Inbox</source>
-        <translation>Déplacé vers la boîte de réception&#xa0;: %1</translation>
-    </message>
-    <message>
         <source>Moved %1 to %2</source>
         <translation>Déplacé vers «&#xa0;%2&#xa0;»&#xa0;: %1</translation>
     </message>
@@ -3115,8 +3091,36 @@
         <translation>Annuler</translation>
     </message>
     <message>
+        <source>Marked %1 as read</source>
+        <translation>Marqué comme lu : %1</translation>
+    </message>
+    <message>
+        <source>Marked %1 as unread</source>
+        <translation>Marqué comme non lu : %1</translation>
+    </message>
+    <message>
+        <source>Starred %1</source>
+        <translation>Suivi ajouté : %1</translation>
+    </message>
+    <message>
+        <source>Unstarred %1</source>
+        <translation>Suivi retiré : %1</translation>
+    </message>
+    <message>
         <source>Moved %1 to Trash</source>
         <translation>Mis à la corbeille&#xa0;: %1</translation>
+    </message>
+    <message>
+        <source>Deleted %1 forever</source>
+        <translation>Supprimé définitivement : %1</translation>
+    </message>
+    <message>
+        <source>Already in %1</source>
+        <translation>Déjà dans « %1 »</translation>
+    </message>
+    <message>
+        <source>Moved to %1</source>
+        <translation>Déplacé vers « %1 »</translation>
     </message>
     <message>
         <source>Mark as read</source>
@@ -3137,10 +3141,6 @@
     <message>
         <source>Pick threads from one account to move them.</source>
         <translation>Choisissez des conversations d’un seul compte pour les déplacer.</translation>
-    </message>
-    <message>
-        <source>Delete forever is not available yet.</source>
-        <translation>La suppression définitive n’est pas encore disponible.</translation>
     </message>
     <message>
         <source>Unified Inbox</source>
@@ -12918,6 +12918,14 @@
         <translation>Supprimer</translation>
     </message>
     <message>
+        <source>Connect to the internet to delete forever.</source>
+        <translation>Connectez-vous à Internet pour supprimer définitivement.</translation>
+    </message>
+    <message>
+        <source>Delete forever</source>
+        <translation>Supprimer définitivement</translation>
+    </message>
+    <message>
         <source>Save as PDF</source>
         <translation>Enregistrer en PDF</translation>
     </message>
@@ -12990,8 +12998,48 @@
         <translation>Copier l’identifiant du message</translation>
     </message>
     <message>
+        <source>Inbox</source>
+        <translation>Boîte de réception</translation>
+    </message>
+    <message>
+        <source>Spam</source>
+        <translation>Indésirables</translation>
+    </message>
+    <message>
         <source>Code copied</source>
         <translation>Code copié</translation>
+    </message>
+    <message>
+        <source>Delete this thread forever?</source>
+        <translation>Supprimer définitivement cette conversation ?</translation>
+    </message>
+    <message>
+        <source>Delete %1 threads forever?</source>
+        <translation>Supprimer définitivement %1 conversations ?</translation>
+    </message>
+    <message>
+        <source>Trash</source>
+        <translation>Corbeille</translation>
+    </message>
+    <message>
+        <source>It will be removed from %1 and cannot be restored.</source>
+        <translation>Elle sera retirée de %1 et ne pourra pas être restaurée.</translation>
+    </message>
+    <message>
+        <source>They will be removed from %1 and cannot be restored.</source>
+        <translation>Elles seront retirées de %1 et ne pourront pas être restaurées.</translation>
+    </message>
+    <message>
+        <source>This thread also has messages in other folders. Only its messages in %1 will be removed from %2, and they cannot be restored.</source>
+        <translation>Cette conversation a aussi des messages dans d’autres dossiers. Seuls ses messages dans %1 seront retirés de %2, et ils ne pourront pas être restaurés.</translation>
+    </message>
+    <message>
+        <source>Some of these threads also have messages in other folders. Only the messages in %1 will be removed from %2, and they cannot be restored.</source>
+        <translation>Certaines de ces conversations ont aussi des messages dans d’autres dossiers. Seuls les messages dans %1 seront retirés de %2, et ils ne pourront pas être restaurés.</translation>
+    </message>
+    <message>
+        <source>%1 and %2</source>
+        <translation>%1 et %2</translation>
     </message>
     <message>
         <source>PDF documents (*.pdf)</source>
@@ -14135,10 +14183,6 @@
         <translation>Le temps de démarrage, les durées de synchronisation, les plantages, les blocages et les types d’erreur, jamais le texte des erreurs. Les plantages et les erreurs vont à l’outil de suivi des erreurs, avec le fichier et la ligne dans le code de Hyperbox.</translation>
     </message>
     <message>
-        <source>When you turn this off: one last event that says so, then nothing.</source>
-        <translation type="vanished">Quand vous désactivez cette option&#xa0;: un dernier événement qui l’indique, puis plus rien.</translation>
-    </message>
-    <message>
         <source>When you turn this off: one count with no install ID, then nothing.</source>
         <translation>Si vous désactivez cette option&#xa0;: un seul décompte, sans identifiant d’installation, puis plus rien.</translation>
     </message>
@@ -14582,8 +14626,8 @@
         <translation>Votre système vous pose la question une fois. D’ici là, les nouveaux messages n’affichent pas de bannière.</translation>
     </message>
     <message>
-        <source>Your system shows Hyperbox banners and plays their sound.</source>
-        <translation>Votre système affiche les bannières de Hyperbox et émet leur son.</translation>
+        <source>Your system allows Hyperbox notifications. Turn their sounds on or off in General.</source>
+        <translation>Votre système autorise les notifications de Hyperbox. Activez ou coupez leurs sons dans Général.</translation>
     </message>
     <message>
         <source>Allowed, but your system shows no banners for Hyperbox.</source>
@@ -14943,10 +14987,6 @@
     <message>
         <source>Startup, reading, sender photos, updates and usage data</source>
         <translation>Démarrage, lecture, photos des expéditeurs, mises à jour et données d’utilisation</translation>
-    </message>
-    <message>
-        <source>Startup, sender photos, updates and usage data</source>
-        <translation type="vanished">Démarrage, photos des expéditeurs, mises à jour et données d’utilisation</translation>
     </message>
     <message>
         <source>Theme, style, layout, mail list and messages</source>
@@ -15782,10 +15822,6 @@
 </context>
 <context>
     <name>SignatureWindow</name>
-    <message>
-        <source>Downloading an image</source>
-        <translation type="vanished">Téléchargement d’une image</translation>
-    </message>
     <message>
         <source>Laying out the signature</source>
         <translation>Mise en page de la signature</translation>

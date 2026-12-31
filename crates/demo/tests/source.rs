@@ -12,7 +12,8 @@ use hyperbox_core::contract::model::{
     MessageMeta, ProfileId, SubmitBackend,
 };
 use hyperbox_core::contract::source::{
-    Action, Applied, MailSource, MailSubmission, RemoteMessage, SentCopy, SyncCursor,
+    Action, Applied, FolderRights, MailSource, MailSubmission, RemoteFolder, RemoteMessage,
+    SentCopy, SyncCursor,
 };
 use hyperbox_core::demo::demo;
 use hyperbox_core::mail::ThreadSummary;
@@ -57,7 +58,7 @@ fn demo_accounts_are_typed_gmail_records() {
         assert_eq!(account.submit.backend, SubmitBackend::GmailRest);
         assert_eq!(account.submit.credential, mail);
         assert_eq!(account.calendar, None);
-        assert!(account.semantics.labels);
+        assert!(account.semantics.many_folders && account.semantics.no_folder);
         assert_eq!(account.semantics.archive, ArchiveMode::RemoveInbox);
     }
 }
@@ -86,12 +87,30 @@ fn folders_are_gmail_like() {
             ("CATEGORY_FORUMS", "Forums", None),
             ("Label_2", "Legal", None),
             ("Label_3", "Receipts", None),
-            ("Label_4", "Travel/2026", None),
+            ("Label_4", "2026", None),
         ]
     );
+    for f in &folders {
+        let user = f.remote_id.starts_with("Label_");
+        let rights = FolderRights {
+            add_mail: !["SENT", "DRAFT"].contains(&f.remote_id.as_str()),
+            remove_mail: true,
+            add_folder: user,
+            rename: user,
+            delete: user,
+        };
+        assert_eq!(f.rights, rights, "{}", f.name);
+    }
     // Only the first demo Account has Gmail's categories.
     let work = block_on(DemoSource::new(3).folders()).unwrap();
     assert!(work.iter().all(|f| !f.remote_id.starts_with("CATEGORY_")));
+
+    let nested = |folders: Vec<RemoteFolder>| -> Vec<(String, String)> {
+        let inside = folders.into_iter();
+        inside.filter_map(|f| Some((f.name, f.parent?))).collect()
+    };
+    assert_eq!(nested(folders), [("2026".into(), "Label_1".into())]);
+    assert_eq!(nested(work), [("North".into(), "Label_2".into())]);
 }
 
 /// A demo thread as the source serves it: the row and its Messages, oldest first.
@@ -480,4 +499,35 @@ fn opening_a_folder_observes_applied_moves_and_flags() {
     );
     let bad = block_on(source.folder_page("SENT", Some(&first.cursor), 1));
     assert!(matches!(bad, Err(Error::CursorExpired(_))));
+}
+
+#[test]
+fn a_message_deleted_forever_is_in_no_page() {
+    use hyperbox_core::contract::source::{Applied, Change};
+    let source = DemoSource::new(1);
+    let first = block_on(source.folder_page("INBOX", None, 1)).unwrap();
+    let Change::New(m) = &first.changes[0] else {
+        panic!("expected a row")
+    };
+    let remote_id = m.remote_id.clone();
+    let delete = Action::Delete {
+        remote_id: remote_id.clone(),
+    };
+    let there = |folder: &'static str| {
+        let page = block_on(source.folder_page(folder, None, 100)).unwrap();
+        let is = |c: &Change| matches!(c, Change::New(row) if row.remote_id == remote_id);
+        page.changes.iter().any(is)
+    };
+    assert_eq!(block_on(source.apply(&delete)).unwrap(), Applied::Unchanged);
+    assert!(there("INBOX"));
+    let trash = Action::Trash {
+        remote_id: remote_id.clone(),
+    };
+    block_on(source.apply(&trash)).unwrap();
+    assert!(there("TRASH"));
+    assert_eq!(block_on(source.apply(&delete)).unwrap(), Applied::Gone);
+    assert!(!there("TRASH"));
+    let all = block_on(source.sync(None, 100)).unwrap();
+    let is = |c: &&Change| matches!(c, Change::Deleted { remote_id: id } if *id == remote_id);
+    assert_eq!(all.changes.iter().filter(is).count(), 1);
 }

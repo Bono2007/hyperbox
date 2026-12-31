@@ -53,6 +53,7 @@ async fn a_good_account_passes_and_reports_its_limits() {
     assert_eq!(checked.settings, settings);
     assert!(checked.can_move);
     assert!(checked.has_archive);
+    assert!(!checked.gmail);
     // Nothing was sent.
     assert!(s.smtp.lock().delivered.is_empty());
     assert!(!s.smtp.lock().log.iter().any(|l| l.starts_with("MAIL")));
@@ -70,6 +71,7 @@ async fn gmail_needs_no_sent_copy_and_archives_to_all_mail() {
         .unwrap();
     assert!(!checked.settings.sent_copy);
     assert!(checked.has_archive);
+    assert!(checked.gmail);
 }
 
 #[tokio::test]

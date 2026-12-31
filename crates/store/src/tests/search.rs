@@ -2,6 +2,7 @@
 
 use hyperbox_core::contract::query::{self, Clause, FolderRef, State, Term};
 use hyperbox_core::contract::store::Count;
+use hyperbox_core::folder_path::nest;
 
 use super::*;
 use crate::search::Plan;
@@ -94,6 +95,10 @@ impl Corpus {
 
     fn parse(&self, input: &str) -> Vec<String> {
         self.find(&query::parse(input).unwrap())
+    }
+
+    fn count(&self, query: &Query) -> Count {
+        self.f.store.count(query).unwrap()
     }
 }
 
@@ -204,6 +209,108 @@ fn in_matches_a_role_or_a_folder_name() {
     assert!(c.term(name("Nope")).is_empty());
 }
 
+/// People know a Gmail label by its complete name ("Work/Clients").
+#[test]
+fn in_a_name_is_a_path_first_and_else_an_own_name() {
+    let mut f = fixture();
+    let other = f.store.add_account(&gmail_account(2)).unwrap();
+    let mut labels = [
+        folder("Label_1", "Work", None),
+        folder("Label_2", "Work/Clients", None),
+        folder("Label_3", "Work/2026", None),
+        folder("Label_4", "2026", None),
+    ];
+    nest(&mut labels);
+    let gmail = f.store.set_folders(other, &labels).unwrap();
+    let mailboxes = [folder("Home.Clients", "Clients", None)];
+    let clients = f.store.set_folders(f.account, &mailboxes).unwrap()[0].id;
+    for (account, id, folder) in [
+        (other, "work", gmail[0].id),
+        (other, "client", gmail[1].id),
+        (other, "report", gmail[2].id),
+        (other, "taxes", gmail[3].id),
+        (f.account, "neighbor", clients),
+    ] {
+        let mut m = message(account, id);
+        m.subject = id.into();
+        m.folders = vec![folder];
+        f.add_with(&m, "Notes");
+    }
+    let c = Corpus { f, other };
+
+    assert_eq!(c.parse("in:work/clients"), ids(&["client"]));
+    assert_eq!(c.parse(r#"in:"Work/Clients""#), ids(&["client"]));
+    assert_eq!(c.parse("in:Clients"), ids(&["client", "neighbor"]));
+    assert_eq!(
+        c.parse("in:Work"),
+        ids(&["work"]),
+        "not what is in its folders"
+    );
+    assert_eq!(
+        c.parse("in:2026"),
+        ids(&["taxes"]),
+        "the path is \"2026\", so not \"Work/2026\""
+    );
+    assert_eq!(c.parse("in:Work/Nope"), ids(&[]));
+    assert_eq!(
+        c.parse("-in:Work/Clients"),
+        ids(&["neighbor", "report", "taxes", "work"])
+    );
+    assert_eq!(
+        c.parse("-in:Nope"),
+        ids(&["client", "neighbor", "report", "taxes", "work"])
+    );
+}
+
+/// IMAP, Outlook and JMAP give a Folder only the last part of its path as its name.
+#[test]
+fn in_an_id_matches_one_folder_and_not_the_others_with_its_name() {
+    let mut f = fixture();
+    let other = f.store.add_account(&gmail_account(2)).unwrap();
+    let same_name = [
+        folder("Work/2026", "2026", None),
+        folder("Home/2026", "2026", None),
+    ];
+    let folders = f.store.set_folders(f.account, &same_name).unwrap();
+    let (work, home) = (folders[0].id, folders[1].id);
+    let theirs = f.store.set_folders(other, &same_name[..1]).unwrap()[0].id;
+    for (account, id, folders) in [
+        (f.account, "budget", vec![work]),
+        (f.account, "school", vec![home]),
+        (f.account, "both", vec![work, home]),
+        (other, "theirs", vec![theirs]),
+    ] {
+        let mut m = message(account, id);
+        m.subject = id.into();
+        m.folders = folders;
+        f.add_with(&m, "Notes");
+    }
+    let c = Corpus { f, other };
+    let id = |folder| Term::In(FolderRef::Id(folder));
+
+    assert_eq!(c.term(id(work)), ids(&["both", "budget"]));
+    assert_eq!(c.term(id(home)), ids(&["both", "school"]));
+    assert_eq!(c.term(id(theirs)), ids(&["theirs"]));
+    assert_eq!(
+        c.term(Term::In(FolderRef::Name("2026".into()))),
+        ids(&["both", "budget", "school", "theirs"]),
+        "a name is every folder with this name"
+    );
+    let outside_work = Query {
+        clauses: vec![Clause {
+            negated: true,
+            term: id(work),
+        }],
+    };
+    assert_eq!(c.find(&outside_work), ids(&["school", "theirs"]));
+    assert!(
+        c.term(id(FolderId(9_999))).is_empty(),
+        "a folder that is gone"
+    );
+    assert_eq!(c.count(&Query::default().and(id(work))).threads, 2);
+    assert_eq!(c.count(&Query::default().and(id(home))).threads, 2);
+}
+
 #[test]
 fn is_matches_flags() {
     let c = corpus();
@@ -253,6 +360,7 @@ fn negation_matches_the_rest() {
         Term::Subject("flight".into()),
         Term::In(FolderRef::Role(FolderRole::Inbox)),
         Term::In(FolderRef::Name("travel".into())),
+        Term::In(FolderRef::Id(c.f.travel)),
         Term::Is(State::Unread),
         Term::Is(State::Starred),
         Term::Is(State::Automated),
@@ -443,7 +551,7 @@ fn both_plans_give_the_same_rows() {
                 limit,
             };
             loop {
-                let mut plan = Plan::new(&query, page);
+                let mut plan = Plan::new(&f.store.conn, &query, page).unwrap();
                 let collect = plan.collect(&f.store.conn).unwrap();
                 for probes in [false, true] {
                     for test in &mut plan.tests {
@@ -686,15 +794,20 @@ fn the_scan_probes_messages_by_thread_also_with_an_account_clause() {
         Query::default()
             .and(Term::In(FolderRef::Name("travel".into())))
             .and(Term::Account(c.f.account)),
+        Query::default()
+            .and(Term::In(FolderRef::Id(c.f.travel)))
+            .and(Term::Account(c.f.account)),
     ];
     for query in queries {
         let plan = Plan::new(
+            &c.f.store.conn,
             &query,
             Page {
                 before: None,
                 limit: 50,
             },
-        );
+        )
+        .unwrap();
         let sql = format!("EXPLAIN QUERY PLAN {}", plan.scan_sql());
         let mut stmt = c.f.store.conn.prepare(&sql).unwrap();
         let steps: Vec<String> = stmt

@@ -12,7 +12,8 @@
 //! - `folder_page`: an independent, foreground page of the selected mailbox, at any age.
 //! - `older`: `messages.list` with `before:<window edge>` and metadata gets, page by page.
 //! - `sync_total`: Google's estimate for the window's query, or the profile's total.
-//! - `apply`: `messages.modify` for flag changes and moves, `messages.trash` for the trash.
+//! - `apply`: `messages.modify` for flag changes and moves, `messages.trash` for the trash. A
+//!   permanent delete looks at the labels first, then `messages.delete`.
 //! - `send` ([`MailSubmission`]): `messages.send` with the raw message in base64url and the
 //!   thread id of a reply. Gmail keeps the Sent copy: [`SentCopy::ServerKept`] with its id.
 //! - `append`: `messages.insert` with the Folder label and the flag labels, dated by the Date
@@ -151,7 +152,7 @@ impl GmailSource {
 
     async fn list_folders(&self) -> Result<Vec<RemoteFolder>> {
         let list: LabelList = self.api.get(&["labels"], &[]).await?;
-        Ok(list.labels.iter().filter_map(labels::folder).collect())
+        Ok(labels::listed(&list.labels))
     }
 
     async fn sync_changes(&self, since: Option<&SyncCursor>, limit: usize) -> Result<Changes> {
@@ -219,6 +220,7 @@ impl GmailSource {
                 changes: Vec::new(),
                 cursor: SyncCursor(String::new()),
                 more: false,
+                unopened: Vec::new(),
             });
         };
         let from = match from.map(Cursor::parse).transpose()? {
@@ -282,10 +284,24 @@ impl GmailSource {
         Ok(bytes)
     }
 
-    async fn apply_action(&self, action: &Action) -> Result<()> {
+    async fn apply_action(&self, action: &Action) -> Result<Applied> {
         let (remote_id, modify) = match action {
             Action::Trash { remote_id } => {
-                return self.api.post_empty(&["messages", remote_id, "trash"]).await;
+                self.api
+                    .post_empty(&["messages", remote_id, "trash"])
+                    .await?;
+                return Ok(Applied::Unchanged);
+            }
+            Action::Delete { remote_id } => {
+                return match self
+                    .api
+                    .delete_message(remote_id, labels::in_trash_or_spam)
+                    .await
+                {
+                    Ok(true) | Err(Error::NotFound(_)) => Ok(Applied::Gone),
+                    Ok(false) => Ok(Applied::Unchanged),
+                    Err(e) => Err(e),
+                };
             }
             Action::SetFlags { remote_id, changes } => (remote_id, flags_modify(changes)),
             Action::Move {
@@ -300,14 +316,13 @@ impl GmailSource {
                 },
             ),
         };
-        if modify.is_empty() {
-            return Ok(());
+        if !modify.is_empty() {
+            let _: Message = self
+                .api
+                .post(&["messages", remote_id, "modify"], &[], &modify)
+                .await?;
         }
-        let _: Message = self
-            .api
-            .post(&["messages", remote_id, "modify"], &[], &modify)
-            .await?;
-        Ok(())
+        Ok(Applied::Unchanged)
     }
 
     async fn insert(&self, folder: &str, raw: &[u8], flags: Flags) -> Result<()> {
@@ -478,6 +493,7 @@ impl MailSource for GmailSource {
     ) -> BoxFuture<'a, Result<Option<Vec<u8>>>> {
         let lane = match priority {
             Priority::Now => Lane::Now,
+            Priority::Bulk => Lane::Sync,
             Priority::Background => Lane::Background,
         };
         Box::pin(async move {
@@ -489,7 +505,7 @@ impl MailSource for GmailSource {
 
     /// Gmail ids never change.
     fn apply<'a>(&'a self, action: &'a Action) -> BoxFuture<'a, Result<Applied>> {
-        Box::pin(async move { self.apply_action(action).await.map(|()| Applied::Unchanged) })
+        Box::pin(self.apply_action(action))
     }
 
     fn mirror_draft<'a>(

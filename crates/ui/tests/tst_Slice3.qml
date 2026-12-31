@@ -51,7 +51,8 @@ Item {
         ReaderToolbar {
             id: toolbar
             width: 900
-            place: "trash"
+            place: "folder"
+            forever: true
             onArchiveClicked: test.log.push("archive")
             onDeleteClicked: test.log.push("delete")
         }
@@ -86,15 +87,19 @@ Item {
         steps: [
             { what: "the bars are laid out", until: () => toolbar.width > 0 && test.button(toolbar, "Move to Inbox") !== null,
               then: () => {
-                  check(test.button(toolbar, "Delete forever") !== null, "in Trash, Delete reads Delete forever")
+                  check(test.button(toolbar, "Delete forever") !== null, "forever: Delete reads Delete forever")
                   test.click(test.button(toolbar, "Move to Inbox"))
                   test.click(test.button(toolbar, "Delete forever"))
                   check(test.log.join() === "archive,delete", "the renamed buttons send archiveClicked and deleteClicked; got " + test.log)
+                  toolbar.deleteBlocked = "Connect to the internet to delete forever."
+                  const off = test.button(toolbar, "Delete forever")
+                  check(!off.enabled && off.tooltip === toolbar.deleteBlocked, "a blocked Delete is disabled, with its reason")
+                  test.click(off)
                   check(test.button(bar, "Move to Inbox") !== null && test.button(bar, "Delete") !== null, "a folder: Move to Inbox; Delete stays")
                   const move = test.button(bar, "Move")
                   check(!move.enabled, "a blocked Move is disabled")
                   test.click(move)
-                  check(test.log.length === 2, "a click on the disabled Move does nothing")
+                  check(test.log.length === 2, "a click on the disabled Move or Delete does nothing")
                   events.mouseMove(move, move.width / 2, move.height / 2, -1, Qt.NoButton, Qt.NoModifier)
               } },
             { what: "hover shows the disabled Move's reason", until: () => test.tooltipOf(test.button(bar, "Move"))?.opened ?? false,

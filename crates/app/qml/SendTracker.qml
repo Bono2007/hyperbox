@@ -128,7 +128,7 @@ Item {
         if (account.blocked?.submit) return "blocked"
         if (offline) return "queued"
         if (r.attempts >= 1) return "retrying"
-        // The loop sends due mail between the pages of a sync: a healthy send can wait a moment.
+        // A healthy send can wait a moment for the server.
         return r.undoMs > 0 ? "overdue" : "waiting"
     }
     // What shows for a record's phase. With Undo send off a send leaves the Outbox at once: from

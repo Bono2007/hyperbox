@@ -117,10 +117,12 @@ pub(crate) struct Synced {
 impl Synced {
     pub(crate) fn set(&self, account: AccountId, started_ms: i64) {
         self.lock().insert(account, started_ms);
-        self.asked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&account);
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        // A sync that began before the ask does not answer it: the one it asked for comes next.
+        if asked.get(&account).is_some_and(|&at| at <= started_ms) {
+            asked.remove(&account);
+        }
+        drop(asked);
         self.changed.notify_one();
     }
 

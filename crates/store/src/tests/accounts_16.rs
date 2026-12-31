@@ -46,7 +46,8 @@ fn endpoint(host: &str, port: u16, security: Security, user: &str) -> Endpoint {
 
 fn semantics(labels: bool) -> MailSemantics {
     MailSemantics {
-        labels,
+        many_folders: labels,
+        no_folder: labels,
         archive: if labels {
             ArchiveMode::RemoveInbox
         } else {
@@ -330,7 +331,10 @@ fn old_settings_json_loads() {
     let app_password = &loaded[7];
     assert_eq!(app_password.profile, ProfileId::Google);
     assert_eq!(app_password.mail.credential, CredentialRef::Password);
-    assert!(!app_password.semantics.labels, "as before: no Gmail labels");
+    assert!(
+        !app_password.semantics.no_folder,
+        "as before: no Gmail labels"
+    );
     assert_eq!(
         grants(&store.conn)
             .into_iter()

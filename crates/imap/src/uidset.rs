@@ -21,6 +21,35 @@ pub(crate) fn parts(mut set: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// Cuts sorted UIDs so that the set of each part fits in one command.
+pub(crate) fn chunks(mut uids: &[u32]) -> impl Iterator<Item = &[u32]> {
+    std::iter::from_fn(move || {
+        let digits = |uid: u32| uid.checked_ilog10().unwrap_or(0) as usize + 1;
+        // The text before the range that is open, and that range.
+        let (mut closed, mut range) = (0, (*uids.first()?, *uids.first()?));
+        let text = |(a, b): (u32, u32)| match a == b {
+            true => digits(a),
+            false => digits(a) + 1 + digits(b),
+        };
+        let mut taken = uids.len();
+        for (i, &uid) in uids.iter().enumerate() {
+            if uid <= range.1.saturating_add(1) {
+                range.1 = uid;
+            } else {
+                closed += text(range) + 1;
+                range = (uid, uid);
+            }
+            if closed + text(range) > MAX_SET {
+                taken = i;
+                break;
+            }
+        }
+        let (part, rest) = uids.split_at(taken);
+        uids = rest;
+        Some(part)
+    })
+}
+
 /// Sorted, merged, inclusive ranges of UIDs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct UidSet(Vec<(u32, u32)>);
@@ -129,6 +158,27 @@ mod tests {
         assert!(split.len() > 1);
         assert!(split.iter().all(|part| part.len() <= MAX_SET));
         assert_eq!(split.join(","), text);
+    }
+
+    #[test]
+    fn cuts_uids_into_sets_that_fit() {
+        assert_eq!(chunks(&[]).count(), 0);
+        let row: Vec<u32> = (1..=50_000).collect();
+        assert_eq!(chunks(&row).collect::<Vec<_>>(), [&row[..]]);
+        let every_second: Vec<u32> = (1..=5_000).map(|n| 4_000_000_000 + n * 2).collect();
+        let pairs: Vec<u32> = (1..=9_000).filter(|n| n % 3 > 0).collect();
+        for uids in [every_second, pairs, vec![7, 7, 8, u32::MAX, u32::MAX]] {
+            let parts: Vec<&[u32]> = chunks(&uids).collect();
+            assert_eq!(parts.concat(), uids);
+            let text = |uids: &[u32]| uids.iter().copied().collect::<UidSet>().to_string();
+            for (i, part) in parts.iter().enumerate() {
+                assert!(text(part).len() <= MAX_SET);
+                // One more UID does not fit.
+                if let Some(next) = parts.get(i + 1) {
+                    assert!(text(&[*part, &next[..1]].concat()).len() > MAX_SET);
+                }
+            }
+        }
     }
 
     #[test]

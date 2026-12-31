@@ -67,7 +67,11 @@ You cannot get one access token for `outlook.office.com` and `graph.microsoft.co
 
 ## 6. Graph mail instead of IMAP
 
-- **API:** delta is per folder, `GET /me/mailFolders/{id}/messages/delta`, with `$select`, `$top` and `$expand` supported. The only filter is `receivedDateTime ge|gt`, and the only order is `receivedDateTime desc`. `changeType=created|updated|deleted` is available. Moves show up as `@removed` in the old folder, and read-state changes also appear. There is also `mailFolders/delta`. Full RFC 822 source comes from `/messages/{id}/$value`. https://learn.microsoft.com/en-us/graph/api/message-delta?view=graph-rest-1.0
+- **API:** delta is per folder, `GET /me/mailFolders/{id}/messages/delta`, with `$select`, `$top` and `$expand` supported. The only filter is `receivedDateTime ge|gt`, and the only order is `receivedDateTime desc`. `changeType=created|updated|deleted` is available. Moves show up as `@removed` in the old folder, and read-state changes also appear. Full RFC 822 source comes from `/messages/{id}/$value`. https://learn.microsoft.com/en-us/graph/api/message-delta?view=graph-rest-1.0
+- **The folder list:** `GET /me/mailFolders`, then `childFolders` of each folder that has some. The parent of a folder is the one whose children named it; `parentFolderId` gives it too (at the top level it is the folder `msgfolderroot`, which no list shows). Read on 2026-12-30: https://learn.microsoft.com/en-us/graph/api/resources/mailfolder?view=graph-rest-1.0
+  - v1.0 has no known name and no type on a folder (`wellKnownName` is in the beta only). Hyperbox looks up each known name (`mailFolders/inbox`, …).
+  - The type is the MAPI property `0x3613` (`IPF.Appointment`, `IPF.Contact`, …), with `$expand=singleValueExtendedProperties($filter=id eq 'String 0x3613')`. Microsoft documents it for one folder, not for a list. When Graph refuses it, Hyperbox reads the list without it: after a 4xx until the app restarts, after a server error until the next sync, and then once an hour. Never in a delta request: a work account can answer 400. https://learn.microsoft.com/en-us/graph/api/singlevaluelegacyextendedproperty-get?view=graph-rest-1.0
+  - `GET /me/mailFolders/delta` gives the folders of all levels, then only the changes. Hyperbox uses it for one question: did something change? When nothing did, a sync has no other request for the list. A full mailbox can answer 403 `ErrorQuotaExceeded` to it. After a refusal Hyperbox reads the full list, and asks the delta again after 60 lists. https://learn.microsoft.com/en-us/graph/api/mailfolder-delta?view=graph-rest-1.0
 - **Pros:**
   - One protocol and one token for mail and calendar.
   - It works when the tenant blocks IMAP or SMTP AUTH (`sendMail`).
@@ -108,6 +112,9 @@ You cannot get one access token for `outlook.office.com` and `graph.microsoft.co
 
 - Whether `/me/calendars/{id}/calendarView/delta` works on v1.0 for every calendar.
 - Which online-meeting providers personal accounts can use.
+- Whether a list of folders takes the `$expand` of the folder type, on personal and on work accounts.
+- Whether `mailFolders/delta` gives a row for a folder with each new email in it.
+- Whether the lookup of `mailFolders/outbox` is a 404 on personal accounts. When it is, Hyperbox leaves out a folder "Outbox" at the top level.
 - A current official page for the IMAP connection limit.
 
 Test each of these with a fake server and a throwaway test tenant before you write a contract.

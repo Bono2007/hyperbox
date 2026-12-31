@@ -823,6 +823,14 @@ impl MailSource for Staged {
         self.demo.apply(action)
     }
 
+    fn apply_all<'a>(
+        &'a self,
+        actions: &'a [Action],
+        priority: Priority,
+    ) -> BoxFuture<'a, Vec<Result<Applied>>> {
+        self.demo.apply_all(actions, priority)
+    }
+
     fn mirror_draft<'a>(
         &'a self,
         draft: &'a hyperbox_core::contract::source::DraftMirror,

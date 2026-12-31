@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::model::{AccountId, FolderRole, Timestamp};
+use super::model::{AccountId, FolderId, FolderRole, Timestamp};
 use super::{Error, Result};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,7 +48,11 @@ pub enum Term {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FolderRef {
     Role(FolderRole),
+    /// Every Folder with this name: two Folders of one Account can have the same name.
     Name(String),
+    /// One Folder only (set by the UI, not typed). A source does not know this ID: the engine
+    /// gives it the Folder's name.
+    Id(FolderId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

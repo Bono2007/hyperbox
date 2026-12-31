@@ -33,6 +33,9 @@ CREATE TABLE themes (
 -- id: the account's key in this file. place: the person's order. identities, mail, submit,
 -- calendar, semantics, signatures, icon: JSON. choices: a JSON object: 'sync_days' (days of
 -- mail to keep, or 'all'), 'unified' (false: not in the unified mailboxes), 'archive_folder'.
+-- semantics: 'many_folders' (an email can be in several folders), 'no_folder' (an email can be in
+-- no folder). A file of an older Hyperbox has only 'labels', and a newer one writes it too, with
+-- the value of 'no_folder', so that an older Hyperbox reads the file.
 CREATE TABLE accounts (
     id INTEGER PRIMARY KEY,
     place INTEGER NOT NULL,

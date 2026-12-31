@@ -55,6 +55,36 @@ pub fn find(
         .db()
 }
 
+/// Sets the Message's flags. The caller refreshes its Thread. An Account on the Gmail API or
+/// Graph keeps a saved answered flag (`keeps_answered`).
+pub fn set_flags(
+    conn: &Connection,
+    account: AccountId,
+    remote_id: &str,
+    flags: Flags,
+) -> Result<Option<ThreadId>> {
+    conn.prepare_cached(
+        "UPDATE messages SET seen = ?1, starred = ?2, draft = ?4,
+             answered = ?3 OR (answered AND (SELECT json_extract(mail, '$.backend')
+                 FROM accounts WHERE id = ?5) IN ('gmail_rest', 'graph'))
+         WHERE account = ?5 AND remote_id = ?6 RETURNING thread",
+    )
+    .db()?
+    .query_row(
+        params![
+            flags.seen,
+            flags.starred,
+            flags.answered,
+            flags.draft,
+            account.0,
+            remote_id
+        ],
+        |r| r.get(0).map(ThreadId),
+    )
+    .optional()
+    .db()
+}
+
 /// The stored state of a Message that `upsert` replaces.
 struct Own {
     id: MessageId,

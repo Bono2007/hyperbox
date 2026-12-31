@@ -10,7 +10,9 @@ use hyperbox_conformance::graph_mail::{
 };
 use hyperbox_core::contract::Error;
 use hyperbox_core::contract::model::FolderRole;
-use hyperbox_core::contract::source::{Change, Changes, MailSource, RemoteSummary, SyncCursor};
+use hyperbox_core::contract::source::{
+    Action, Change, Changes, MailSource, RemoteSummary, SyncCursor,
+};
 use hyperbox_graph::{GraphMail, MailboxLimit};
 use serde_json::json;
 
@@ -18,23 +20,35 @@ fn source(fake: &FakeGraphMail) -> GraphMail {
     GraphMail::routed(FakeToken::new(TOKEN), &fake.uri(), &MailboxLimit::new()).unwrap()
 }
 
-/// Every call until `more` is false; the changes in order and the last cursor.
-async fn drain(
-    mail: &GraphMail,
-    since: Option<&SyncCursor>,
-    limit: usize,
-) -> (Vec<Change>, SyncCursor) {
+/// Every call until `more` is false, as one answer: the last one, with all the changes in order.
+async fn run(mail: &GraphMail, since: Option<&SyncCursor>, limit: usize) -> Changes {
     let mut changes = Vec::new();
     let mut cursor = since.cloned();
     for _ in 0..1_000 {
         let page = mail.sync(cursor.as_ref(), limit).await.unwrap();
         changes.extend(page.changes);
-        cursor = Some(page.cursor);
         if !page.more {
-            return (changes, cursor.unwrap());
+            return Changes {
+                changes,
+                cursor: page.cursor,
+                more: false,
+                unopened: page.unopened,
+            };
         }
+        cursor = Some(page.cursor);
     }
     panic!("the sync never ended");
+}
+
+/// The changes and the last cursor of a [`run`] in which every folder opened.
+async fn drain(
+    mail: &GraphMail,
+    since: Option<&SyncCursor>,
+    limit: usize,
+) -> (Vec<Change>, SyncCursor) {
+    let answer = run(mail, since, limit).await;
+    assert_eq!(answer.unopened, Vec::<String>::new());
+    (answer.changes, answer.cursor)
 }
 
 fn summaries(changes: &[Change]) -> Vec<&RemoteSummary> {
@@ -93,24 +107,11 @@ async fn folders_have_roles_and_children_without_search_folders_or_the_outbox() 
             (CLIENTS, "Clients", None),
         ]
     );
-    // The well-known names are read once: a second list asks only for the lists.
+    // The well-known names are read once, and a list that did not change is one question.
     fake.take_seen();
     mail.folders().await.unwrap();
     let paths: Vec<String> = fake.take_seen().into_iter().map(|s| s.path).collect();
-    assert!(
-        paths
-            .iter()
-            .all(|p| p == "/v1.0/me/mailFolders" || p.ends_with("/childFolders")),
-        "{paths:?}"
-    );
-    // Three folders per page: the top list took three pages.
-    assert_eq!(
-        paths
-            .iter()
-            .filter(|p| *p == "/v1.0/me/mailFolders")
-            .count(),
-        3
-    );
+    assert_eq!(paths, ["/v1.0/me/mailFolders/delta"]);
 }
 
 #[tokio::test]
@@ -246,6 +247,41 @@ async fn second_sync_from_the_delta_links_gives_adds_changes_moves_and_deletes()
     assert!(changes.is_empty(), "{changes:?}");
 }
 
+/// Another app deletes mail from the Inbox, from the Trash where Hyperbox moved it a moment ago,
+/// and then all of the Trash.
+#[tokio::test]
+async fn mail_that_another_app_deletes_goes() {
+    let fake = FakeGraphMail::start().await;
+    seed(&fake, INBOX, "in", 4);
+    let old = seed(&fake, TRASH, "old", 20);
+    let mail = source(&fake);
+    let (changes, cursor) = drain(&mail, None, 10).await;
+    assert_eq!(ids(&changes).len(), 24);
+    let deleted = |changes: &[Change]| -> BTreeSet<String> {
+        let gone = changes.iter().filter_map(|c| match c {
+            Change::Deleted { remote_id } => Some(remote_id.clone()),
+            _ => None,
+        });
+        gone.collect()
+    };
+
+    fake.delete("in00");
+    for remote_id in ["in01", "in02"] {
+        let remote_id = remote_id.into();
+        mail.apply(&Action::Trash { remote_id }).await.unwrap();
+    }
+    fake.delete("in01");
+    let (changes, cursor) = drain(&mail, Some(&cursor), 10).await;
+    assert_eq!(deleted(&changes), set(&["in00", "in01"]));
+
+    fake.delete("in02");
+    old.iter().for_each(|id| fake.delete(id));
+    let (changes, _) = drain(&mail, Some(&cursor), 10).await;
+    let mut emptied: BTreeSet<String> = old.into_iter().collect();
+    emptied.insert("in02".into());
+    assert_eq!(deleted(&changes), emptied);
+}
+
 #[tokio::test]
 async fn a_move_between_folders_is_never_a_delete_whatever_folder_comes_first() {
     let fake = FakeGraphMail::start().await;
@@ -356,7 +392,7 @@ async fn a_throttled_page_is_a_server_error_with_its_wait_and_the_same_page_come
         ),
         "{err:?}"
     );
-    fake.fault(503, None, None);
+    fake.fault(503, Some("0"), None);
     let err = mail.sync(Some(&first.cursor), 2).await.unwrap_err();
     assert!(matches!(err, Error::Server { .. }), "{err:?}");
 
@@ -407,8 +443,8 @@ async fn an_interrupted_first_sync_resumes_with_no_lost_and_no_doubled_messages(
         saved.extend(ids(&page.changes));
         cursor = Some(page.cursor);
     }
-    // Cut off: the next page fails.
-    fake.fault(503, None, None);
+    // Cut off: Graph is busy.
+    fake.fault(503, Some("0"), None);
     assert!(mail.sync(cursor.as_ref(), limit).await.is_err());
     // An answer lost on the way: the engine never saved it.
     mail.sync(cursor.as_ref(), limit).await.unwrap();
@@ -531,7 +567,7 @@ fn folders_after(changes: &[Change], id: &str) -> Option<Vec<String>> {
 
 /// Graph can refuse a message that left a folder (403 `ErrorAccessDenied`) for good. The message
 /// leaves that folder and is not deleted, and the round goes on: an error would give the same
-/// page for ever, and no folder would sync again.
+/// page for ever.
 #[tokio::test]
 async fn a_removed_message_graph_refuses_leaves_its_folder_and_the_sync_goes_on() {
     let fake = FakeGraphMail::start().await;
@@ -686,7 +722,8 @@ async fn folders_deleted_mid_round_leave_the_cursor_and_the_sync_ends() {
         assert!(inbox.iter().all(|id| got.contains(id)), "{got:?}");
         assert!(!ids(&rest).iter().any(|id| id.starts_with("pr")));
 
-        // The next round lists the folders again: no request to a gone folder.
+        // The next round has the new list, as in the engine: no request to a gone folder.
+        mail.folders().await.unwrap();
         fake.take_seen();
         let (changes, _) = drain(mail, Some(&last), 2).await;
         assert!(changes.is_empty(), "{changes:?}");
@@ -701,8 +738,8 @@ async fn folders_deleted_mid_round_leave_the_cursor_and_the_sync_ends() {
 }
 
 /// A 404 on the page of a folder that Graph still has (re-review 1, R1): the folder keeps its
-/// delta link and the page comes again, so a delete in it is still given. Dropping the folder
-/// would read it from the start and never give the delete.
+/// delta link for the next round, so a delete in it is still given. Dropping the folder would
+/// read it from the start and never give the delete.
 #[tokio::test]
 async fn a_404_on_the_page_of_a_live_folder_keeps_its_link() {
     let fake = FakeGraphMail::start().await;
@@ -715,16 +752,245 @@ async fn a_404_on_the_page_of_a_live_folder_keeps_its_link() {
     // The new round: the Inbox first, then Sent, whose page gets a 404 of another kind.
     let inbox = mail.sync(Some(&cursor), 10).await.unwrap();
     fake.fault(404, None, Some("ResourceNotFound"));
-    let err = mail.sync(Some(&inbox.cursor), 10).await.unwrap_err();
-    assert!(matches!(err, Error::Server { .. }), "{err:?}");
+    let round = run(&mail, Some(&inbox.cursor), 10).await;
+    assert_eq!(round.unopened, [SENT]);
+    assert!(round.changes.is_empty(), "{:?}", round.changes);
 
-    let (changes, _) = drain(&mail, Some(&inbox.cursor), 10).await;
+    let (changes, _) = drain(&mail, Some(&round.cursor), 10).await;
     assert!(
         changes.contains(&Change::Deleted {
             remote_id: "se00".into(),
         }),
         "{changes:?}"
     );
+}
+
+/// What Graph can answer about the mail of one folder.
+const FOLDER_FAULTS: [(u16, &str); 6] = [
+    (403, "ErrorAccessDenied"),
+    (400, "ErrorInvalidRequest"),
+    (404, "ResourceNotFound"),
+    (500, "ErrorInternalServerError"),
+    (503, "ErrorMailboxStoreUnavailable"),
+    (504, "UnknownError"),
+];
+
+/// Graph does not give the mail of `folder` from now on.
+fn refuse_folder(fake: &FakeGraphMail, folder: &str, status: u16, code: &'static str) {
+    fake.state()
+        .refused_folders
+        .insert(folder.into(), (status, code));
+}
+
+/// Graph does not give the mail of one folder in three rounds: the other folders, also the one
+/// after it, get their new mail, and each round names the closed folder. When it opens, its new
+/// mail comes from the saved link.
+#[tokio::test]
+async fn a_folder_graph_does_not_give_does_not_stop_the_others() {
+    for (status, code) in FOLDER_FAULTS {
+        let fake = FakeGraphMail::start().await;
+        for (folder, prefix) in [(INBOX, "in"), (PROJECTS, "pr"), (CLIENTS, "cl")] {
+            seed(&fake, folder, prefix, 2);
+        }
+        let mail = source(&fake);
+        let (_, mut cursor) = drain(&mail, None, 10).await;
+
+        refuse_folder(&fake, PROJECTS, status, code);
+        fake.deliver(PROJECTS, "pr-new", "Plan", "2026-11-20T10:00:00Z");
+        for day in 21..=23 {
+            let (inbox, clients) = (format!("in-{day}"), format!("cl-{day}"));
+            let received = format!("2026-11-{day}T10:00:00Z");
+            fake.deliver(INBOX, &inbox, "News", &received);
+            fake.deliver(CLIENTS, &clients, "Offer", &received);
+            let round = run(&mail, Some(&cursor), 10).await;
+            assert_eq!(ids(&round.changes), [inbox, clients], "{status} {code}");
+            assert_eq!(round.unopened, [PROJECTS], "{status} {code}");
+            cursor = round.cursor;
+        }
+
+        fake.state().refused_folders.clear();
+        let (changes, _) = drain(&mail, Some(&cursor), 10).await;
+        assert_eq!(ids(&changes), ["pr-new"], "{status} {code}");
+    }
+}
+
+/// The same answers about the Inbox are an error of the account, in a first sync and in a later
+/// one, and its new mail comes from the saved cursor.
+#[tokio::test]
+async fn an_inbox_graph_does_not_give_is_an_error_of_the_account() {
+    for (status, code) in FOLDER_FAULTS {
+        let fake = FakeGraphMail::start().await;
+        let mail = source(&fake);
+        let (_, cursor) = drain(&mail, None, 10).await;
+
+        refuse_folder(&fake, INBOX, status, code);
+        fake.deliver(INBOX, "in-new", "News", "2026-11-20T10:00:00Z");
+        for since in [None, Some(&cursor)] {
+            let answer = mail.sync(since, 10).await;
+            assert!(answer.is_err(), "{status} {code}: {answer:?}");
+        }
+
+        fake.state().refused_folders.clear();
+        let (changes, _) = drain(&mail, Some(&cursor), 10).await;
+        assert_eq!(ids(&changes), ["in-new"], "{status} {code}");
+    }
+}
+
+/// An answer about the account in the turn of any folder ends the sync: a refused sign-in, an
+/// app that the tenant did not approve, an expired link, a busy Graph, no connection.
+#[tokio::test]
+async fn an_answer_about_the_account_in_the_turn_of_a_folder_ends_the_sync() {
+    let fake = FakeGraphMail::start().await;
+    let mail = source(&fake);
+    let (_, cursor) = drain(&mail, None, 10).await;
+    // The next turn is the one of Sent.
+    let cursor = mail.sync(Some(&cursor), 10).await.unwrap().cursor;
+
+    refuse_folder(&fake, SENT, 401, "InvalidAuthenticationToken");
+    let err = mail.sync(Some(&cursor), 10).await.unwrap_err();
+    assert!(matches!(err, Error::Auth(_)), "{err:?}");
+    refuse_folder(&fake, SENT, 403, "Authorization_RequestDenied");
+    let err = mail.sync(Some(&cursor), 10).await.unwrap_err();
+    assert!(matches!(err, Error::Blocked { .. }), "{err:?}");
+    refuse_folder(&fake, SENT, 410, "syncStateNotFound");
+    let err = mail.sync(Some(&cursor), 10).await.unwrap_err();
+    assert!(matches!(err, Error::CursorExpired(_)), "{err:?}");
+    fake.state().refused_folders.clear();
+    fake.fault(429, Some("0"), Some("ApplicationThrottled"));
+    let err = mail.sync(Some(&cursor), 10).await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::Server {
+                retry_after: Some(0),
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    let no_server = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let offline = GraphMail::routed(
+        FakeToken::new(TOKEN),
+        &format!("http://{no_server}"),
+        &MailboxLimit::new(),
+    )
+    .unwrap();
+    let err = offline.sync(Some(&cursor), 10).await.unwrap_err();
+    assert!(matches!(err, Error::Offline(_)), "{err:?}");
+}
+
+/// A folder is closed from the start: the first sync ends without it. Its mail comes when it
+/// opens, also after a restart from the saved cursor, each message once.
+#[tokio::test]
+async fn a_first_sync_ends_without_a_closed_folder_and_its_mail_comes_later() {
+    let fake = FakeGraphMail::start().await;
+    let inbox = seed(&fake, INBOX, "in", 5);
+    seed(&fake, PROJECTS, "pr", 5);
+    let mail = source(&fake);
+
+    refuse_folder(&fake, PROJECTS, 403, "ErrorAccessDenied");
+    let first = run(&mail, None, 2).await;
+    assert_eq!(
+        ids(&first.changes).into_iter().collect::<BTreeSet<_>>(),
+        inbox.into_iter().collect::<BTreeSet<_>>()
+    );
+    assert_eq!(first.unopened, [PROJECTS]);
+
+    fake.state().refused_folders.clear();
+    for mail in [&mail, &source(&fake)] {
+        let (changes, _) = drain(mail, Some(&first.cursor), 2).await;
+        assert_eq!(ids(&changes), ["pr04", "pr03", "pr02", "pr01", "pr00"]);
+    }
+}
+
+/// The worst interrupted case of one folder: it closes after its first page, and Hyperbox starts
+/// again. The other pages come when it opens, each message once.
+#[tokio::test]
+async fn a_folder_that_closes_between_two_pages_gives_the_rest_later() {
+    let fake = FakeGraphMail::start().await;
+    seed(&fake, PROJECTS, "pr", 5);
+    let mail = source(&fake);
+    let mut saved: Vec<String> = Vec::new();
+    let mut cursor = None;
+    while saved.is_empty() {
+        let page = mail.sync(cursor.as_ref(), 2).await.unwrap();
+        saved.extend(ids(&page.changes));
+        cursor = Some(page.cursor);
+    }
+
+    refuse_folder(&fake, PROJECTS, 503, "ErrorMailboxStoreUnavailable");
+    let closed = run(&mail, cursor.as_ref(), 2).await;
+    assert_eq!(closed.unopened, [PROJECTS]);
+    saved.extend(ids(&closed.changes));
+
+    fake.state().refused_folders.clear();
+    let (rest, _) = drain(&source(&fake), Some(&closed.cursor), 2).await;
+    saved.extend(ids(&rest));
+    assert_eq!(saved, ["pr04", "pr03", "pr02", "pr01", "pr00"]);
+}
+
+/// A message that Graph cannot show now holds back the page of its own folder, and nothing of
+/// that page is given. The next round gives it whole.
+#[tokio::test]
+async fn a_message_that_cannot_be_read_holds_back_only_its_folder() {
+    let fake = FakeGraphMail::start().await;
+    seed(&fake, PROJECTS, "pr", 2);
+    let mail = source(&fake);
+    let (_, cursor) = drain(&mail, None, 10).await;
+    fake.deliver(PROJECTS, "pr-new", "Plan", "2026-11-20T10:00:00Z");
+    fake.move_to("pr00", TRASH);
+    fake.deliver(CLIENTS, "cl-new", "Offer", "2026-11-20T11:00:00Z");
+
+    refuse_message_reads(&fake, 500, "ErrorInternalServerError");
+    let round = run(&mail, Some(&cursor), 10).await;
+    assert_eq!(ids(&round.changes), ["pr00", "cl-new"]);
+    assert_eq!(round.unopened, [PROJECTS]);
+
+    fake.state().failed_message_reads = 0;
+    let (changes, _) = drain(&mail, Some(&round.cursor), 10).await;
+    assert_eq!(ids(&changes), ["pr-new"]);
+    assert_eq!(
+        folders_after(&changes, "pr00"),
+        Some(vec![TRASH.to_owned()])
+    );
+}
+
+/// A folder that refuses its first page with the header list and without it says nothing about
+/// the header list: the other folders ask for it.
+#[tokio::test]
+async fn a_folder_that_refuses_both_first_requests_leaves_the_header_list_to_the_others() {
+    let fake = FakeGraphMail::start().await;
+    refuse_folder(&fake, SENT, 400, "ErrorInvalidRequest");
+    let first = run(&source(&fake), None, 10).await;
+    assert_eq!(first.unopened, [SENT]);
+
+    let without: Vec<String> = fake
+        .take_seen()
+        .into_iter()
+        .filter(|s| s.path.ends_with("/messages/delta"))
+        .filter(|s| !s.query.contains("internetMessageHeaders"))
+        .map(|s| s.path)
+        .collect();
+    assert_eq!(
+        without,
+        [format!("/v1.0/me/mailFolders/{SENT}/messages/delta")]
+    );
+}
+
+/// A closed folder that Graph lists no more leaves the cursor, and no round names it.
+#[tokio::test]
+async fn a_closed_folder_that_is_deleted_is_not_named() {
+    let fake = FakeGraphMail::start().await;
+    let mail = source(&fake);
+    refuse_folder(&fake, CLIENTS, 403, "ErrorAccessDenied");
+    let first = run(&mail, None, 10).await;
+    assert_eq!(first.unopened, [CLIENTS]);
+
+    fake.delete_folder(CLIENTS);
+    drain(&mail, Some(&first.cursor), 10).await;
 }
 
 /// Graph's samples give the key form (`mailfolders('{id}')`), the other tests' fake too; the
@@ -1060,6 +1326,39 @@ async fn folder_page_falls_back_on_refused_headers_and_maps_errors() {
         ),
         "{err:?}"
     );
+}
+
+/// The recheck of refused changes is the first step of each sync: a message that Graph does not
+/// show now is left out for the next sync, and the others are confirmed. An answer about the
+/// account ends it.
+#[tokio::test]
+async fn recheck_actions_leaves_out_a_message_graph_does_not_show() {
+    let fake = FakeGraphMail::start().await;
+    seed(&fake, INBOX, "in", 2);
+    let mail = source(&fake);
+    let both = ["in00".to_owned(), "in01".to_owned()];
+    for (status, code) in FOLDER_FAULTS {
+        refuse_message_reads(&fake, status, code);
+        fake.state().failed_message_reads = 1;
+        let confirmed = mail.recheck_actions(&both).await.unwrap();
+        assert!(
+            confirmed.iter().all(|c| matches!(
+                c,
+                Change::Flags { remote_id, .. } | Change::Folders { remote_id, .. }
+                    if remote_id == "in01"
+            )),
+            "{status} {code}: {confirmed:?}"
+        );
+        assert_eq!(
+            folders_after(&confirmed, "in01"),
+            Some(vec![INBOX.to_owned()]),
+            "{status} {code}"
+        );
+    }
+
+    fake.fault(503, Some("0"), None);
+    let err = mail.recheck_actions(&both).await.unwrap_err();
+    assert!(matches!(err, Error::Server { .. }), "{err:?}");
 }
 
 /// `recheck_members` confirms moved messages (flags + folder) and deleted messages,

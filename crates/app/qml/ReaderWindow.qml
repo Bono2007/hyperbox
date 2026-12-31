@@ -17,7 +17,8 @@ Window {
     required property AppShell shell
     required property real threadId
     // The mailbox the thread was opened from, for the folder a move takes it from.
-    required property string folder
+    required property real scope
+    required property real folderId
     required property string mailbox
     required property bool searching
     // The parts of the reader, null once the window closed.
@@ -257,12 +258,15 @@ Window {
                 readonly property var selection: ({})
                 readonly property real currentThread: win.threadId
                 readonly property var thread: root.thread
-                readonly property string folder: win.folder
+                readonly property real scope: win.scope
+                readonly property real folderId: win.folderId
                 readonly property string mailbox: win.mailbox
                 readonly property QtObject threads: QtObject {
                     readonly property bool searching: win.searching
                     function archive(id) { win.shell.threads.archive(id) }
                     function trash(id) { win.shell.threads.trash(id) }
+                    function deleteForever(threads) { win.shell.threads.deleteForever(threads) }
+                    function moveThreads(moves, name) { win.shell.threads.moveThreads(moves, name) }
                 }
                 readonly property QtObject compose: QtObject {
                     readonly property bool defaultReplyAll: win.shell.defaultReplyAll
@@ -278,6 +282,7 @@ Window {
                 function searchSender(address) { win.shell.senderSearchRequested(address) }
                 function offerUnarchive(ids) { win.shell.offerUnarchive(ids) }
                 function offerUndoTrash(ids) { win.shell.offerUndoTrash(ids) }
+                function showDeletedForever(ids) { win.shell.showDeletedForever(ids) }
                 function refuse(entry) { root.notify(entry.reason) }
                 function openShortcutSheet(via) {
                     win.shell.windowRequested()

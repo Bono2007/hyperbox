@@ -10,10 +10,11 @@ import Hyperbox.Ui
 // group. One account: its mailboxes, then its folders.
 //     Sidebar {
 //         accounts: [{ id: 1, name: "Gmail", tone: 1, address: "you@example.com", new: 2, open: true,
-//                      rows: [{ key: "inbox", folder: "", label: "Inbox", icon: "inbox", depth: 0, count: 2 }, …] }]
+//                      rows: [{ key: "inbox", id: -1, folder: "", label: "Inbox", icon: "inbox", depth: 0, count: 2 }, …] }]
 //         selectedAccount: -1; selectedKey: "inbox"
 //         onMailboxActivated: (account, key, folder) => …
 //     }
+// Two folders can have the same name (`folder`): a folder is its `id`.
 // One number per account (notifications.md "Where the count shows"): the new mail, on its Inbox.
 // Drafts and folders show no number: a folder with unread mail shows its name in weight 600. With
 // `countUnread` the Inbox and each folder show their unread threads.
@@ -23,11 +24,11 @@ T.Pane {
     // [{ id, name, tone, address, new, unread, rows, open, health, healthText }]; `rows` as `Mailboxes.json`.
     property var accounts: []
     // The selected mailbox: the account (-1 for all accounts), the key (`inbox`, `starred`, `sent`,
-    // `drafts`, `outbox`, `scheduled`, `archive`, `spam`, `trash`), or a folder name. The account is also the
-    // account choice that the rail shows.
+    // `drafts`, `outbox`, `scheduled`, `archive`, `spam`, `trash`), or a folder's id (-1 for a mailbox).
+    // The account is also the account choice that the rail shows.
     property real selectedAccount: -1
     property string selectedKey: "inbox"
-    property string selectedFolder: ""
+    property real selectedFolder: -1
     // The numbers count unread threads, not new mail (Settings › Appearance › Sidebar counts).
     property bool countUnread: false
     // The Unified Inbox's number (the total of the accounts'), and the Outbox ({ count, failed,
@@ -49,7 +50,8 @@ T.Pane {
     readonly property bool folderMenuOpen: false
 
     signal composeClicked()
-    signal mailboxActivated(real account, string key, string folder)
+    // `folder` is the folder's row, or null for a mailbox.
+    signal mailboxActivated(real account, string key, var folder)
     signal accountToggled(int index, bool open)
 
     // The mailbox list's one Tab stop takes the focus (F6), else Compose.
@@ -88,7 +90,7 @@ T.Pane {
     }
 
     function isSelected(account, key, folder) {
-        return selectedAccount === account && selectedFolder === folder && (folder !== "" || selectedKey === key)
+        return selectedAccount === account && selectedFolder === folder && (folder >= 0 || selectedKey === key)
     }
 
     // The visible rows under `item`, top to bottom.
@@ -154,8 +156,8 @@ T.Pane {
                 text: modelData.label
                 count: modelData.key === "inbox" ? root.inboxCount(group.accountData) : 0
                 countUnread: root.countUnread
-                current: root.isSelected(group.accountData.id, modelData.key, "")
-                onClicked: root.mailboxActivated(group.accountData.id, modelData.key, "")
+                current: root.isSelected(group.accountData.id, modelData.key, -1)
+                onClicked: root.mailboxActivated(group.accountData.id, modelData.key, null)
             }
         }
         SectionLabel {
@@ -185,8 +187,8 @@ T.Pane {
                 // A folder that is not counted has -1.
                 count: root.countUnread ? Math.max(0, modelData.count) : 0
                 countUnread: root.countUnread
-                current: root.isSelected(folderRows.accountData.id, "", modelData.folder)
-                onClicked: root.mailboxActivated(folderRows.accountData.id, "", modelData.folder)
+                current: root.isSelected(folderRows.accountData.id, "", modelData.id)
+                onClicked: root.mailboxActivated(folderRows.accountData.id, "", modelData)
             }
         }
     }
@@ -315,8 +317,8 @@ T.Pane {
                         count: modelData.count
                         countUnread: root.countUnread && modelData.key === "inbox"
                         countDanger: modelData.danger ?? false
-                        current: root.isSelected(-1, modelData.key, "")
-                        onClicked: root.mailboxActivated(-1, modelData.key, "")
+                        current: root.isSelected(-1, modelData.key, -1)
+                        onClicked: root.mailboxActivated(-1, modelData.key, null)
                     }
                 }
 
@@ -333,7 +335,7 @@ T.Pane {
                     count: root.outbox.count
                     countDanger: root.outbox.failed
                     current: root.selectedKey === "outbox"
-                    onClicked: root.mailboxActivated(root.selectedAccount, "outbox", "")
+                    onClicked: root.mailboxActivated(root.selectedAccount, "outbox", null)
                 }
                 Entry {
                     visible: root.account !== null && (root.outbox.scheduled ?? 0) > 0
@@ -341,7 +343,7 @@ T.Pane {
                     text: qsTr("Scheduled")
                     count: root.outbox.scheduled ?? 0
                     current: root.selectedKey === "scheduled"
-                    onClicked: root.mailboxActivated(root.selectedAccount, "scheduled", "")
+                    onClicked: root.mailboxActivated(root.selectedAccount, "scheduled", null)
                 }
 
                 // All accounts: each account's folders in a group that opens and closes (S11).

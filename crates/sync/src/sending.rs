@@ -1,6 +1,8 @@
-//! The Outbox side of an Account's loop: sends the Messages that are due.
+//! Sends the Outbox Messages of an Account that are due, for its Outbox lane
+//! (`outbox_lane.rs`).
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use hyperbox_core::contract::model::{AccountId, FlagChanges, Flags, FolderRole, Timestamp};
 use hyperbox_core::contract::source::{Action, SentCopy};
@@ -10,7 +12,7 @@ use crate::account::Worker;
 use crate::db::{Db, State};
 use crate::delta;
 use crate::jobs::Job;
-use crate::outcomes::Ending;
+use crate::outcomes::{Ending, SyncedCopy};
 use crate::queue::Claimed;
 use crate::sent_bodies::Parts;
 use crate::{Event, OutboxId, OutboxState, Service};
@@ -45,13 +47,18 @@ impl Drop for Claim {
             return;
         }
         let (db, id) = (self.db.clone(), self.id);
+        // Whoever stops the lane waits for it (`Db::settle`): the next lane must find the row
+        // back in the queue, not still sending.
+        let hold = db.hold();
         let error = self.submitting.then(|| Error::SendUnconfirmed.to_string());
         // When the runtime is gone, `Queue::open` does the same at the next start.
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
                 let reason = error.clone();
                 let changed = db
-                    .call(move |s| s.queue.set_outbox_state(id, reason.as_deref()))
+                    .call_held(hold, move |s| {
+                        s.queue.set_outbox_state(id, reason.as_deref())
+                    })
                     .await;
                 // The app reads the Outbox again on an event only: without one, a view of
                 // this send would stay on Sending.
@@ -107,7 +114,15 @@ impl Worker {
                     // If the worker stops while SQLite is claiming the row, dropping the
                     // undelivered result must release the claim as well.
                     let claimed = s.queue.claim_due_synced(account, now, synced)?.map(|row| {
-                        s.queue.outcomes.claimed(row.id, date);
+                        s.queue.outcomes.claimed(
+                            Ending {
+                                id: row.id,
+                                account,
+                                message_id: row.message_id.clone(),
+                                replied_message_id: row.draft.in_reply_to.clone(),
+                            },
+                            date,
+                        );
                         // The check and the new time are one step, in the claim's call: else
                         // another Account's send could prune the parts between them, and the
                         // copy would get none.
@@ -136,10 +151,11 @@ impl Worker {
                 self.send_failed(id, &Error::Invalid(reason.into()), false);
                 self.outbox_event(id, OutboxState::Failed(reason.into()));
             }
-            if let Some(at) = waiting
-                && self.synced.ask(account, at)
-            {
-                self.signals.wake.notify_one();
+            if let Some(at) = waiting {
+                (self.signals.outbox_waits_for_sync).store(true, Ordering::SeqCst);
+                if self.synced.ask(account, at) {
+                    self.signals.wake.notify_one();
+                }
             }
             let Some((claimed, mut claim, parts_kept)) = claimed else {
                 return Ok(());
@@ -211,7 +227,9 @@ impl Worker {
                     claim.settle();
                     let done = self.after_send(&claimed, date, raw, sent).await;
                     self.outbox_event(claimed.id, OutboxState::Sent);
-                    done?;
+                    // The Sent copy, the answered flag and the end of the draft are its jobs.
+                    self.signals.kick();
+                    self.report_copies(done?);
                 }
                 Err(e)
                     if e.is_transient() || matches!(e, Error::Auth(_) | Error::Blocked { .. }) =>
@@ -277,14 +295,15 @@ impl Worker {
     /// submission says no server keeps one ([`SentCopy::AppendNeeded`]; contract v5: a failed
     /// append is retried alone and never sends again), and so is the answered flag of the
     /// Message it replies to. Then the store marks that Message answered. A store failure here
-    /// does not stop the completion. `date` is the Date header it left with.
+    /// does not stop the completion. `date` is the Date header it left with. Returns the server's
+    /// copy of the Message when a sync page saved it before this.
     async fn after_send(
         &self,
         claimed: &Claimed,
         date: Timestamp,
         raw: Vec<u8>,
         sent: SentCopy,
-    ) -> Result<()> {
+    ) -> Result<Vec<(OutboxId, SyncedCopy)>> {
         let (account, id, reply) = (self.account, claimed.id, claimed.reply);
         let now = self.clock.now_ms();
         let ending = Ending {
@@ -298,7 +317,8 @@ impl Worker {
             .call(move |s| {
                 // First: a store failure below leaves the row, and the Message left all the
                 // same.
-                s.queue.outcomes.sent(ending, date);
+                let early = s.queue.outcomes.sent(ending, date);
+                let copies = crate::syncing::note_copies(s, account, &early);
                 let append = match sent {
                     SentCopy::ServerKept(_) => None,
                     SentCopy::AppendNeeded => sent_folder(s, account).map(|folder| Job::Append {
@@ -328,7 +348,7 @@ impl Worker {
                     let flags = delta::with_changes(meta.flags, changes);
                     (
                         meta.remote_id.clone(),
-                        crate::edits::Edit::new(
+                        crate::edits::Intent::new(
                             meta,
                             action,
                             crate::edits::Projection::Flags(flags),
@@ -359,22 +379,23 @@ impl Worker {
                     None => false,
                 };
                 // Sending is already complete. Recovery retries the answered flag alone.
-                let answered = s.queue.recover_edit(s.store.as_mut())?.is_some() || reminded;
+                let answered =
+                    s.queue.recover_edit(s.store.as_mut())?.contains(&account) || reminded;
                 let trashed = crate::drafts::trash_retired(s).unwrap_or_else(|e| {
                     log::warn!("account {}: the sent draft's server copy: {e}", account.0);
                     Vec::new()
                 });
-                Ok((answered, trashed))
+                Ok((answered, trashed, copies))
             })
             .await?;
-        let (answered, trashed) = answered;
+        let (answered, trashed, copies) = answered;
         if answered && !trashed.contains(&account) {
             self.emit(Event::ThreadsChanged { account });
         }
         for changed in trashed {
             self.emit(Event::ThreadsChanged { account: changed });
         }
-        Ok(())
+        Ok(copies)
     }
 }
 
@@ -452,6 +473,39 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(1)).await;
         let items = db.call(|s| s.queue.outbox(0)).await.unwrap();
         assert_eq!(items[0].state, OutboxState::Sending);
+    }
+
+    /// Whoever stops a lane settles the store and then starts the next one, which must find the
+    /// Message queued: nothing would wake it for one that is still sending.
+    #[tokio::test]
+    async fn a_dropped_claim_is_back_in_the_queue_once_the_store_settled() {
+        for _ in 0..50 {
+            let dir = tempfile::tempdir().unwrap();
+            let queue = Queue::open(&dir.path().join("q.sqlite3")).unwrap();
+            let db = Db::new(Box::new(SqliteStore::in_memory().unwrap()), queue);
+            let id = db
+                .call(|s| {
+                    s.queue.add_outbox(NewOutbox {
+                        account: AccountId(1),
+                        draft: Draft::default(),
+                        message_id: "x@example.com".into(),
+                        provider_thread: None,
+                        reply: None,
+                        send_at: 0,
+                        undo_window: false,
+                    })
+                })
+                .await
+                .unwrap();
+            db.call(|s| s.queue.claim_due(AccountId(1), 1))
+                .await
+                .unwrap()
+                .unwrap();
+            drop(Claim::new(db.clone(), id));
+            db.settle().await;
+            let items = db.call(|s| s.queue.outbox(0)).await.unwrap();
+            assert_eq!(items[0].state, OutboxState::Queued);
+        }
     }
 
     /// A stop of the loop between a claim and its end puts the Message back and tells the app:

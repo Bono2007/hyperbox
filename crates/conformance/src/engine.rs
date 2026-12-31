@@ -1,5 +1,6 @@
 //! An engine on a store with one account and a scripted source, and helpers to read it back.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,7 +19,7 @@ use hyperbox_sync::{DEFAULT_POLL, DEFAULT_UNDO_WINDOW, Engine, Event};
 use tempfile::TempDir;
 use tokio::sync::broadcast;
 
-use crate::mail::Fake;
+use crate::mail::{Fake, row};
 
 pub struct Setup {
     pub engine: Engine,
@@ -193,6 +194,27 @@ impl Setup {
     }
 }
 
+/// Every Message in the store with its Folders, as [`Fake::listing`] writes them.
+pub async fn stored(engine: &Engine, account: AccountId) -> Vec<String> {
+    engine
+        .read(move |s| {
+            let names: HashMap<FolderId, String> = s
+                .folders(account)?
+                .into_iter()
+                .map(|f| (f.id, f.remote_id))
+                .collect();
+            let mut rows = Vec::new();
+            for id in s.remote_ids(account)? {
+                let (_, folders) = s.message_state(account, &id)?.unwrap();
+                rows.push(row(&id, folders.iter().map(|f| names[f].as_str())));
+            }
+            rows.sort();
+            Ok(rows)
+        })
+        .await
+        .unwrap()
+}
+
 /// Lets the engine run for `secs` of (paused) tokio time.
 pub async fn run_for(secs: u64) {
     tokio::time::sleep(Duration::from_secs(secs)).await;
@@ -202,5 +224,5 @@ pub async fn run_for(secs: u64) {
 pub fn action_failed(events: &[Event]) -> bool {
     events
         .iter()
-        .any(|e| matches!(e, Event::ActionFailed { .. }))
+        .any(|e| matches!(e, Event::ActionFailed { .. } | Event::DeleteRefused { .. }))
 }

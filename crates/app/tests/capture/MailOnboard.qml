@@ -67,7 +67,7 @@ Item {
             stop()
             const work = test.shell.nav.accounts.find(a => a.name === "Work")
             if (test.screen === "account") test.shell.go(test.shell.nav.accounts[0].id, "inbox", "")
-            else if (test.screen === "folder") test.shell.go(work.id, "", "Clients")
+            else if (test.screen === "folder") test.shell.go(work.id, "", work.rows.find(r => r.folder === "Clients"))
             else if (test.screen === "search") test.shell.listPane.search.text = "lease"
             else if (test.screen !== "inbox") test.shell.go(-1, test.screen, "")
             hold.start()

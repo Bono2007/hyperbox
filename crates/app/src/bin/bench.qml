@@ -358,7 +358,7 @@ Window {
         // finds the part in the earlier mail of the thread. The thread and the long thread in
         // turn; `latency` as in open-all.
         { name: "quoted-images", ms: 8000, every: 1000, explicit: true,
-          start: () => shell.go(shell.nav.accounts[0].id, "", "Travel"),
+          start: () => shell.go(shell.nav.accounts[0].id, "", shell.nav.accounts[0].rows.find(r => r.folder === "Travel")),
           tick: () => { const i = root.rowOf(root.flip ? "Venue photos" : "Q4 offsite: venue and agenda"); root.flip = !root.flip; if (i >= 0) root.select(i) },
           stop: () => shell.go(-1, "inbox", "") },
         // The window hidden for 45 s, as in the tray or on another workspace: the app gives back

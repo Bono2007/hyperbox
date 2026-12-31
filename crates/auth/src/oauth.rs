@@ -20,6 +20,8 @@ use crate::issuers::{ClientKind, IdentityClaim, IssuerId, OAuthProfile, Resource
 use crate::loopback::{Loopback, Page};
 use crate::pkce;
 
+/// What a sign-in of an Account on the Gmail API gave before. It is enough for everything except
+/// a permanent delete.
 const LEGACY_REST_SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// The token endpoint answers with a few hundred bytes.
@@ -171,7 +173,8 @@ impl OAuth {
         self.sign_in_with_scope(Permission::Mail).await
     }
 
-    /// Existing REST accounts keep their original mail permission on reconnect.
+    /// A sign-in for an Account on the Gmail API. It asks for all of Gmail, which a permanent
+    /// delete needs, and also takes an answer with only the older right.
     pub async fn sign_in_for_legacy_gmail(&self) -> Result<SignIn> {
         self.sign_in_with_scope(Permission::LegacyMail).await
     }
@@ -212,7 +215,7 @@ impl OAuth {
                     profile.name
                 )));
             }
-            Permission::LegacyMail => format!("openid email {LEGACY_REST_SCOPE}"),
+            Permission::LegacyMail => format!("openid email {GMAIL_SCOPE}"),
             Permission::Calendar { scope, .. } => format!("openid email {scope}"),
         };
         let loopback = Loopback::bind(profile.name).await?;

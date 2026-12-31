@@ -9,8 +9,8 @@ use hyperbox_conformance::gmail::{FakeToken, TOKEN, fake_gmail};
 use hyperbox_core::contract::Error;
 use hyperbox_core::contract::model::{FlagChanges, Flags, FolderRole};
 use hyperbox_core::contract::source::{
-    Action, Applied, Change, MailSource, MailSubmission, RemoteFolder, RemoteSummary, SentCopy,
-    SyncCursor,
+    Action, Applied, Change, FolderRights, MailSource, MailSubmission, RemoteFolder, RemoteSummary,
+    SentCopy, SyncCursor,
 };
 use hyperbox_gmail::GmailSource;
 use serde_json::{Value, json};
@@ -39,6 +39,17 @@ fn get(rest: &str) -> wiremock::MockBuilder {
 
 fn post(rest: &str) -> wiremock::MockBuilder {
     Mock::given(method("POST"))
+        .and(path(format!("{API}/{rest}")))
+        .and(header("authorization", format!("Bearer {TOKEN}").as_str()))
+}
+
+/// The labels of one Message, as a permanent delete asks for them.
+fn labels_of(id: &str) -> wiremock::MockBuilder {
+    get(&format!("messages/{id}")).and(query_param("format", "minimal"))
+}
+
+fn delete(rest: &str) -> wiremock::MockBuilder {
+    Mock::given(method("DELETE"))
         .and(path(format!("{API}/{rest}")))
         .and(header("authorization", format!("Bearer {TOKEN}").as_str()))
 }
@@ -147,7 +158,10 @@ async fn folders_are_labels_with_roles() {
             {"id": "CATEGORY_PROMOTIONS", "name": "CATEGORY_PROMOTIONS", "type": "system"},
             {"id": "Label_1", "name": "Travel", "type": "user",
              "messageListVisibility": "show", "labelListVisibility": "labelShow"},
-            {"id": "Label_2", "name": "Work/Clients", "type": "user"},
+            {"id": "Label_2", "name": "Work/Clients", "type": "user",
+             "messageListVisibility": "hide", "labelListVisibility": "labelHide"},
+            {"id": "Label_3", "name": "Work", "type": "user"},
+            {"id": "Label_4", "name": "Home/2026", "type": "user"},
         ]})))
         .expect(1)
         .mount(&server)
@@ -155,25 +169,36 @@ async fn folders_are_labels_with_roles() {
 
     let folders = gmail.folders().await.unwrap();
 
-    let folder = |id: &str, name: &str, role| RemoteFolder {
-        remote_id: id.into(),
-        name: name.into(),
-        role,
+    let system = |id: &str, name: &str, role| RemoteFolder {
+        rights: FolderRights {
+            add_mail: !["SENT", "DRAFT"].contains(&id),
+            remove_mail: true,
+            add_folder: false,
+            rename: false,
+            delete: false,
+        },
+        ..RemoteFolder::new(id, name, role)
     };
     assert_eq!(
         folders,
         [
-            folder("INBOX", "Inbox", Some(FolderRole::Inbox)),
-            folder("SENT", "Sent", Some(FolderRole::Sent)),
-            folder("DRAFT", "Drafts", Some(FolderRole::Drafts)),
-            folder("TRASH", "Trash", Some(FolderRole::Trash)),
-            folder("SPAM", "Spam", Some(FolderRole::Spam)),
-            folder("STARRED", "Starred", Some(FolderRole::Starred)),
-            folder("IMPORTANT", "Important", Some(FolderRole::Important)),
-            folder("CATEGORY_SOCIAL", "Social", None),
-            folder("CATEGORY_PROMOTIONS", "Promotions", None),
-            folder("Label_1", "Travel", None),
-            folder("Label_2", "Work/Clients", None),
+            system("INBOX", "Inbox", Some(FolderRole::Inbox)),
+            system("SENT", "Sent", Some(FolderRole::Sent)),
+            system("DRAFT", "Drafts", Some(FolderRole::Drafts)),
+            system("TRASH", "Trash", Some(FolderRole::Trash)),
+            system("SPAM", "Spam", Some(FolderRole::Spam)),
+            system("STARRED", "Starred", Some(FolderRole::Starred)),
+            system("IMPORTANT", "Important", Some(FolderRole::Important)),
+            system("CATEGORY_SOCIAL", "Social", None),
+            system("CATEGORY_PROMOTIONS", "Promotions", None),
+            RemoteFolder::new("Label_1", "Travel", None),
+            RemoteFolder {
+                parent: Some("Label_3".into()),
+                hidden: true,
+                ..RemoteFolder::new("Label_2", "Clients", None)
+            },
+            RemoteFolder::new("Label_3", "Work", None),
+            RemoteFolder::new("Label_4", "Home/2026", None),
         ]
     );
 }
@@ -877,6 +902,55 @@ async fn history_becomes_changes() {
     assert!(!last.more);
 }
 
+/// Another app deletes mail from the Inbox, from the Trash where Hyperbox moved it a moment ago,
+/// and then all of the Trash: Gmail names each one in its history.
+#[tokio::test]
+async fn mail_that_another_app_deletes_goes() {
+    let (server, gmail) = fake_gmail().await;
+    let message = |id: &str| json!({"message": {"id": id, "threadId": id}});
+    let trashed = json!({"message": {"id": "moved", "threadId": "moved", "labelIds": ["TRASH"]},
+                         "labelIds": ["TRASH"]});
+    let emptied: Vec<Value> = (0..3000)
+        .map(|i| json!({"messagesDeleted": [message(&format!("old{i}"))]}))
+        .collect();
+    let answers = [
+        (
+            "1000",
+            "1003",
+            json!([
+                {"id": "1001", "messagesDeleted": [message("inbox")]},
+                {"id": "1002", "labelsAdded": [trashed]},
+                {"id": "1003", "messagesDeleted": [message("moved")]},
+            ]),
+        ),
+        ("1003", "9000", json!(emptied)),
+    ];
+    for (from, to, history) in answers {
+        get("history")
+            .and(query_param("startHistoryId", from))
+            .respond_with(ok(json!({"history": history, "historyId": to})))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let deleted = |changes: Vec<Change>| -> Vec<String> {
+        let ids = changes.into_iter().map(|change| match change {
+            Change::Deleted { remote_id } => remote_id,
+            other => panic!("{other:?}"),
+        });
+        ids.collect()
+    };
+
+    let page = gmail
+        .sync(Some(&cursor("history:1000")), 100)
+        .await
+        .unwrap();
+    assert_eq!(deleted(page.changes), ["inbox", "moved"]);
+    let page = gmail.sync(Some(&page.cursor), 100).await.unwrap();
+    assert_eq!(deleted(page.changes).len(), 3000);
+    assert_eq!(page.cursor, cursor("history:9000"));
+}
+
 #[tokio::test]
 async fn too_old_history_is_an_expired_cursor() {
     let (server, gmail) = fake_gmail().await;
@@ -1069,6 +1143,245 @@ async fn apply_modifies_and_trashes() {
     gmail.apply(&Action::Trash { remote_id }).await.unwrap();
 
     assert_eq!(server.received_requests().await.unwrap().len(), 3);
+}
+
+async fn delete_forever(gmail: &GmailSource, id: &str) -> hyperbox_core::contract::Result<Applied> {
+    let remote_id = id.into();
+    gmail.apply(&Action::Delete { remote_id }).await
+}
+
+/// The methods of the requests so far, such as `["GET", "DELETE"]`.
+async fn methods(server: &MockServer) -> Vec<String> {
+    let requests = server.received_requests().await.unwrap();
+    requests.iter().map(|r| r.method.to_string()).collect()
+}
+
+#[tokio::test]
+async fn a_message_in_trash_or_spam_goes_for_good() {
+    for labels in [
+        &["TRASH"][..],
+        &["UNREAD", "SPAM"],
+        &["TRASH", "Label_1", "STARRED"],
+    ] {
+        let (server, gmail) = fake_gmail().await;
+        labels_of("m1")
+            .respond_with(ok(
+                json!({"id": "m1", "threadId": "t1", "labelIds": labels}),
+            ))
+            .mount(&server)
+            .await;
+        delete("messages/m1")
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+
+        let applied = delete_forever(&gmail, "m1").await;
+
+        assert_eq!(applied, Ok(Applied::Gone), "{labels:?}");
+        assert_eq!(methods(&server).await, ["GET", "DELETE"], "{labels:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_message_that_left_trash_and_spam_stays() {
+    for message in [
+        json!({"id": "m1", "threadId": "t1", "labelIds": ["INBOX", "UNREAD"]}),
+        // Its label only looks like the trash.
+        json!({"id": "m1", "threadId": "t1", "labelIds": ["Label_TRASH"]}),
+        // Archived: Gmail sends no list for a Message without labels.
+        json!({"id": "m1", "threadId": "t1", "labelIds": []}),
+        json!({"id": "m1", "threadId": "t1"}),
+    ] {
+        let (server, gmail) = fake_gmail().await;
+        labels_of("m1")
+            .respond_with(ok(message.clone()))
+            .mount(&server)
+            .await;
+
+        let applied = delete_forever(&gmail, "m1").await;
+
+        assert_eq!(applied, Ok(Applied::Unchanged), "{message}");
+        assert_eq!(methods(&server).await, ["GET"], "{message}");
+    }
+}
+
+#[tokio::test]
+async fn a_message_that_gmail_does_not_know_is_gone() {
+    let (server, gmail) = fake_gmail().await;
+    labels_of("m1")
+        .respond_with(google_error(404, "notFound"))
+        .mount(&server)
+        .await;
+    // Another app deletes this one between the two requests, or the first answer was lost.
+    labels_of("m2")
+        .respond_with(ok(json!({"id": "m2", "labelIds": ["TRASH"]})))
+        .mount(&server)
+        .await;
+    delete("messages/m2")
+        .respond_with(google_error(404, "notFound"))
+        .mount(&server)
+        .await;
+
+    assert_eq!(delete_forever(&gmail, "m1").await, Ok(Applied::Gone));
+    assert_eq!(delete_forever(&gmail, "m2").await, Ok(Applied::Gone));
+    assert_eq!(methods(&server).await, ["GET", "GET", "DELETE"]);
+}
+
+#[tokio::test]
+async fn a_sign_in_that_may_not_delete_forever_still_works() {
+    let server = MockServer::start().await;
+    let token = FakeToken::new(TOKEN);
+    let gmail = GmailSource::new(token.clone(), &server.uri()).unwrap();
+    labels_of("m1")
+        .respond_with(ok(json!({"id": "m1", "labelIds": ["TRASH"]})))
+        .mount(&server)
+        .await;
+    delete("messages/m1")
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+            "error": {
+                "code": 403,
+                "message": "Request had insufficient authentication scopes.",
+                "errors": [{
+                    "message": "Insufficient Permission",
+                    "domain": "global",
+                    "reason": "insufficientPermissions",
+                }],
+                "status": "PERMISSION_DENIED",
+                "details": [{
+                    "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                    "reason": "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+                    "domain": "googleapis.com",
+                }],
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    let refused = delete_forever(&gmail, "m1").await;
+
+    // `Auth` would stop the account, and a new sign-in alone may not change the answer.
+    let Err(Error::Rejected(text)) = refused else {
+        panic!("{refused:?}");
+    };
+    assert!(text.contains("sign in to Gmail again"), "{text}");
+    assert!(token.invalidated().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_permanent_delete_says_what_to_do_next() {
+    let in_trash = || ok(json!({"id": "m1", "labelIds": ["TRASH"]}));
+    let busy = |e: &Error| {
+        matches!(
+            e,
+            Error::Server {
+                retry_after: Some(60),
+                ..
+            }
+        )
+    };
+    let auth = |e: &Error| matches!(e, Error::Auth(_));
+    let server_error = |e: &Error| matches!(e, Error::Server { .. });
+    type Expected = fn(&Error) -> bool;
+    let cases: [(&str, ResponseTemplate, ResponseTemplate, Expected); 5] = [
+        (
+            "too many requests at the delete",
+            in_trash(),
+            google_error(403, "rateLimitExceeded"),
+            busy,
+        ),
+        (
+            "too many requests at the labels",
+            google_error(429, "rateLimitExceeded"),
+            ResponseTemplate::new(204),
+            busy,
+        ),
+        (
+            "no access to the mail at all",
+            google_error(403, "insufficientPermissions"),
+            ResponseTemplate::new(204),
+            auth,
+        ),
+        (
+            "a fault of Gmail",
+            in_trash(),
+            ResponseTemplate::new(500),
+            server_error,
+        ),
+        (
+            "labels that nobody can read",
+            ResponseTemplate::new(200).set_body_string("<html>"),
+            ResponseTemplate::new(204),
+            server_error,
+        ),
+    ];
+    for (what, labels, deleted, expected) in cases {
+        let (server, gmail) = fake_gmail().await;
+        labels_of("m1").respond_with(labels).mount(&server).await;
+        delete("messages/m1")
+            .respond_with(deleted)
+            .mount(&server)
+            .await;
+
+        let error = delete_forever(&gmail, "m1").await.unwrap_err();
+
+        assert!(expected(&error), "{what}: {error:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_new_token_reads_the_labels_again_before_the_delete() {
+    for (labels, applied, requests) in [
+        (
+            "TRASH",
+            Applied::Gone,
+            &["GET", "DELETE", "GET", "DELETE"][..],
+        ),
+        // Another app takes the Message out of the trash while Hyperbox gets the token.
+        ("INBOX", Applied::Unchanged, &["GET", "DELETE", "GET"]),
+    ] {
+        let (server, gmail, token) = rotating_gmail().await;
+        let mount = async |verb: &str, bearer: &str, answer: ResponseTemplate| {
+            Mock::given(method(verb))
+                .and(path(format!("{API}/messages/m1")))
+                .and(header("authorization", format!("Bearer {bearer}").as_str()))
+                .respond_with(answer)
+                .mount(&server)
+                .await;
+        };
+        mount(
+            "GET",
+            "stale",
+            ok(json!({"id": "m1", "labelIds": ["TRASH"]})),
+        )
+        .await;
+        mount("DELETE", "stale", google_error(401, "authError")).await;
+        mount(
+            "GET",
+            "fresh",
+            ok(json!({"id": "m1", "labelIds": [labels]})),
+        )
+        .await;
+        mount("DELETE", "fresh", ResponseTemplate::new(204)).await;
+
+        assert_eq!(delete_forever(&gmail, "m1").await, Ok(applied), "{labels}");
+        assert_eq!(methods(&server).await, requests, "{labels}");
+        assert_eq!(token.invalidated(), ["stale"], "{labels}");
+    }
+}
+
+#[tokio::test]
+async fn a_token_that_is_refused_twice_is_auth_for_a_permanent_delete_too() {
+    let (server, gmail, token) = rotating_gmail().await;
+    Mock::given(path(format!("{API}/messages/m1")))
+        .respond_with(google_error(401, "authError"))
+        .mount(&server)
+        .await;
+
+    let err = delete_forever(&gmail, "m1").await.unwrap_err();
+
+    assert!(matches!(err, Error::Auth(_)), "{err:?}");
+    assert_eq!(methods(&server).await, ["GET", "GET"]);
+    assert_eq!(token.invalidated(), ["stale", "fresh"]);
 }
 
 #[tokio::test]
@@ -1506,7 +1819,8 @@ async fn rechecking_the_cached_folder_head_confirms_relabels_and_deletions() {
 
 #[tokio::test]
 async fn server_search_translates_the_query_and_only_fetches_matching_headers() {
-    use hyperbox_core::contract::query::{Query, Term, parse};
+    use hyperbox_core::contract::model::FolderId;
+    use hyperbox_core::contract::query::{FolderRef, Query, Term, parse};
 
     let (server, source) = fake_gmail().await;
     // Unsupported clauses and literals must not send a wider query.
@@ -1525,6 +1839,13 @@ async fn server_search_translates_the_query_and_only_fetches_matching_headers() 
     assert!(matches!(
         source
             .search(&unsafe_value, 2, None, &std::collections::HashSet::new())
+            .await,
+        Err(Error::Invalid(_))
+    ));
+    let app_id = Query::default().and(Term::In(FolderRef::Id(FolderId(1))));
+    assert!(matches!(
+        source
+            .search(&app_id, 2, None, &std::collections::HashSet::new())
             .await,
         Err(Error::Invalid(_))
     ));

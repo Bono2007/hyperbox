@@ -18,8 +18,17 @@ Item {
     signal densityRequested(string value)
     signal previewsRequested(bool on)
 
-    // The mailbox: one view each ("-1/inbox/", "3/folder/Travel").
-    readonly property string key: [shell.scope, shell.mailbox, shell.folder].join("/")
+    // The mailbox: one view each ("-1/inbox/"). A folder has the server's id for it
+    // ("3/folder/Work/2026"), which is also the same on the computer that imports the settings.
+    readonly property string key: shell.folderRow ? [shell.scope, "folder", shell.folderRow.remoteId].join("/")
+        : [shell.scope, shell.mailbox, ""].join("/")
+    // An older version saved a folder's view by its name: the path, or only its own name.
+    readonly property string nameKey: {
+        const row = shell.folderRow
+        const keyOf = name => [shell.scope, "", name].join("/")
+        const own = row && !views[keyOf(row.folder)] && shell.rowNamed(shell.scopeAccount?.rows ?? [], row.label)?.id === row.id
+        return keyOf(own ? row.label : shell.folder)
+    }
     // A list of one account has no Account grouping.
     readonly property bool oneAccount: shell.scope >= 0 || shell.singleAccount
     // Sent and Drafts rows show recipients: Sender reads Recipient.
@@ -37,7 +46,7 @@ Item {
     // An import changed them (Main.qml).
     function showViews(json) { stored.views = json }
     readonly property var views: JSON.parse(stored.views || "{}")
-    readonly property var view: views[key] ?? { group: "none", only: [] }
+    readonly property var view: views[key] ?? views[nameKey] ?? { group: "none", only: [] }
     readonly property string group: view.group === "account" && oneAccount ? "none" : view.group
     readonly property var only: view.only ?? []
     readonly property bool filtering: only.length > 0
@@ -67,7 +76,7 @@ Item {
     function save(change) {
         const all = Object.assign({}, views)
         const next = Object.assign({ group: "none", only: [] }, view, change)
-        if (next.group === "none" && next.only.length === 0) delete all[key]
+        if (next.group === "none" && next.only.length === 0 && !all[nameKey]) delete all[key]
         else all[key] = next
         stored.views = JSON.stringify(all)
     }

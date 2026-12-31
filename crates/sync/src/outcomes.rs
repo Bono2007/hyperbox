@@ -121,6 +121,14 @@ struct Ended {
     found: Option<Found>,
 }
 
+/// An Outbox row that a send claimed, until it ends. The mail syncs meanwhile, so a page can
+/// save the server's copy before the submission has said that the Message left.
+struct Leaving {
+    row: Ending,
+    /// What the pages saved since the claim that can be the copy.
+    landed: Vec<Landed>,
+}
+
 /// The outcomes, and the Date header of each Outbox row's last claim in this run.
 pub(crate) struct Outcomes {
     /// The engine's clock: a test that moves wall time ages the outcomes too.
@@ -129,6 +137,8 @@ pub(crate) struct Outcomes {
     /// The Date header (Unix seconds) that the last claim of each row built its Message with.
     /// It goes with the row.
     claims: HashMap<OutboxId, Timestamp>,
+    /// The last claim of each Account.
+    leaving: HashMap<AccountId, Leaving>,
     /// The subject each row of this run was queued with, until the row leaves.
     subjects: HashMap<OutboxId, String>,
 }
@@ -139,6 +149,7 @@ impl Outcomes {
             clock,
             ended: VecDeque::new(),
             claims: HashMap::new(),
+            leaving: HashMap::new(),
             subjects: HashMap::new(),
         }
     }
@@ -148,9 +159,11 @@ impl Outcomes {
         self.subjects.insert(id, subject.to_string());
     }
 
-    /// The row `id` is claimed: its Message is built with the Date header `date`.
-    pub(crate) fn claimed(&mut self, id: OutboxId, date: Timestamp) {
-        self.claims.insert(id, date);
+    /// `row` is claimed: its Message is built with the Date header `date`.
+    pub(crate) fn claimed(&mut self, row: Ending, date: Timestamp) {
+        self.claims.insert(row.id, date);
+        let landed = Vec::new();
+        self.leaving.insert(row.account, Leaving { row, landed });
     }
 
     pub(crate) fn claim_date(&self, id: OutboxId) -> Option<Timestamp> {
@@ -158,15 +171,22 @@ impl Outcomes {
     }
 
     /// The Message of `row` left Hyperbox with the Date header `date`. Recorded before its row
-    /// goes, so it holds also when the store fails to drop the row.
-    pub(crate) fn sent(&mut self, row: Ending, date: Timestamp) {
+    /// goes, so it holds also when the store fails to drop the row. Returns the saved Messages
+    /// that can be its copy already, for [`Outcomes::note_copies`].
+    pub(crate) fn sent(&mut self, row: Ending, date: Timestamp) -> Vec<Landed> {
         let at_ms = self.clock.now_ms();
+        let landed = match self.leaving.remove(&row.account) {
+            Some(leaving) if leaving.row.id == row.id => leaving.landed,
+            _ => Vec::new(),
+        };
         self.push(row, OutboxEnd::Sent { at_ms, date });
+        landed
     }
 
     /// The row is gone and its Message was not sent.
     pub(crate) fn undone(&mut self, row: Ending) {
         self.claims.remove(&row.id);
+        self.leaving.retain(|_, leaving| leaving.row.id != row.id);
         let at_ms = self.clock.now_ms();
         self.push(row, OutboxEnd::Undone { at_ms });
     }
@@ -190,17 +210,21 @@ impl Outcomes {
     }
 
     /// What a saved Message of `account` must carry to be the copy of one of its sent
-    /// Messages; `None` when the Account sent none in the last day, and a page needs no look.
+    /// Messages, or of the one that leaves now; `None` when the Account sent none in the last
+    /// day, and a page needs no look.
     pub(crate) fn looks_for(&self, account: AccountId) -> Option<Sought> {
         let mut sought = Sought {
             message_ids: HashSet::new(),
             replied: HashSet::new(),
         };
-        for e in self.kept().filter(|e| sent_by(e, account)) {
-            sought.message_ids.insert(e.outcome.message_id.clone());
-            if let Some(replied) = &e.outcome.replied_message_id {
-                sought.replied.insert(replied.clone());
-            }
+        let leaving = self.leaving.get(&account).map(|l| &l.row);
+        let sent = (self.kept().filter(|e| sent_by(e, account)))
+            .map(|e| (&e.outcome.message_id, &e.outcome.replied_message_id));
+        for (message_id, replied) in
+            sent.chain(leaving.map(|row| (&row.message_id, &row.replied_message_id)))
+        {
+            sought.message_ids.insert(message_id.clone());
+            sought.replied.extend(replied.clone());
         }
         (!sought.message_ids.is_empty()).then_some(sought)
     }
@@ -215,6 +239,9 @@ impl Outcomes {
         landed: &[Landed],
         mut own: impl FnMut(&str) -> bool,
     ) -> Vec<(OutboxId, SyncedCopy)> {
+        if let Some(leaving) = self.leaving.get_mut(&account) {
+            leaving.landed.extend_from_slice(landed);
+        }
         let oldest = self.oldest();
         let mut touched: Vec<OutboxId> = Vec::new();
         let mut touch = |id: OutboxId| {

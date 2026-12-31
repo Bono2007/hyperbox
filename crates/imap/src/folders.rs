@@ -36,7 +36,17 @@ fn top_level(path: &str, delimiter: Option<&str>) -> bool {
     }
 }
 
-pub(crate) fn server_folders(listed: Vec<Listed>) -> Vec<RemoteFolder> {
+/// The labels of Gmail. The server names every role, and only Gmail puts mail in Sent and Drafts.
+pub(crate) fn gmail_folders(listed: Vec<Listed>) -> Vec<RemoteFolder> {
+    let mut folders = server_folders(listed);
+    for folder in &mut folders {
+        folder.rights.add_mail =
+            !matches!(folder.role, Some(FolderRole::Sent | FolderRole::Drafts));
+    }
+    folders
+}
+
+fn server_folders(listed: Vec<Listed>) -> Vec<RemoteFolder> {
     let mut folders: Vec<RemoteFolder> = listed
         .into_iter()
         .filter(|l| !l.attributes.iter().any(no_mail))
@@ -48,11 +58,7 @@ pub(crate) fn server_folders(listed: Vec<Listed>) -> Vec<RemoteFolder> {
                     .then_some(FolderRole::Inbox)
             });
             let name = display_name(&l.path, l.delimiter.as_deref());
-            RemoteFolder {
-                remote_id: l.path,
-                name,
-                role,
-            }
+            RemoteFolder::new(l.path, name, role)
         })
         .collect();
     folders.sort_by_key(|f| f.role != Some(FolderRole::Inbox));
@@ -130,6 +136,8 @@ fn decode_base64_unpadded(text: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use hyperbox_core::contract::source::FolderRights;
+
     use super::*;
 
     fn listed(path: &str, attributes: Vec<NameAttribute<'static>>) -> Listed {
@@ -173,6 +181,38 @@ mod tests {
                 ("Junk", "Junk", Some(FolderRole::Spam)),
             ]
         );
+    }
+
+    #[test]
+    fn only_gmail_puts_mail_in_its_sent_and_drafts() {
+        let list = || {
+            vec![
+                listed("INBOX", vec![]),
+                listed("[Gmail]/Sent Mail", vec![NameAttribute::Sent]),
+                listed("[Gmail]/Drafts", vec![NameAttribute::Drafts]),
+                listed("[Gmail]/Trash", vec![NameAttribute::Trash]),
+                listed("Travel", vec![]),
+            ]
+        };
+        let closed = |folders: Vec<RemoteFolder>| -> Vec<String> {
+            let mut closed = Vec::new();
+            for folder in folders {
+                let add_mail = folder.rights.add_mail;
+                assert_eq!(
+                    folder.rights,
+                    FolderRights {
+                        add_mail,
+                        ..FolderRights::all()
+                    }
+                );
+                if !add_mail {
+                    closed.push(folder.name);
+                }
+            }
+            closed
+        };
+        assert_eq!(closed(gmail_folders(list())), ["Sent Mail", "Drafts"]);
+        assert_eq!(closed(folders(list())), [""; 0], "any other server");
     }
 
     /// Yandex: SPECIAL-USE on Sent and Spam, none on its archive, the names in modified

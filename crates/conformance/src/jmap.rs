@@ -10,7 +10,8 @@
 //!   `position` or `anchor` paging, `calculateTotal`) and `Email/changes` over
 //!   [`JmapState::emails`] and its change log ([`FakeJmap::add_email`],
 //!   [`FakeJmap::update_email`], [`FakeJmap::destroy_email`]); `Email/set` updates of
-//!   `keywords` and `mailboxIds` (strict, as `patched` says) and destroys; `Email/import` of
+//!   `keywords` and `mailboxIds` (strict, as `patched` says) and destroys, with `ifInState`
+//!   ([`JmapState::refuse_set`]); `Email/import` of
 //!   uploaded blobs; `Identity/get` ([`JmapState::identities`]) and `EmailSubmission/set`
 //!   with creation ids (`#m`) and `onSuccessUpdateEmail` ([`JmapState::submissions`],
 //!   [`JmapState::refuse_submission`]), only with the submission capability in `using`.
@@ -29,7 +30,8 @@
 //!   session or the API ([`JmapState::raw_session`], [`JmapState::raw_api`]), and a new
 //!   `queryState` after some queries ([`JmapState::query_state_after`]), changes that the
 //!   server forgot ([`JmapState::forgot_before`]), a clamped query limit
-//!   ([`JmapState::max_query`]), a download that redirects ([`JmapState::download_redirect`]).
+//!   ([`JmapState::max_query`]), a download that redirects ([`JmapState::download_redirect`]),
+//!   another client's change right after an `Email/get` ([`JmapState::after_email_get`]).
 //!
 //! A request without `Authorization: Bearer` [`TOKEN`] or Basic [`USER`] and [`PASSWORD`] gets
 //! a 401. Every address is example.com and the secrets are test values.
@@ -65,7 +67,7 @@ pub struct Fault {
 #[derive(Debug)]
 pub struct JmapState {
     pub session: Value,
-    /// Mailbox objects (`id`, `name`, `role`), in query order.
+    /// Mailbox objects (`id`, `name`, `role`, and what a test adds), in query order.
     pub mailboxes: Vec<Value>,
     pub query_state: String,
     /// After this many `Mailbox/query` calls, `query_state` changes (a folder was made).
@@ -87,6 +89,10 @@ pub struct JmapState {
     pub email_log: Vec<(u64, EmailChange)>,
     /// `Email/changes` from a state below this is `cannotCalculateChanges`.
     pub forgot_before: u64,
+    /// Runs after each `Email/get` is answered: the change of another client.
+    pub after_email_get: Option<fn(&mut JmapState)>,
+    /// `Email/set` refuses every update and destroy with this SetError type.
+    pub refuse_set: Option<String>,
     /// The highest `limit` of an `Email/query`.
     pub max_query: Option<usize>,
     /// Raw messages by blob id.
@@ -243,6 +249,8 @@ impl FakeJmap {
             email_state: 0,
             email_log: Vec::new(),
             forgot_before: 0,
+            after_email_get: None,
+            refuse_set: None,
             max_query: None,
             blobs: HashMap::new(),
             download_redirect: None,
@@ -291,21 +299,14 @@ impl FakeJmap {
         self.state().session["capabilities"]["urn:ietf:params:jmap:core"][name] = value;
     }
 
-    /// A new Email (see [`email`]) and its raw message: one change.
+    /// [`JmapState::add_email`].
     pub fn add_email(&self, email: Value) {
-        let mut state = self.state();
-        let id = email["id"].as_str().unwrap().to_owned();
-        state.blobs.insert(format!("b-{id}"), raw(&id));
-        state.emails.push(email);
-        state.log(EmailKind::Created, &id);
+        self.state().add_email(email);
     }
 
-    /// Changes the Email `id` (its keywords or mailboxes): one change.
+    /// [`JmapState::update_email`].
     pub fn update_email(&self, id: &str, change: impl FnOnce(&mut Value)) {
-        let mut state = self.state();
-        let email = state.emails.iter_mut().find(|e| e["id"] == id).unwrap();
-        change(email);
-        state.log(EmailKind::Updated, id);
+        self.state().update_email(id, change);
     }
 
     /// Removes the Email `id` from the account: one change.
@@ -326,6 +327,21 @@ impl FakeJmap {
 }
 
 impl JmapState {
+    /// A new Email (see [`email`]) and its raw message: one change.
+    pub fn add_email(&mut self, email: Value) {
+        let id = email["id"].as_str().unwrap().to_owned();
+        self.blobs.insert(format!("b-{id}"), raw(&id));
+        self.emails.push(email);
+        self.log(EmailKind::Created, &id);
+    }
+
+    /// Changes the Email `id` (its keywords or mailboxes): one change.
+    pub fn update_email(&mut self, id: &str, change: impl FnOnce(&mut Value)) {
+        let email = self.emails.iter_mut().find(|e| e["id"] == id).unwrap();
+        change(email);
+        self.log(EmailKind::Updated, id);
+    }
+
     fn log(&mut self, kind: EmailKind, id: &str) {
         self.email_state += 1;
         let at = self.email_state;
@@ -556,6 +572,15 @@ fn method(
             let list: Vec<Value> = list
                 .iter()
                 .filter_map(|id| state.mailboxes.iter().find(|m| &m["id"] == *id).cloned())
+                .map(|mut mailbox| {
+                    // A server gives only the properties that the client asks for.
+                    if let (Some(asked), Some(mailbox)) =
+                        (args["properties"].as_array(), mailbox.as_object_mut())
+                    {
+                        mailbox.retain(|p, _| p == "id" || asked.iter().any(|a| a == p));
+                    }
+                    mailbox
+                })
                 .collect();
             Ok(json!({
                 "accountId": ACCOUNT,
@@ -593,12 +618,16 @@ fn method(
                     None => not_found.push(id),
                 }
             }
-            Ok(json!({
+            let answer = json!({
                 "accountId": ACCOUNT,
                 "state": format!("e{}", state.email_state),
                 "list": list,
                 "notFound": not_found,
-            }))
+            });
+            if let Some(change) = state.after_email_get {
+                change(state);
+            }
+            Ok(answer)
         }
         "Email/query" => {
             let time = |v: &Value| v.as_str().and_then(|t| t.parse::<jiff::Timestamp>().ok());
@@ -794,15 +823,23 @@ fn method(
             }))
         }
         "Email/set" => {
+            let known = args["ifInState"].as_str();
+            if known.is_some_and(|known| known != format!("e{}", state.email_state)) {
+                return Err("stateMismatch".into());
+            }
+            let refuse_set = state.refuse_set.clone();
             let mut destroyed = Vec::new();
+            let mut not_destroyed = serde_json::Map::new();
             for id in args["destroy"].as_array().cloned().unwrap_or_default() {
-                let before = state.emails.len();
-                state.emails.retain(|e| e["id"] != id);
-                if state.emails.len() < before {
-                    let id = id.as_str().unwrap_or_default().to_owned();
-                    state.log(EmailKind::Destroyed, &id);
-                    destroyed.push(id);
+                let id = id.as_str().unwrap_or_default().to_owned();
+                let there = state.emails.iter().any(|e| e["id"] == id);
+                if let Some(kind) = refuse_set.as_deref().or((!there).then_some("notFound")) {
+                    not_destroyed.insert(id, json!({ "type": kind }));
+                    continue;
                 }
+                state.emails.retain(|e| e["id"] != id);
+                state.log(EmailKind::Destroyed, &id);
+                destroyed.push(id);
             }
             let mut updated = serde_json::Map::new();
             let mut not_updated = serde_json::Map::new();
@@ -812,7 +849,11 @@ fn method(
                     not_updated.insert(id, json!({ "type": "notFound" }));
                     continue;
                 };
-                match patched(email, &patch) {
+                let next = match &refuse_set {
+                    Some(kind) => Err(kind.clone()),
+                    None => patched(email, &patch),
+                };
+                match next {
                     Ok(next) => {
                         *email = next;
                         state.log(EmailKind::Updated, &id);
@@ -829,6 +870,7 @@ fn method(
                 "updated": updated,
                 "notUpdated": not_updated,
                 "destroyed": destroyed,
+                "notDestroyed": not_destroyed,
             }))
         }
         _ => Err("unknownMethod".into()),

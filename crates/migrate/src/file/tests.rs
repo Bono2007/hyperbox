@@ -282,6 +282,70 @@ fn other_files_are_not_hyperbox_files() {
     assert!(matches!(open(&path, None).err(), Some(OpenError::Io(_))));
 }
 
+/// A Gmail, a JMAP and an IMAP account, each with its semantics.
+fn mailers() -> [AccountRow; 3] {
+    let jmap = MailBackend::Jmap {
+        session: "https://api.example.com/session".into(),
+    };
+    let row = |key, backend, semantics| AccountRow {
+        mail: ServiceConfig::new(backend, CredentialRef::Password),
+        semantics,
+        ..account(key, &format!("{key}@example.com"))
+    };
+    let several = MailSemantics {
+        many_folders: true,
+        ..MailSemantics::folders()
+    };
+    [
+        row(1, MailBackend::GmailRest, MailSemantics::gmail()),
+        row(2, jmap, several),
+        row(
+            3,
+            MailBackend::Imap(endpoint("imap.example.com")),
+            MailSemantics::folders(),
+        ),
+    ]
+}
+
+fn mailers_file(dir: &TempDir) -> PathBuf {
+    let path = dir.path().join("Hyperbox.hyperbox");
+    let w = Writer::create(&dir.path().join("export"), &about(), None).unwrap();
+    for row in &mailers() {
+        w.account(row).unwrap();
+    }
+    w.finish(&path, &|| true).unwrap();
+    path
+}
+
+#[test]
+fn an_older_hyperbox_finds_the_labels_it_needs() {
+    let dir = TempDir::new().unwrap();
+    let conn = Connection::open(mailers_file(&dir)).unwrap();
+    let labels: Vec<bool> = conn
+        .prepare("SELECT json_extract(semantics, '$.labels') FROM accounts ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(labels, [true, false, false]);
+}
+
+#[test]
+fn a_file_with_only_labels_gives_both_values() {
+    let dir = TempDir::new().unwrap();
+    let path = mailers_file(&dir);
+    assert_eq!(open(&path, None).unwrap().accounts().unwrap(), mailers());
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "UPDATE accounts SET
+                semantics = json_remove(semantics, '$.many_folders', '$.no_folder')",
+        )
+        .unwrap();
+    assert_eq!(open(&path, None).unwrap().accounts().unwrap(), mailers());
+}
+
 /// A file that the first release of the format wrote: every later Hyperbox reads it.
 /// `HYPERBOX_BLESS=1` writes it, for a new format version only.
 #[test]

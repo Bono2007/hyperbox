@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import Hyperbox.Ui
 
 // Settings › Accounts › a CalDAV account › Calendars › "Choose…": every calendar on the server
@@ -91,11 +90,10 @@ Dialog {
             Layout.fillWidth: true
             Layout.preferredHeight: Theme.px(Math.max(108, Math.min(324, (root.parent?.height ?? 720) - 300)))
 
-            ListView {
+            ScrollList {
                 id: rows
                 anchors.fill: parent
                 clip: true
-                boundsBehavior: Flickable.StopAtBounds
                 // Tab reaches the rows out of view too.
                 cacheBuffer: 10000
                 model: root.shown
@@ -113,8 +111,6 @@ Dialog {
                     onToggled: root.toggle(modelData.id)
                     onFocusedChanged: if (focused) rows.positionViewAtIndex(index, ListView.Contain)
                 }
-                WheelScroller { id: scroller; flickable: rows }
-                T.ScrollBar.vertical: ScrollBar { scrolling: scroller.scrolling }
             }
             Label {
                 objectName: "calendarChooserState"

@@ -1,11 +1,13 @@
-//! Changes to one message: read, flag, move, archive and trash.
+//! Changes to one message: read, flag, move, archive, trash and delete.
 //!
 //! - A flag change is one `PATCH /me/messages/{id}` with only the flags that changed, so a
 //!   change made in another client stays. Graph v1.0 has no "answered" state to write, and the
 //!   sync reports none (as the Gmail API): `answered` is not sent.
 //! - A Graph message is in exactly one folder. A move is `POST /me/messages/{id}/move` to the
 //!   one folder it is added to; archive is such a move (`ArchiveMode::MoveToArchive`). Trash is
-//!   a move to the well-known `deleteditems`, never a `DELETE`: nothing is deleted for good.
+//!   a move to the well-known `deleteditems`, never a `DELETE`.
+//! - Only `Action::Delete` deletes for good (`permanentDelete`), and only a message that the look
+//!   right before it shows in Deleted Items or Junk Email.
 //! - Every change is safe to send again after a lost answer: the same flags, or a move to the
 //!   folder the message is in already, which changes nothing. Immutable ids stay on a move, so
 //!   the id never changes (`Applied::Unchanged`); the engine then keeps the message through a
@@ -16,15 +18,26 @@
 
 use hyperbox_core::contract::model::FlagChanges;
 use hyperbox_core::contract::source::{Action, Applied};
-use reqwest::Method;
+use hyperbox_net::{Answer, Lane};
+use reqwest::{Method, StatusCode};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::GraphMail;
-use crate::api::Request;
+use crate::api::{Body, Request};
 use crate::error::{self, Asked, Result};
 
 /// Graph's well-known name of the Deleted Items folder; `move` takes it as a destination.
 const DELETED_ITEMS: &str = "deleteditems";
+/// The looks at a message that leaves the folder right before its delete.
+const LOOKS: usize = 2;
+
+/// Where a message is.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Place {
+    parent_folder_id: String,
+}
 
 impl GraphMail {
     pub(crate) async fn apply_action(&self, action: &Action) -> Result<Applied> {
@@ -49,8 +62,54 @@ impl GraphMail {
                 self.write(self.move_to(remote_id, DELETED_ITEMS), true)
                     .await?
             }
+            Action::Delete { remote_id } => return self.delete_forever(remote_id).await,
         }
         Ok(Applied::Unchanged)
+    }
+
+    /// Deletes a message for good while it is in Deleted Items or Junk Email. In every other
+    /// folder it stays, also in one below these two.
+    async fn delete_forever(&self, remote_id: &str) -> Result<Applied> {
+        let folders = self.trash_and_spam().await?;
+        let mut url = self.api.url(&["me", "messages", remote_id]);
+        url.query_pairs_mut()
+            .append_pair("$select", "id,parentFolderId");
+        let look = Request {
+            lane: Lane::Now,
+            ..Request::get(url, Asked::Write)
+        };
+        // Graph does not say what it does with a message that is not in the folder of the path,
+        // so this path is only the second guard.
+        let delete = |body: &[u8]| {
+            let place: Place = serde_json::from_slice(body).map_err(|_| error::unreadable())?;
+            let path = [
+                "me",
+                "mailFolders",
+                &place.parent_folder_id,
+                "messages",
+                remote_id,
+                "permanentDelete",
+            ];
+            Ok(folders.contains(&place.parent_folder_id).then(|| Request {
+                body: Some(Body::Empty),
+                ..Request::write(Method::POST, self.api.url(&path), None)
+            }))
+        };
+        for _ in 0..LOOKS {
+            let (seen, deleted) = self.api.look_then(&look, delete).await?;
+            let missing = |a: &Answer| error::is_item_not_found(a.status, &a.body);
+            match deleted {
+                Some(answer) if answer.status.is_success() => return Ok(Applied::Gone),
+                // It left this folder: only a new look says if it is in another one.
+                Some(answer) if missing(&answer) => {}
+                Some(answer) => return Err(self.api.failure(&answer, Asked::Write).await),
+                None if seen.is_success() => return Ok(Applied::Unchanged),
+                None if missing(&seen) => return Ok(Applied::Gone),
+                None if seen.status == StatusCode::NOT_FOUND => break,
+                None => return Err(self.api.failure(&seen, Asked::Write).await),
+            }
+        }
+        Err(error::message_missing())
     }
 
     fn move_to(&self, remote_id: &str, folder: &str) -> Request {

@@ -100,6 +100,15 @@ pub enum ObjectCopy {
     Sent,
 }
 
+/// A change of one Message by its `remote_id` ([`Store::apply_edits`], contract v25). `None`
+/// leaves that part as it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Edit {
+    pub remote_id: String,
+    pub flags: Option<Flags>,
+    pub folders: Option<Vec<FolderId>>,
+}
+
 /// Blocking: the sync engine and the bridge call it from worker threads.
 pub trait Store: Send {
     fn begin_calendar_sync(
@@ -255,6 +264,11 @@ pub trait Store: Send {
         remote_id: &str,
         folders: &[FolderId],
     ) -> Result<()>;
+    /// [`Store::set_flags`] and [`Store::set_message_folders`] for many Messages of an Account in
+    /// one transaction (contract v25). All edits are saved, or none. A Message that is not in the
+    /// store is `NotFound`. The edits apply in their order: when a Message has two, the later one
+    /// counts for each part that it names.
+    fn apply_edits(&mut self, account: AccountId, edits: &[Edit]) -> Result<()>;
     fn delete_message(&mut self, account: AccountId, remote_id: &str) -> Result<()>;
     /// The server gave a Message a new `remote_id` (an IMAP move). If a sync already saved the
     /// new id as its own row, the old row goes and the new one stays.

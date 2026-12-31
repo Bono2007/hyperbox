@@ -18,7 +18,9 @@
 //!   `uploadUrl` on `outlook.office.com`; 400 `ErrorAttachmentSizeShouldNotBeLessThanMinimumSize`
 //!   under 3 MB); the upload `PUT`s ([`upload`]); `POST /me/messages/{id}/send` (202: the draft
 //!   moves to Sent Items with its id, its MIME goes to [`MailState::sent`]);
-//!   `POST /me/messages/{id}/permanentDelete` (204: gone, in no folder).
+//!   `POST /me/messages/{id}/permanentDelete` (204: gone, in no folder), also as
+//!   `mailFolders/{id}/messages/{id}/permanentDelete`. Microsoft does not say what this form
+//!   does with a message in another folder: the fake answers 404 `ErrorItemNotFound`.
 //! - Drafts from MIME also go to a well-known folder by name (`mailFolders/drafts/messages`).
 //!   A draft has `createdDateTime` and `lastModifiedDateTime` (the same time, from the fake's
 //!   clock: one second per change) and the `X-` headers of its MIME in
@@ -65,7 +67,19 @@ pub(super) fn answer(state: &mut MailState, request: &Request, segments: &[&str]
             ],
         ) => create_upload(state, id, &body),
         ("POST", ["v1.0", "me", "messages", id, "send"]) => send_draft(state, id),
-        ("POST", ["v1.0", "me", "messages", id, "permanentDelete"]) => remove(state, id),
+        ("POST", ["v1.0", "me", "messages", id, "permanentDelete"]) => remove(state, id, None),
+        (
+            "POST",
+            [
+                "v1.0",
+                "me",
+                "mailFolders",
+                folder,
+                "messages",
+                id,
+                "permanentDelete",
+            ],
+        ) => remove(state, id, Some(folder)),
         ("POST", ["v1.0", "me", "messages", id, "copy"]) => copy_message(state, id, &body),
         _ => return None,
     };
@@ -406,20 +420,17 @@ fn send_draft(state: &mut MailState, id: &str) -> Reply {
     (202, Vec::new(), Value::Null)
 }
 
-/// `permanentDelete`: the message is in no folder any more.
-fn remove(state: &mut MailState, id: &str) -> Reply {
+/// `permanentDelete`: the message is in no folder any more. With `folder`, only a message there.
+fn remove(state: &mut MailState, id: &str, folder: Option<&str>) -> Reply {
     if state.refused_deletes > 0 {
         state.refused_deletes -= 1;
         return error(503, "ServiceUnavailable");
     }
-    state.version += 1;
-    let version = state.version;
-    let Some(message) = state.messages.get_mut(id).filter(|m| !m.deleted) else {
+    let here = |m: &FakeMessage| !m.deleted && folder.is_none_or(|f| m.folder == f);
+    if !state.messages.get(id).is_some_and(here) {
         return error(404, "ErrorItemNotFound");
-    };
-    message.deleted = true;
-    message.left.push((message.folder.clone(), version));
-    message.version = version;
+    }
+    state.delete(id);
     (204, Vec::new(), Value::Null)
 }
 

@@ -28,6 +28,7 @@ use imap_proto::{
 use rustls::ClientConfig;
 
 use crate::limits::{Limits, SearchForm, THROTTLE_SECS};
+use crate::namespace::Namespaces;
 use crate::net::Conn;
 use crate::settings::{Secret, Security, Server, bearer_failure, plain};
 use crate::uidset::{self, UidSet};
@@ -122,6 +123,8 @@ pub(crate) struct Mailbox {
     pub(crate) exists: u32,
     /// `None` when the server or this mailbox has no CONDSTORE (`NOMODSEQ`).
     pub(crate) highest_modseq: Option<u64>,
+    /// SELECT opened it only to read.
+    pub(crate) read_only: bool,
 }
 
 /// A mailbox in the LIST answer.
@@ -137,6 +140,8 @@ pub(crate) struct Listed {
 pub(crate) struct Fetched {
     pub(crate) uid: u32,
     pub(crate) flags: Option<Flags>,
+    /// `\Deleted`: the message waits for an expunge. Read together with `flags`.
+    pub(crate) marked: bool,
     pub(crate) internal_date: Option<i64>,
     pub(crate) size: Option<u32>,
     pub(crate) gmail_id: Option<u64>,
@@ -166,6 +171,7 @@ pub(crate) struct Session {
     capabilities: Vec<String>,
     pub(crate) use_gmail: bool,
     gmail_folders: Option<Vec<hyperbox_core::contract::source::RemoteFolder>>,
+    namespaces: Option<Namespaces>,
     qresync: bool,
     /// The mailbox of the last successful SELECT or EXAMINE. STATUS is not used on it
     /// (RFC 3501 §6.3.10).
@@ -174,6 +180,8 @@ pub(crate) struct Session {
     statuses: HashMap<String, Mailbox>,
     /// The last command got a FETCH or VANISHED line that could not be read.
     unreadable: bool,
+    /// The server refused the last command.
+    refusal: Option<Refusal>,
     pub(crate) last_used: Instant,
     /// When the pool last handed it out, on the wall clock (seconds) and the monotonic one:
     /// a suspend stops only the monotonic clock (`ImapSource::went_quiet`).
@@ -245,10 +253,12 @@ impl Session {
             capabilities: Vec::new(),
             use_gmail: false,
             gmail_folders: None,
+            namespaces: None,
             qresync: false,
             selected: None,
             statuses: HashMap::new(),
             unreadable: false,
+            refusal: None,
             last_used: Instant::now(),
             handed_out: None,
             limits,
@@ -280,9 +290,11 @@ impl Session {
                 qresync: false,
                 use_gmail: false,
                 gmail_folders: None,
+                namespaces: None,
                 selected: None,
                 statuses: HashMap::new(),
                 unreadable: false,
+                refusal: None,
                 last_used,
                 handed_out,
                 limits,
@@ -529,7 +541,7 @@ impl Session {
             })
             .collect();
         if self.gmail() {
-            let folders = crate::folders::server_folders(listed);
+            let folders = crate::folders::gmail_folders(listed);
             self.gmail_folders = Some(folders.clone());
             Ok(folders)
         } else {
@@ -546,9 +558,70 @@ impl Session {
         Ok(self.gmail_folders.as_deref().unwrap_or_default())
     }
 
+    /// The namespaces of the server, asked once for each connection. A server that has none, or
+    /// that refuses to tell them, gives the default.
+    pub(crate) async fn namespaces(&mut self) -> Result<&Namespaces> {
+        if self.namespaces.is_none() && self.has("NAMESPACE") {
+            match self.run(Command::new("NAMESPACE"), |_| false).await {
+                Ok(_) => {}
+                Err(Error::Rejected(_)) if self.usable() => {}
+                Err(e) => return Err(e),
+            }
+            if self.namespaces.is_none() {
+                log::warn!("NAMESPACE: the IMAP server gave no answer that can be read");
+            }
+        }
+        Ok(self.namespaces.get_or_insert_default())
+    }
+
     /// Opens a mailbox read-only.
     pub(crate) async fn examine(&mut self, path: &str) -> Result<Mailbox> {
-        let mut mailbox = self.open_mailbox("EXAMINE", path).await?;
+        let mailbox = self.open_mailbox("EXAMINE", path).await;
+        self.examined(path, mailbox.map_err(ReplyError::into_error)?)
+            .await
+    }
+
+    /// [`Self::examine`], or `None` when the server refuses to open this one mailbox: there is
+    /// no read right, or the mailbox is broken or busy. A server that limits the account and a
+    /// connection that ends stay errors.
+    pub(crate) async fn try_examine(&mut self, path: &str) -> Result<Option<Mailbox>> {
+        match self.open_mailbox("EXAMINE", path).await {
+            Ok(mailbox) => self.examined(path, mailbox).await.map(Some),
+            Err(e) if e.is_refusal() && self.usable() => Ok(None),
+            Err(e) => Err(e.into_error()),
+        }
+    }
+
+    /// Gives `error` back when it is the server's refusal of the last command, in a mailbox that
+    /// it opened: only this mailbox cannot be read. Every other error is an `Err`: a limit of
+    /// the account, a lost connection, an answer that is too large. A `BAD` counts only while a
+    /// basic search still works, because Exchange answers `BAD User is authenticated but not
+    /// connected.` to every command of a session that failed.
+    pub(crate) async fn refused(&mut self, error: Error) -> Result<Error> {
+        let of_command = matches!(
+            error,
+            Error::Rejected(_)
+                | Error::Server {
+                    retry_after: None,
+                    ..
+                }
+        );
+        if !of_command || !self.usable() {
+            return Err(error);
+        }
+        let refused = match self.refusal {
+            None => false,
+            Some(Refusal::No) => true,
+            Some(Refusal::Bad) => match self.simple_search_works().await {
+                Ok(works) => works || self.refusal == Some(Refusal::No),
+                Err(_) if self.refusal == Some(Refusal::No) => true,
+                Err(e) => return Err(e),
+            },
+        };
+        if refused { Ok(error) } else { Err(error) }
+    }
+
+    async fn examined(&mut self, path: &str, mut mailbox: Mailbox) -> Result<Mailbox> {
         if mailbox.uidnext == 0 {
             mailbox.uidnext = self.missing_uidnext(path, &mailbox).await?;
         }
@@ -567,30 +640,51 @@ impl Session {
         if mailbox.exists == 0 {
             return Ok(from_status.max(1));
         }
-        let command = Command::new("UID FETCH").raw("* (UID)");
-        let answer = match self
-            .run(command, |r| matches!(r, Response::Fetch(..)))
-            .await
-        {
-            Ok(answer) => answer,
+        let highest = match self.highest_uid().await {
+            Ok(highest) => highest,
             Err(Error::Rejected(_)) if self.usable() => return Ok(from_status),
             Err(e) => return Err(e),
         };
-        let highest = answer
-            .into_iter()
-            .filter_map(|r| match r {
-                Response::Fetch(_, attributes) => fetched(attributes).map(|f| f.uid),
-                _ => None,
-            })
-            .max();
         Ok(highest
             .map_or(0, |uid| uid.saturating_add(1))
             .max(from_status))
     }
 
+    /// The UID of the last message of the open mailbox. `None` when the server names none.
+    async fn highest_uid(&mut self) -> Result<Option<u32>> {
+        let command = Command::new("UID FETCH").raw("* (UID)");
+        let answer = self
+            .run(command, |r| matches!(r, Response::Fetch(..)))
+            .await?;
+        Ok(answer
+            .into_iter()
+            .filter_map(|r| match r {
+                Response::Fetch(_, attributes) => fetched(attributes).map(|f| f.uid),
+                _ => None,
+            })
+            .max())
+    }
+
+    /// Whether the server counts messages in the open mailbox and names not even the last one.
+    /// Then an answer without messages does not say that they are gone.
+    pub(crate) async fn hides_mail(&mut self, mailbox: Mailbox) -> Result<bool> {
+        Ok(mailbox.exists > 0 && self.highest_uid().await?.is_none())
+    }
+
     /// Opens a mailbox to change it.
     pub(crate) async fn select(&mut self, path: &str) -> Result<Mailbox> {
-        self.open_mailbox("SELECT", path).await
+        self.open_mailbox("SELECT", path)
+            .await
+            .map_err(ReplyError::into_error)
+    }
+
+    /// [`Self::select`], or `None` in the cases of [`Self::try_examine`].
+    pub(crate) async fn try_select(&mut self, path: &str) -> Result<Option<Mailbox>> {
+        match self.open_mailbox("SELECT", path).await {
+            Ok(mailbox) => Ok(Some(mailbox)),
+            Err(e) if e.is_refusal() && self.usable() => Ok(None),
+            Err(e) => Err(e.into_error()),
+        }
     }
 
     /// `STATUS <path> (MESSAGES UIDNEXT UIDVALIDITY)` without opening the mailbox. `None` when
@@ -610,14 +704,14 @@ impl Session {
             .string(path)
             .raw("(MESSAGES UIDNEXT UIDVALIDITY)");
         let answer = match self
-            .run(command, |r| {
+            .run_checked(command, |r| {
                 matches!(r, Response::MailboxData(MailboxDatum::Status { .. }))
             })
             .await
         {
             Ok(answer) => answer,
-            Err(Error::Rejected(_)) if self.usable() => return Ok(None),
-            Err(e) => return Err(e),
+            Err(e) if e.is_refusal() && self.usable() => return Ok(None),
+            Err(e) => return Err(e.into_error()),
         };
         let same = |name: &str| same_mailbox(&unquote(name), path);
         let Some(items) = answer.iter().find_map(|r| match r {
@@ -645,6 +739,7 @@ impl Session {
                 uidnext,
                 exists,
                 highest_modseq,
+                read_only: false,
             }),
             _ => None,
         };
@@ -654,7 +749,11 @@ impl Session {
         Ok(status)
     }
 
-    async fn open_mailbox(&mut self, verb: &'static str, path: &str) -> Result<Mailbox> {
+    async fn open_mailbox(
+        &mut self,
+        verb: &'static str,
+        path: &str,
+    ) -> std::result::Result<Mailbox, ReplyError> {
         // A failed SELECT or EXAMINE leaves no mailbox selected (RFC 3501 §6.3.1).
         self.selected = None;
         let mut command = Command::new(verb).string(path);
@@ -662,7 +761,7 @@ impl Session {
             command = command.raw("(CONDSTORE)");
         }
         let answer = self
-            .run(command, |r| {
+            .run_checked(command, |r| {
                 matches!(
                     r,
                     Response::MailboxData(MailboxDatum::Exists(_)) | Response::Data { .. }
@@ -675,6 +774,7 @@ impl Session {
             uidnext: 0,
             exists: 0,
             highest_modseq: None,
+            read_only: false,
         };
         let mut has_count = false;
         for response in &answer {
@@ -687,22 +787,21 @@ impl Session {
                     Some(ResponseCode::UidValidity(v)) => mailbox.uidvalidity = v,
                     Some(ResponseCode::UidNext(n)) => mailbox.uidnext = n,
                     Some(ResponseCode::HighestModSeq(m)) => mailbox.highest_modseq = Some(m),
+                    Some(ResponseCode::ReadOnly) => mailbox.read_only = true,
                     _ => {}
                 },
                 _ => {}
             }
         }
         if !has_count {
-            return Err(Error::Server {
-                message: "the server did not return the mailbox message count".into(),
-                retry_after: None,
-            });
+            return Err(ReplyError::Busy(
+                "the server did not return the mailbox message count".into(),
+            ));
         }
         if mailbox.uidvalidity == 0 {
-            return Err(Error::Server {
-                message: format!("{verb} {path}: the server gave no UIDVALIDITY"),
-                retry_after: None,
-            });
+            return Err(ReplyError::Busy(format!(
+                "{verb} {path}: the server gave no UIDVALIDITY"
+            )));
         }
         Ok(mailbox)
     }
@@ -1209,11 +1308,19 @@ impl Session {
         keep: impl Fn(&Response<'_>) -> bool,
     ) -> std::result::Result<Vec<Response<'static>>, ReplyError> {
         let name = command.name;
-        self.exchange(command, keep).await.map_err(|e| match e {
-            ReplyError::Other(Error::Offline(text)) => {
-                ReplyError::Other(Error::Offline(format!("{name}: {text}")))
+        self.refusal = None;
+        self.exchange(command, keep).await.map_err(|e| {
+            self.refusal = match &e {
+                ReplyError::Bad(_) => Some(Refusal::Bad),
+                e if e.is_refusal() => Some(Refusal::No),
+                _ => None,
+            };
+            match e {
+                ReplyError::Other(Error::Offline(text)) => {
+                    ReplyError::Other(Error::Offline(format!("{name}: {text}")))
+                }
+                e => e,
             }
-            e => e,
         })
     }
 
@@ -1283,7 +1390,9 @@ impl Session {
                 // Some servers send untagged lines that `imap-proto` does not know. The caller
                 // must hear of one that names messages: a missing line reads as missing mail.
                 Err(_) if line.starts_with(b"* ") => {
-                    if names_messages(&line) {
+                    if let Some(namespaces) = Namespaces::parse(&line) {
+                        self.namespaces = Some(namespaces);
+                    } else if names_messages(&line) {
                         log::warn!("{name}: a line of the IMAP server could not be read");
                         self.unreadable = true;
                     }
@@ -1437,7 +1546,10 @@ fn fetched(attributes: Vec<AttributeValue<'_>>) -> Option<Fetched> {
             AttributeValue::GmailLabels(labels) => {
                 f.gmail_labels = Some(labels.iter().map(|label| unquote(label)).collect());
             }
-            AttributeValue::Flags(list) => f.flags = Some(flags(&list)),
+            AttributeValue::Flags(list) => {
+                f.flags = Some(flags(&list));
+                f.marked = list.iter().any(|f| f.eq_ignore_ascii_case("\\Deleted"));
+            }
             AttributeValue::InternalDate(date) => f.internal_date = internal_date(&date),
             AttributeValue::Rfc822Size(size) => f.size = Some(size),
             AttributeValue::BodyStructure(s) => f.structure = Some(s.into_owned()),
@@ -1528,6 +1640,13 @@ fn info<'a>(outcome: &'a Outcome<'_>) -> &'a str {
     outcome.information.as_deref().unwrap_or("")
 }
 
+/// How the server refused the last command: a `NO` (a busy one too) or a `BAD`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    No,
+    Bad,
+}
+
 /// Keeps a tagged `BAD` apart from `NO` inside `session` so callers that learn unsupported
 /// command forms (`UID SEARCH`) never turn search off on a passing operational `NO`.
 enum ReplyError {
@@ -1543,6 +1662,15 @@ impl From<Error> for ReplyError {
 }
 
 impl ReplyError {
+    /// The server refused this one command, for good or for now. A limit of the account
+    /// ([`THROTTLE_SECS`]) is not a refusal.
+    fn is_refusal(&self) -> bool {
+        matches!(
+            self,
+            Self::Bad(_) | Self::Busy(_) | Self::Other(Error::Rejected(_))
+        )
+    }
+
     fn into_error(self) -> Error {
         match self {
             Self::Bad(message) => Error::Rejected(message),
@@ -1617,13 +1745,13 @@ fn is_capabilities(response: &Response<'_>) -> bool {
     matches!(response, Response::Capabilities(_))
 }
 
-/// `imap-proto` gives a quoted mailbox name with its escapes; `\\` and `\"` are one character.
 /// INBOX is case-insensitive; other names are compared as they are.
 fn same_mailbox(a: &str, b: &str) -> bool {
     a == b || (a.eq_ignore_ascii_case("INBOX") && b.eq_ignore_ascii_case("INBOX"))
 }
 
-fn unquote(name: &str) -> String {
+/// `imap-proto` gives a quoted mailbox name with its escapes; `\\` and `\"` are one character.
+pub(crate) fn unquote(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     let mut chars = name.chars();
     while let Some(c) = chars.next() {

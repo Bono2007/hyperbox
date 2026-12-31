@@ -32,7 +32,7 @@ const DENSE: i64 = 20_000;
 /// 2. Collect: find all matching Messages from the indexes, then sort their Threads. Fast when
 ///    few Messages match: a rare word, or when the scan window does not fill the page.
 pub fn threads(conn: &Connection, query: &Query, page: Page) -> Result<Vec<ThreadRow>> {
-    let mut plan = Plan::new(query, page);
+    let mut plan = Plan::new(conn, query, page)?;
     if plan.tests.is_empty() {
         return plan.all(conn);
     }
@@ -57,12 +57,13 @@ pub fn threads(conn: &Connection, query: &Query, page: Page) -> Result<Vec<Threa
 /// still bound (no page bound), so the clause numbers stay those of [`Plan::new`].
 pub fn count(conn: &Connection, query: &Query) -> Result<Count> {
     let plan = Plan::new(
+        conn,
         query,
         Page {
             before: None,
             limit: u32::MAX,
         },
-    );
+    )?;
     let matching = matching(&plan);
     let sql = format!(
         "SELECT count(*), coalesce(sum(t.unread), 0) FROM threads t
@@ -92,12 +93,13 @@ fn matching(plan: &Plan) -> String {
 
 pub fn ids(conn: &Connection, query: &Query) -> Result<Vec<ThreadId>> {
     let plan = Plan::new(
+        conn,
         query,
         Page {
             before: None,
             limit: u32::MAX,
         },
-    );
+    )?;
     let sql = format!(
         "SELECT t.id FROM threads t WHERE {AFTER_PAGE} AND ?3 > 0 {} {NEWEST_FIRST}",
         matching(&plan)
@@ -116,12 +118,13 @@ pub fn matching_ids(conn: &Connection, query: &Query, ids: &[ThreadId]) -> Resul
         return Ok(Vec::new());
     }
     let mut plan = Plan::new(
+        conn,
         query,
         Page {
             before: None,
             limit: u32::MAX,
         },
-    );
+    )?;
     let subset = plan.params.len() + 1;
     plan.params.push(Value::Text(crate::codec::json(ids)?));
     let predicates = if plan.tests.is_empty() {
@@ -169,7 +172,7 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-    pub(crate) fn new(query: &Query, page: Page) -> Self {
+    pub(crate) fn new(conn: &Connection, query: &Query, page: Page) -> Result<Self> {
         let (date, id) = page.before.unwrap_or((i64::MAX, ThreadId(i64::MAX)));
         let mut params = vec![
             Value::Integer(date),
@@ -179,13 +182,13 @@ impl Plan {
         let tests = query
             .clauses
             .iter()
-            .map(|c| Test::new(c, &mut params))
-            .collect();
-        Plan {
+            .map(|c| Test::new(conn, c, &mut params))
+            .collect::<Result<_>>()?;
+        Ok(Plan {
             tests,
             params,
             limit: page.limit as usize,
-        }
+        })
     }
 
     fn all(&self, conn: &Connection) -> Result<Vec<ThreadRow>> {
@@ -319,7 +322,7 @@ impl Forms {
 
 impl Test {
     /// The clause's value goes to the end of `params`.
-    fn new(clause: &Clause, params: &mut Vec<Value>) -> Self {
+    fn new(conn: &Connection, clause: &Clause, params: &mut Vec<Value>) -> Result<Self> {
         let forms = match &clause.term {
             Term::TextPrefix(v) => {
                 let mut form = Forms::text(None, v);
@@ -335,9 +338,11 @@ impl Test {
             Term::In(FolderRef::Role(r)) => {
                 Forms::folder("f.role = ?", Value::Text(role(*r).into()))
             }
-            Term::In(FolderRef::Name(name)) => {
-                Forms::folder("f.name = ? COLLATE NOCASE", Value::Text(name.clone()))
-            }
+            Term::In(FolderRef::Name(name)) => Forms::folder(
+                "f.id IN (SELECT value FROM json_each(?))",
+                Value::Text(crate::codec::json(&crate::folders::named(conn, name)?)?),
+            ),
+            Term::In(FolderRef::Id(id)) => Forms::folder("f.id = ?", Value::Integer(id.0)),
             Term::Is(State::Unread) => Forms::same("m.seen = 0", None),
             Term::Is(State::Starred) => Forms::same("m.starred = 1", None),
             Term::Is(State::Automated) => Forms::same("m.automated = 1", None),
@@ -372,7 +377,7 @@ impl Test {
             },
         };
         params.extend(forms.value);
-        test
+        Ok(test)
     }
 
     fn scan_form(&self) -> &str {
@@ -390,17 +395,19 @@ mod tests {
 
     use super::*;
 
-    const PAGE: Page = Page {
-        before: None,
-        limit: 10,
-    };
+    fn plan(input: &str) -> Plan {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::schema::migrate(&mut conn).unwrap();
+        let page = Page {
+            before: None,
+            limit: 10,
+        };
+        Plan::new(&conn, &parse(input).unwrap(), page).unwrap()
+    }
 
     #[test]
     fn only_full_text_clauses_are_counted_and_read_as_sets() {
-        let plan = Plan::new(
-            &parse(r#"word -other from:lina in:inbox is:unread "!!!""#).unwrap(),
-            PAGE,
-        );
+        let plan = plan(r#"word -other from:lina in:inbox is:unread "!!!""#);
         let kinds: Vec<(bool, bool)> = plan
             .tests
             .iter()
@@ -421,10 +428,7 @@ mod tests {
 
     #[test]
     fn each_value_gets_its_own_parameter_number() {
-        let plan = Plan::new(
-            &parse("a in:travel after:2026-01-01 is:starred b").unwrap(),
-            PAGE,
-        );
+        let plan = plan("a in:travel after:2026-01-01 is:starred b");
         assert_eq!(plan.params.len(), 3 + 4);
         let numbered: Vec<(&str, &str)> = plan
             .tests

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """The checks a change needs, the same on this machine and in CI (.github/workflows/ci.yml).
 
-    ci.py [--full] [--base REF] [--plan] [--step fmt|clippy|test|qml ...]
+    ci.py [--full] [--base REF] [--plan] [--step i18n|tools|fmt|clippy|test|qml ...]
 
 Finds the files the branch changed against `--base` (default: its merge base with origin/main,
 with the uncommitted and new files), and from them the crates to check: the changed crates and
 every crate that depends on one. Then it runs, in this order, and stops at the first failure:
 
+  i18n    tools/i18n.py check, when a translation changed
+  tools   tools/test_slots.py, when slot.py or disk_clean.py changed
   fmt     cargo fmt --all --check
   clippy  cargo clippy on those crates, all targets, -D warnings
   test    their tests: cargo nextest (profile ci: one retry, a pass on it is reported as flaky)
@@ -36,7 +38,9 @@ ROOT = Path(__file__).resolve().parent.parent
 QML = {"hyperbox", "hyperbox-ui", "hyperbox-demo"}
 EVERYTHING = ("Cargo.toml", "Cargo.lock", ".cargo/", ".config/nextest.toml", "rust-toolchain.toml",
               ".github/workflows/ci.yml", "tools/ci.py", "tools/hb.py", "packaging/ci/")
-STEPS = ("fmt", "clippy", "test", "qml")
+I18N = ("crates/app/i18n/", "tools/i18n.py")
+SLOTS = ("tools/slot.py", "tools/disk_clean.py", "tools/test_slots.py")
+STEPS = ("i18n", "tools", "fmt", "clippy", "test", "qml")
 
 
 def git(*args):
@@ -149,6 +153,8 @@ def main():
         if shutil.which("dbus-run-session"):
             test = ["dbus-run-session", "--", *test]
     todo = {
+        "i18n": (p["full"] or any(f.startswith(I18N) for f in files)) and ["python3", "tools/i18n.py", "check"],
+        "tools": (p["full"] or any(f in SLOTS for f in files)) and ["python3", "tools/test_slots.py"],
         "fmt": ["cargo", "fmt", "--all", "--check"],
         "clippy": p["crates"] and ["cargo", "clippy", *packages(p["crates"]), "--all-targets", "--", "-D", "warnings"],
         "test": p["crates"] and test,

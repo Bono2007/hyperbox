@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use super::source::FolderRights;
+
 /// Local ids: rowids in the local database. Never shown, never sent to a server.
 macro_rules! id {
     ($($name:ident),*) => {$(
@@ -231,8 +233,10 @@ pub enum GrantId {
 /// the wire.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MailSemantics {
-    /// A Message can be in several Folders (Gmail).
-    pub labels: bool,
+    /// A Message can be in several Folders at once (Gmail, Fastmail).
+    pub many_folders: bool,
+    /// A Message can be in no Folder (Gmail: it is only in All Mail then).
+    pub no_folder: bool,
     pub archive: ArchiveMode,
     /// The most connections the provider allows at once.
     pub max_connections: u8,
@@ -246,7 +250,8 @@ impl MailSemantics {
     /// Inbox label.
     pub fn gmail() -> Self {
         MailSemantics {
-            labels: true,
+            many_folders: true,
+            no_folder: true,
             archive: ArchiveMode::RemoveInbox,
             ..Self::folders()
         }
@@ -255,7 +260,8 @@ impl MailSemantics {
     /// Folders: Archive moves to the Archive folder.
     pub fn folders() -> Self {
         MailSemantics {
-            labels: false,
+            many_folders: false,
+            no_folder: false,
             archive: ArchiveMode::MoveToArchive,
             max_connections: 4,
             poll: Duration::from_secs(60),
@@ -311,9 +317,20 @@ pub struct Folder {
     pub account: AccountId,
     /// The server's name for it: the IMAP mailbox path, or the Gmail label id.
     pub remote_id: String,
-    /// The name people see ("Travel", "Inbox").
+    /// Its own name as people see it ("Travel", "Inbox"), without the names of the Folders above
+    /// it. [`Paths`](crate::folder_path::Paths) gives all of them.
     pub name: String,
     pub role: Option<FolderRole>,
+    /// The Folder that it is in, of the same Account; `None` at the top level. Never a circle.
+    pub parent: Option<FolderId>,
+    /// `false`: it only has Folders inside, and no Message can be in it.
+    pub holds_mail: bool,
+    /// The user hid it at the provider.
+    pub hidden: bool,
+    /// Its place among the Folders of the same parent, the lowest first; `None` when the
+    /// provider gives no order.
+    pub order: Option<u32>,
+    pub rights: FolderRights,
 }
 
 /// A mail address with an optional display name.

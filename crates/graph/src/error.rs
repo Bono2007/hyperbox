@@ -5,6 +5,7 @@
 //! | 401, also after one token refresh | `Auth`: sign in again |
 //! | 403 with `AADSTS65001` or `consent_required` | `Blocked(AdminConsent)` |
 //! | 403 `ErrorAccessDenied` or `Authorization_RequestDenied` to the calendar list, a delta page or a send | `Blocked(AdminConsent)`: the tenant did not approve Hyperbox (for a send: the token has no `Mail.Send`) |
+//! | 403 `ErrorAccessDenied` to the delta page of a mail folder that is not the Inbox | `Rejected`: the person cannot read that folder |
 //! | 403 `ErrorAccessDenied` to the check of a message that left a mail folder | no error: the message leaves that folder ([`is_item_denied`]) |
 //! | other 403 (one event read, such as a private master in a shared calendar; a write to a calendar the person cannot change) | `Rejected` |
 //! | a delta answer 410, or a 4xx with `syncStateNotFound` or `resyncRequired` | `CursorExpired`: sync again from the start (the calendar window, the mail folder) |
@@ -57,6 +58,9 @@ pub(crate) enum Asked {
     Read,
     /// A delta page: as `Read`, and also `CursorExpired`.
     Delta,
+    /// The delta page of a mail folder that is not the Inbox, or the list of the folders in one:
+    /// as `Delta`, but `ErrorAccessDenied` is about that folder only.
+    Folder,
     /// One event (a series master): a 403 is about that event only.
     Item,
     /// A write to one event: a 403 is about that event or calendar.
@@ -131,17 +135,21 @@ pub(crate) fn from_status(
             .is_some_and(|c| names.iter().any(|n| c.eq_ignore_ascii_case(n)))
     };
     if status == StatusCode::FORBIDDEN {
-        let denied = is(&["ErrorAccessDenied", "Authorization_RequestDenied"]);
-        if wants_consent(body)
-            || (denied && matches!(asked, Asked::Read | Asked::Delta | Asked::Send))
-        {
+        let denied = match asked {
+            Asked::Read | Asked::Delta | Asked::Send => {
+                is(&["ErrorAccessDenied", "Authorization_RequestDenied"])
+            }
+            Asked::Folder => is(&["Authorization_RequestDenied"]),
+            Asked::Item | Asked::Write => false,
+        };
+        if wants_consent(body) || denied {
             return Error::Blocked {
                 reason: Blocked::AdminConsent,
                 help: None,
             };
         }
     }
-    if asked == Asked::Delta
+    if matches!(asked, Asked::Delta | Asked::Folder)
         && (status == StatusCode::GONE
             || (status.is_client_error() && is(&["syncStateNotFound", "resyncRequired"])))
     {
@@ -310,6 +318,12 @@ pub(crate) fn unreadable() -> Error {
     server("Microsoft Graph sent an answer this app cannot read")
 }
 
+/// Every mailbox has an Inbox. A list without it is a wrong answer, and the engine would remove
+/// the folder and its mail.
+pub(crate) fn no_inbox() -> Error {
+    server("Microsoft Graph sent a folder list without the Inbox")
+}
+
 /// An answer longer than this crate reads for its kind of request.
 pub(crate) fn too_large() -> Error {
     server("Microsoft Graph sent an answer that is too large")
@@ -385,6 +399,15 @@ mod tests {
             from_status(StatusCode::FORBIDDEN, None, &denied, Asked::Item),
             Error::Rejected(_)
         ));
+        assert!(matches!(
+            from_status(StatusCode::FORBIDDEN, None, &denied, Asked::Folder),
+            Error::Rejected(_)
+        ));
+        let tenant = body("Authorization_RequestDenied");
+        assert!(matches!(
+            from_status(StatusCode::FORBIDDEN, None, &tenant, Asked::Folder),
+            Error::Blocked { .. }
+        ));
         let consent = br#"{"error":{"code":"Forbidden","message":"AADSTS65001: consent"}}"#;
         assert_eq!(
             from_status(StatusCode::FORBIDDEN, None, consent, Asked::Write),
@@ -397,11 +420,13 @@ mod tests {
 
     #[test]
     fn only_a_delta_expires() {
-        let gone = from_status(StatusCode::GONE, None, b"", Asked::Delta);
-        assert!(matches!(gone, Error::CursorExpired(_)));
         let state = body("syncStateNotFound");
-        let expired = from_status(StatusCode::BAD_REQUEST, None, &state, Asked::Delta);
-        assert!(matches!(expired, Error::CursorExpired(_)));
+        for asked in [Asked::Delta, Asked::Folder] {
+            let gone = from_status(StatusCode::GONE, None, b"", asked);
+            assert!(matches!(gone, Error::CursorExpired(_)));
+            let expired = from_status(StatusCode::BAD_REQUEST, None, &state, asked);
+            assert!(matches!(expired, Error::CursorExpired(_)));
+        }
         assert!(matches!(
             from_status(StatusCode::GONE, None, b"", Asked::Read),
             Error::NotFound(_)

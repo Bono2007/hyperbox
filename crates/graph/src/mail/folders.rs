@@ -1,29 +1,53 @@
 //! The mail folders of the mailbox: `mailFolders` and, below each folder that has some, its
-//! `childFolders`, page by page. Graph v1.0 names no role on a folder, so the roles come from
-//! the well-known names (`GET mailFolders/inbox`, …), read once per `GraphMail`: the id of a
-//! well-known folder never changes.
+//! `childFolders`, page by page. The parent of a folder is the one whose children named it.
+//! Graph v1.0 names no role on a folder, so the roles come from the well-known names
+//! (`GET mailFolders/inbox`, …), read once per `GraphMail`: the id of a well-known folder never
+//! changes.
 //!
-//! Left out: search folders (their mail is in other folders too), the Outbox (Hyperbox has its
-//! own) and Sync Issues with its children (Outlook's conflict copies of other mail).
+//! Left out, with everything inside: search folders (their mail is in other folders too), the
+//! Outbox (Hyperbox has its own), Sync Issues (Outlook's conflict copies of other mail),
+//! Conversation History (chats), and the folders whose container class says that they are not
+//! for mail ([`NOT_MAIL`]). A folder with no class or an unknown one stays: a wrong folder in the
+//! list is a small fault, a hidden mail folder is a large one.
+//!
+//! Microsoft documents the class for one folder, not for a list. When Graph refuses a list that
+//! asks for it, the same list is read without it. After a 4xx so are the next ones of this
+//! `GraphMail`; after a server error the next sync asks again, and then once an hour.
+//!
+//! The engine removes a folder that is not in the list, with its mail. So a list that Graph gave
+//! only in part is never shown as a whole one: a folder whose children Graph refuses keeps the
+//! ones of the last list, and without a last list there is no list.
+//!
+//! Only [`GraphMail::list_folders`] asks Graph, and only when something changed
+//! (`folder_changes.rs`). The rest of a sync uses [`GraphMail::last_folders`].
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use hyperbox_core::contract::model::FolderRole;
-use hyperbox_core::contract::source::RemoteFolder;
-use hyperbox_net::Lane;
-use reqwest::{StatusCode, Url};
-use serde::Deserialize;
+use hyperbox_core::contract::source::{FolderRights, RemoteFolder};
+use hyperbox_net::{Answer, Lane};
+use reqwest::StatusCode;
 use serde_json::Value;
 
 use super::GraphMail;
+use super::folder_changes::{Followed, Told};
 use crate::api::{self, Request};
 use crate::error::{self, Asked, Result};
 
 /// Folders of one mailbox before Graph is called broken (a link loop, a cycle).
-const MAX_FOLDERS: usize = 5_000;
+pub(super) const MAX_FOLDERS: usize = 5_000;
 /// Folders per page of a list.
 const LIST_PAGE: &str = "100";
-const FIELDS: &str = "id,displayName,childFolderCount";
+const FIELDS: &str = "id,displayName,parentFolderId,childFolderCount";
+/// The container class of a folder (`PidTagContainerClass`).
+const CLASS: u32 = 0x3613;
+const EXPAND_CLASS: &str = "singleValueExtendedProperties($filter=id eq 'String 0x3613')";
+/// The lists read in full after a refused `mailFolders/delta`, before it is asked again. At one
+/// sync a minute this is an hour: a mailbox that is full stays full for longer than one sync.
+const LISTS_WITHOUT_DELTA: u32 = 60;
+/// The syncs without the classes after two server errors in a row: an hour too.
+const SYNCS_WITHOUT_CLASSES: u32 = 60;
 
 /// The well-known names with a role.
 const ROLES: [(&str, FolderRole); 6] = [
@@ -34,79 +58,405 @@ const ROLES: [(&str, FolderRole); 6] = [
     ("junkemail", FolderRole::Spam),
     ("archive", FolderRole::Archive),
 ];
+const OUTBOX: &str = "outbox";
 /// The well-known names that are not synced, with the folders below them.
-const SKIPPED: [&str; 2] = ["outbox", "syncissues"];
+const SKIPPED: [&str; 2] = [OUTBOX, "syncissues"];
+/// The chats of Skype: not synced too.
+const CONVERSATIONS: &str = "conversationhistory";
+/// Snoozed: mail, whatever its class says.
+const SNOOZED: &str = "scheduled";
+
+/// The classes of folders without mail, each with everything below it (`IPF.Appointment` and
+/// `IPF.Appointment.Birthday`).
+const NOT_MAIL: [&str; 9] = [
+    "IPF.Appointment",
+    "IPF.Contact",
+    "IPF.Task",
+    "IPF.Journal",
+    "IPF.StickyNote",
+    "IPF.Configuration",
+    "IPF.Files",
+    "IPF.ShortcutFolder",
+    "IPF.SkypeTeams.Message",
+];
+
+/// What the person may do in a well-known folder.
+const KNOWN_FOLDER: FolderRights = FolderRights {
+    rename: false,
+    delete: false,
+    ..FolderRights::all()
+};
 
 /// The ids of the well-known folders the mailbox has.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct WellKnown {
     roles: HashMap<String, FolderRole>,
     skipped: HashSet<String>,
+    snoozed: Option<String>,
+    /// Graph did not know the name of the Outbox: the mailbox can still have one.
+    outbox_by_name: bool,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Folder {
-    id: String,
-    #[serde(default)]
-    display_name: Option<String>,
-    #[serde(default)]
-    child_folder_count: Option<u64>,
-    #[serde(default, rename = "@odata.type")]
-    odata_type: Option<String>,
+/// What this `GraphMail` keeps of its folder lists.
+#[derive(Debug, Default)]
+pub(crate) struct Memory {
+    last: Option<Arc<Listed>>,
+    /// The place in the folder changes just before `last`.
+    followed: Option<Followed>,
+    /// Lists to read before the delta is asked again.
+    without_delta: u32,
+    ask_classes: AskClasses,
+    /// The classes that Graph gave: a list without them leaves out the same folders.
+    classes: HashMap<String, String>,
+}
+
+/// Whether a list asks for the classes of its folders.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum AskClasses {
+    #[default]
+    Yes,
+    /// Again, after a server error: this list is read also when nothing changed.
+    Again,
+    /// Not now: after a server error, this many syncs go by before it asks again.
+    Rest(u32),
+    /// Graph refused them (a 4xx): never again in this `GraphMail`.
+    Never,
+}
+
+impl AskClasses {
+    fn now(self) -> bool {
+        matches!(self, Self::Yes | Self::Again)
+    }
+
+    /// At the start of a sync: `true` when it is time to ask again.
+    fn is_due(&mut self) -> bool {
+        *self = match *self {
+            Self::Rest(0) => Self::Again,
+            Self::Rest(left) => Self::Rest(left - 1),
+            other => other,
+        };
+        *self == Self::Again
+    }
+
+    /// Graph gave the list only without the classes, after this answer to one with them. One
+    /// server error can be a short fault, so the next sync asks again; after two, a rest.
+    fn failed(&mut self, status: StatusCode) {
+        *self = match self {
+            _ if status.is_client_error() => Self::Never,
+            Self::Again => Self::Rest(SYNCS_WITHOUT_CLASSES),
+            _ => Self::Rest(0),
+        };
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Listed {
+    pub(crate) folders: Vec<RemoteFolder>,
+    /// Graph gave every part of it.
+    whole: bool,
+}
+
+/// A folder as a list or a delta gives it. A value of a wrong type is as a missing one: an
+/// account must not stop for it.
+#[derive(Debug)]
+pub(super) struct Row {
+    pub(super) id: String,
+    pub(super) name: Option<String>,
+    pub(super) parent: Option<String>,
+    pub(super) children: Option<u64>,
+    search: bool,
+    class: Option<String>,
+}
+
+impl Row {
+    /// `None` without an id.
+    pub(super) fn read(item: &Value) -> Option<Self> {
+        let text = |name| item.get(name).and_then(Value::as_str).map(str::to_owned);
+        Some(Self {
+            id: text("id").filter(|id| !id.is_empty())?,
+            name: text("displayName"),
+            parent: text("parentFolderId"),
+            children: item.get("childFolderCount").and_then(Value::as_u64),
+            search: text("@odata.type")
+                .is_some_and(|t| t.eq_ignore_ascii_case("#microsoft.graph.mailSearchFolder")),
+            class: class(item),
+        })
+    }
+}
+
+/// The container class in the extended properties of `item`. Graph can write the id of a
+/// property in another form ("String 0x1a" for "String 0x001A"), so its number counts.
+fn class(item: &Value) -> Option<String> {
+    let properties = item.get("singleValueExtendedProperties")?.as_array()?;
+    properties.iter().find_map(|property| {
+        let (kind, tag) = property.get("id")?.as_str()?.split_once(' ')?;
+        let hex = tag.strip_prefix("0x").or_else(|| tag.strip_prefix("0X"))?;
+        let ours = kind.eq_ignore_ascii_case("string") && u32::from_str_radix(hex, 16) == Ok(CLASS);
+        let value = property.get("value")?.as_str()?;
+        ours.then(|| value.to_owned())
+    })
+}
+
+fn is_not_mail(class: &str) -> bool {
+    NOT_MAIL.iter().any(|not| {
+        class
+            .split_at_checked(not.len())
+            .is_some_and(|(start, rest)| {
+                start.eq_ignore_ascii_case(not) && (rest.is_empty() || rest.starts_with('.'))
+            })
+    })
+}
+
+/// The folder itself is gone. Another 404 says nothing of it.
+fn is_gone(answer: &Answer) -> bool {
+    answer.status == StatusCode::GONE || error::is_item_not_found(answer.status, &answer.body)
+}
+
+/// A refused sign-in, a busy Graph or a cut answer: no other request does better now.
+pub(super) fn is_about_the_account(answer: &Answer) -> bool {
+    let busy = [
+        StatusCode::TOO_MANY_REQUESTS,
+        StatusCode::SERVICE_UNAVAILABLE,
+    ];
+    answer.status == StatusCode::UNAUTHORIZED
+        || answer.busy.is_some()
+        || answer.cut
+        || busy.contains(&answer.status)
+}
+
+impl WellKnown {
+    fn leaves_out(&self, row: &Row, class: Option<&str>, top: bool) -> bool {
+        if row.search || self.skipped.contains(&row.id) {
+            return true;
+        }
+        if self.is_known(&row.id) {
+            return false;
+        }
+        // The exact name that Graph gives: a folder "OUTBOX" is one that a person made.
+        let outbox = self.outbox_by_name && top && row.name.as_deref() == Some("Outbox");
+        outbox || class.is_some_and(is_not_mail)
+    }
+
+    fn is_known(&self, id: &str) -> bool {
+        self.roles.contains_key(id) || self.snoozed.as_deref() == Some(id)
+    }
+
+    fn folder(&self, row: &Row, parent: Option<String>) -> RemoteFolder {
+        let name = row.name.clone().unwrap_or_default();
+        RemoteFolder {
+            parent,
+            rights: match self.is_known(&row.id) {
+                true => KNOWN_FOLDER,
+                false => FolderRights::all(),
+            },
+            ..RemoteFolder::new(row.id.as_str(), name, self.roles.get(&row.id).copied())
+        }
+    }
 }
 
 impl GraphMail {
     /// Every synced folder, the Inbox first, parents before their children.
     pub(crate) async fn list_folders(&self) -> Result<Vec<RemoteFolder>> {
-        let known = self.well_known().await?;
-        let mut folders = Vec::new();
+        let (last, followed, classes_due) = {
+            let mut memory = self.folders.lock().unwrap();
+            let due = memory.ask_classes.is_due();
+            (memory.last.clone(), memory.followed.clone(), due)
+        };
+        let mut place = match (followed, &last) {
+            (Some(place), Some(last)) if last.whole => match self.folder_changes(place).await? {
+                Told::Same(place) if classes_due => Some(place),
+                Told::Same(place) => {
+                    self.folders.lock().unwrap().followed = Some(place);
+                    return Ok(last.folders.clone());
+                }
+                Told::Changed(place) => Some(place),
+                Told::Expired => self.new_place().await?,
+                Told::Refused => {
+                    self.rest_from_delta();
+                    None
+                }
+            },
+            (Some(place), _) => Some(place),
+            (None, _) => self.new_place().await?,
+        };
+        let known = self.well_known(Lane::Sync).await?;
+        let (mut listed, rows) = self.walk(&known, last.as_deref()).await?;
+        if let Some(last) = &last {
+            self.find_archive(last, &mut listed).await?;
+        }
+        if let Some(place) = &mut place {
+            place.take_list(&rows);
+        }
+        let folders = listed.folders.clone();
+        let mut memory = self.folders.lock().unwrap();
+        memory.last = Some(Arc::new(listed));
+        memory.followed = place;
+        if memory.ask_classes == AskClasses::Again {
+            memory.ask_classes = AskClasses::Yes;
+        }
+        Ok(folders)
+    }
+
+    /// The folders of the last list. Asks Graph only when there is none yet.
+    pub(crate) async fn last_folders(&self) -> Result<Vec<RemoteFolder>> {
+        let last = self.folders.lock().unwrap().last.clone();
+        match last {
+            Some(last) => Ok(last.folders.clone()),
+            None => self.list_folders().await,
+        }
+    }
+
+    async fn new_place(&self) -> Result<Option<Followed>> {
+        {
+            let mut memory = self.folders.lock().unwrap();
+            if memory.without_delta > 0 {
+                memory.without_delta -= 1;
+                return Ok(None);
+            }
+        }
+        let place = self.follow_folders().await?;
+        if place.is_none() {
+            self.rest_from_delta();
+        }
+        Ok(place)
+    }
+
+    fn rest_from_delta(&self) {
+        let mut memory = self.folders.lock().unwrap();
+        memory.without_delta = LISTS_WITHOUT_DELTA;
+        memory.followed = None;
+    }
+
+    /// Reads the list, level by level, and gives every row that it read too.
+    async fn walk(&self, known: &WellKnown, last: Option<&Listed>) -> Result<(Listed, Vec<Row>)> {
+        // The classes of an earlier list, for a list that Graph gives without them.
+        let classes = self.folders.lock().unwrap().classes.clone();
+        let mut folders: Vec<RemoteFolder> = Vec::new();
+        let mut rows = Vec::new();
         let mut seen = HashSet::new();
-        let mut queue = VecDeque::from([self.api.url(&["me", "mailFolders"])]);
-        while let Some(url) = queue.pop_front() {
-            for folder in self.list(url).await? {
-                let search = folder
-                    .odata_type
-                    .as_deref()
-                    .is_some_and(|t| t.eq_ignore_ascii_case("#microsoft.graph.mailSearchFolder"));
-                if search || known.skipped.contains(&folder.id) || !seen.insert(folder.id.clone()) {
+        let (mut gone, mut refused) = (HashSet::new(), Vec::new());
+        let mut queue: VecDeque<Option<String>> = VecDeque::from([None]);
+        while let Some(parent) = queue.pop_front() {
+            let read = match (self.list(parent.as_deref()).await?, &parent) {
+                (Ok(read), _) => read,
+                (Err(answer), None) => return Err(self.api.failure(&answer, Asked::Read).await),
+                (Err(answer), Some(folder)) if is_gone(&answer) => {
+                    gone.insert(folder.clone());
+                    continue;
+                }
+                (Err(answer), Some(folder)) if last.is_some() => {
+                    log::warn!(
+                        "Microsoft Graph refused a list of folders: {}",
+                        answer.status
+                    );
+                    refused.push(folder.clone());
+                    continue;
+                }
+                (Err(answer), Some(_)) => {
+                    return Err(self.api.failure(&answer, Asked::Folder).await);
+                }
+            };
+            for row in read {
+                if !seen.insert(row.id.clone()) {
                     continue;
                 }
                 if seen.len() > MAX_FOLDERS {
                     return Err(error::link_loop());
                 }
-                if folder.child_folder_count.unwrap_or(0) > 0 {
-                    queue.push_back(self.api.url(&[
-                        "me",
-                        "mailFolders",
-                        &folder.id,
-                        "childFolders",
-                    ]));
+                let class = row
+                    .class
+                    .as_deref()
+                    .or(classes.get(&row.id).map(String::as_str));
+                if !known.leaves_out(&row, class, parent.is_none()) {
+                    // A count that is missing or wrong is a question, never "none".
+                    if row.children != Some(0) {
+                        queue.push_back(Some(row.id.clone()));
+                    }
+                    folders.push(known.folder(&row, parent.clone()));
                 }
-                folders.push(RemoteFolder {
-                    role: known.roles.get(&folder.id).copied(),
-                    name: folder.display_name.unwrap_or_default(),
-                    remote_id: folder.id,
-                });
+                rows.push(row);
             }
         }
+        // After the whole walk: a folder that moved is in its new place already.
+        let whole = refused.is_empty();
+        while let (Some(parent), Some(last)) = (refused.pop(), last) {
+            for folder in &last.folders {
+                if folder.parent.as_ref() == Some(&parent) && seen.insert(folder.remote_id.clone())
+                {
+                    refused.push(folder.remote_id.clone());
+                    folders.push(folder.clone());
+                }
+            }
+        }
+        folders.retain(|f| !gone.contains(&f.remote_id));
+        if !folders.iter().any(|f| f.role == Some(FolderRole::Inbox)) {
+            return Err(error::no_inbox());
+        }
         folders.sort_by_key(|f| f.role != Some(FolderRole::Inbox));
-        Ok(folders)
+        Ok((Listed { folders, whole }, rows))
+    }
+
+    /// The rows of the top level, or of the folders in `parent`, with their classes unless Graph
+    /// refuses them; its answer when it refuses the list itself. A failure that is about the
+    /// account is an error.
+    async fn list(&self, parent: Option<&str>) -> Result<std::result::Result<Vec<Row>, Answer>> {
+        let mut refused = None;
+        if self.folders.lock().unwrap().ask_classes.now() {
+            match self.pages(parent, true).await? {
+                Err(answer) if !is_gone(&answer) => {
+                    log::info!(
+                        "Microsoft Graph gave no classes of folders: {}",
+                        answer.status
+                    );
+                    refused = Some(answer.status);
+                }
+                read => {
+                    let rows = read.iter().flatten();
+                    let classes = rows.filter_map(|r| Some((r.id.clone(), r.class.clone()?)));
+                    self.folders.lock().unwrap().classes.extend(classes);
+                    return Ok(read);
+                }
+            }
+        }
+        let read = self.pages(parent, false).await?;
+        if let (Some(status), Ok(_)) = (refused, &read) {
+            self.folders.lock().unwrap().ask_classes.failed(status);
+        }
+        Ok(read)
     }
 
     /// Every page of one list.
-    async fn list(&self, mut url: Url) -> Result<Vec<Folder>> {
+    async fn pages(
+        &self,
+        parent: Option<&str>,
+        classes: bool,
+    ) -> Result<std::result::Result<Vec<Row>, Answer>> {
+        let mut url = match parent {
+            None => self.api.url(&["me", "mailFolders"]),
+            Some(id) => self.api.url(&["me", "mailFolders", id, "childFolders"]),
+        };
         url.query_pairs_mut()
             .append_pair("$select", FIELDS)
             .append_pair("$top", LIST_PAGE);
+        if classes {
+            url.query_pairs_mut().append_pair("$expand", EXPAND_CLASS);
+        }
         let mut out = Vec::new();
         let mut links = HashSet::new();
         let mut next = Some(url);
         while let Some(url) = next.take() {
-            let body = self.api.json(&Request::get(url, Asked::Read)).await?;
+            let answer = self.api.send(&Request::get(url, Asked::Read)).await?;
+            if is_about_the_account(&answer) {
+                return Err(self.api.failure(&answer, Asked::Read).await);
+            }
+            if !answer.is_success() {
+                return Ok(Err(answer));
+            }
+            let body: Value =
+                serde_json::from_slice(&answer.body).map_err(|_| error::unreadable())?;
             let items = body.get("value").and_then(Value::as_array);
             for item in items.ok_or_else(error::unreadable)? {
-                out.push(Folder::deserialize(item).map_err(|_| error::unreadable())?);
+                out.push(Row::read(item).ok_or_else(error::unreadable)?);
                 if out.len() > MAX_FOLDERS {
                     return Err(error::link_loop());
                 }
@@ -120,7 +470,28 @@ impl GraphMail {
                 next = Some(url);
             }
         }
-        Ok(out)
+        Ok(Ok(out))
+    }
+
+    /// Outlook makes the Archive folder when the person archives for the first time: a new
+    /// folder in a mailbox without one is a reason to look its name up again.
+    async fn find_archive(&self, last: &Listed, listed: &mut Listed) -> Result<()> {
+        let had = |id: &str| last.folders.iter().any(|f| f.remote_id == id);
+        let archive = |f: &RemoteFolder| f.role == Some(FolderRole::Archive);
+        if listed.folders.iter().any(archive) || listed.folders.iter().all(|f| had(&f.remote_id)) {
+            return Ok(());
+        }
+        let Some(id) = self.optional_id("archive", Lane::Sync).await? else {
+            return Ok(());
+        };
+        if let Some(folder) = listed.folders.iter_mut().find(|f| f.remote_id == id) {
+            folder.role = Some(FolderRole::Archive);
+            folder.rights = KNOWN_FOLDER;
+        }
+        if let Some(known) = self.well_known.lock().unwrap().as_mut() {
+            known.roles.insert(id, FolderRole::Archive);
+        }
+        Ok(())
     }
 
     /// The canonical folder id for `folder`: if `folder` is the pre-discovery `"INBOX"`
@@ -142,43 +513,160 @@ impl GraphMail {
             .unwrap_or_else(|| folder.to_owned()))
     }
 
-    async fn well_known(&self) -> Result<WellKnown> {
+    /// The ids of Deleted Items and Junk Email, not of the folders below them.
+    pub(crate) async fn trash_and_spam(&self) -> Result<Vec<String>> {
+        let known = self.well_known(Lane::Now).await?;
+        let roles = known.roles.into_iter();
+        Ok(roles
+            .filter(|(_, role)| matches!(role, FolderRole::Trash | FolderRole::Spam))
+            .map(|(id, _)| id)
+            .collect())
+    }
+
+    async fn well_known(&self, lane: Lane) -> Result<WellKnown> {
         if let Some(known) = self.well_known.lock().unwrap().clone() {
             return Ok(known);
         }
         let mut known = WellKnown::default();
         for (name, role) in ROLES {
-            if let Some(id) = self.well_known_id(name, Lane::Sync).await? {
+            if let Some(id) = self.well_known_id(name, lane).await? {
                 known.roles.insert(id, role);
             }
         }
         for name in SKIPPED {
-            if let Some(id) = self.well_known_id(name, Lane::Sync).await? {
-                known.skipped.insert(id);
+            match self.well_known_id(name, lane).await? {
+                Some(id) => {
+                    known.skipped.insert(id);
+                }
+                None => known.outbox_by_name |= name == OUTBOX,
             }
         }
-        *self.well_known.lock().unwrap() = Some(known.clone());
+        known.snoozed = self.optional_id(SNOOZED, lane).await?;
+        known
+            .skipped
+            .extend(self.optional_id(CONVERSATIONS, lane).await?);
+        // Without an Inbox the answers were wrong: the next list asks again.
+        if known.roles.values().any(|r| *r == FolderRole::Inbox) {
+            *self.well_known.lock().unwrap() = Some(known.clone());
+        }
         Ok(known)
+    }
+
+    /// As [`GraphMail::well_known_id`], for a name that an account can do without: a refusal
+    /// is as a missing folder.
+    async fn optional_id(&self, name: &str, lane: Lane) -> Result<Option<String>> {
+        let answer = self.look_up(name, lane).await?;
+        if is_about_the_account(&answer) {
+            return Err(self.api.failure(&answer, Asked::Read).await);
+        }
+        match answer.is_success() {
+            true => id_of(&answer).map(Some),
+            false => Ok(None),
+        }
     }
 
     /// The id of a well-known folder; `None` when the mailbox has none (an Outlook.com
     /// mailbox can have no Archive).
     async fn well_known_id(&self, name: &str, lane: Lane) -> Result<Option<String>> {
-        let mut url = self.api.url(&["me", "mailFolders", name]);
-        url.query_pairs_mut().append_pair("$select", "id");
-        let request = Request {
-            lane,
-            ..Request::get(url, Asked::Read)
-        };
-        let answer = self.api.send(&request).await?;
+        let answer = self.look_up(name, lane).await?;
         if answer.status == StatusCode::NOT_FOUND && answer.busy.is_none() {
             return Ok(None);
         }
         if !answer.is_success() {
             return Err(self.api.failure(&answer, Asked::Read).await);
         }
-        let body: Value = serde_json::from_slice(&answer.body).map_err(|_| error::unreadable())?;
-        let id = body.get("id").and_then(Value::as_str);
-        Ok(Some(id.ok_or_else(error::unreadable)?.to_owned()))
+        id_of(&answer).map(Some)
+    }
+
+    async fn look_up(&self, name: &str, lane: Lane) -> Result<Answer> {
+        let mut url = self.api.url(&["me", "mailFolders", name]);
+        url.query_pairs_mut().append_pair("$select", "id");
+        let request = Request {
+            lane,
+            ..Request::get(url, Asked::Read)
+        };
+        self.api.send(&request).await
+    }
+}
+
+fn id_of(answer: &Answer) -> Result<String> {
+    let body: Value = serde_json::from_slice(&answer.body).map_err(|_| error::unreadable())?;
+    let id = body.get("id").and_then(Value::as_str);
+    Ok(id.ok_or_else(error::unreadable)?.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_class_below_a_folder_without_mail_is_not_mail_too() {
+        for class in [
+            "IPF.Task",
+            "ipf.task",
+            "IPF.Appointment.Birthday",
+            "IPF.SKYPETEAMS.message",
+        ] {
+            assert!(is_not_mail(class), "{class}");
+        }
+        let mail = [
+            "",
+            "IPF",
+            "IPF.Note",
+            "IPF.Taskforce",
+            "IPF.SkypeTeams",
+            "IPF.Note.IPF.Task",
+            "IPF.Tasé",
+        ];
+        for class in mail {
+            assert!(!is_not_mail(class), "{class}");
+        }
+    }
+
+    #[test]
+    fn the_class_is_found_by_the_number_of_its_property() {
+        let row = |id: &str| {
+            json!({ "singleValueExtendedProperties": [
+                { "id": "String 0x3001", "value": "wrong" }, { "value": 4 }, 7,
+                { "id": id, "value": "IPF.Task" },
+            ]})
+        };
+        for id in ["String 0x3613", "String 0X3613", "string 0x00003613"] {
+            assert_eq!(class(&row(id)).as_deref(), Some("IPF.Task"), "{id}");
+        }
+        for id in [
+            "Integer 0x3613",
+            "String 3613",
+            "String 0x36",
+            "String",
+            "é",
+        ] {
+            assert_eq!(class(&row(id)), None, "{id}");
+        }
+        assert_eq!(
+            class(&json!({ "singleValueExtendedProperties": "IPF.Task" })),
+            None
+        );
+    }
+
+    #[test]
+    fn a_value_of_a_wrong_type_is_a_missing_one() {
+        let row = Row::read(&json!({
+            "id": "f-a", "displayName": 7, "parentFolderId": [], "childFolderCount": "2",
+            "@odata.type": 1, "singleValueExtendedProperties": {},
+        }));
+        let row = row.unwrap();
+        assert_eq!((row.name, row.parent, row.children), (None, None, None));
+        assert!(!row.search && row.class.is_none());
+        for wrong in [
+            json!({ "id": 7 }),
+            json!({ "id": "" }),
+            json!("f-a"),
+            json!(null),
+        ] {
+            assert!(Row::read(&wrong).is_none(), "{wrong}");
+        }
     }
 }

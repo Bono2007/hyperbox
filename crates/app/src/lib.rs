@@ -25,6 +25,7 @@ pub mod diagnostics;
 mod file_url;
 pub mod fold_rule;
 pub mod graphics;
+pub mod hidden_popups;
 pub mod html;
 pub mod hyperbox_file;
 pub mod i18n;

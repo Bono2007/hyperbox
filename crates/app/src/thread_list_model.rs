@@ -204,15 +204,10 @@ pub mod qobject {
 
         /// Shows a mailbox: `account` is an Account id, or -1 for all Accounts;
         /// `mailbox` is `inbox`, `starred`, `sent`, `drafts`, `archive`, `spam` or `trash`;
-        /// a `folder` name, when not empty, shows that Folder instead.
+        /// a `folder` above 0, the ID of a Folder, shows that Folder instead.
         #[qinvokable]
         #[cxx_name = "setView"]
-        fn set_view(
-            self: Pin<&mut ThreadListModel>,
-            account: f64,
-            mailbox: &QString,
-            folder: &QString,
-        );
+        fn set_view(self: Pin<&mut ThreadListModel>, account: f64, mailbox: &QString, folder: f64);
 
         /// View options for the mailbox on screen: `group` is none, date, sender or
         /// account; `filters` the "Show only" names (unread, starred, files) joined by commas.
@@ -254,12 +249,18 @@ pub mod qobject {
         /// Moves the Thread to the trash: its row goes at once, the engine follows.
         #[qinvokable]
         fn trash(self: Pin<&mut ThreadListModel>, thread: f64);
-        /// Moves the Thread to the Folder `destination` and out of `source` (-1: none): its row
-        /// goes at once, the engine follows. A Thread the view still holds comes back with the
-        /// next reload.
+        /// Deletes Messages for good, JSON `[{ id, messages }]` by Thread: only the ones that are
+        /// still in the trash or Spam, with no Undo. The rows go at once, the engine follows.
         #[qinvokable]
-        #[cxx_name = "moveTo"]
-        fn move_to(self: Pin<&mut ThreadListModel>, thread: f64, destination: f64, source: f64);
+        #[cxx_name = "deleteForever"]
+        fn delete_forever(self: Pin<&mut ThreadListModel>, threads: &QString);
+        /// Moves Threads, JSON `[{ id, to, from, leaves }]`: to the Folder `to`, out of `from`, the
+        /// one on screen (-1: none, the engine finds what each Message leaves). The rows with
+        /// `leaves` go at once, the engine follows, then `threadsMoved` says how it went. `name`
+        /// is the Folder's name for the person.
+        #[qinvokable]
+        #[cxx_name = "moveThreads"]
+        fn move_threads(self: Pin<&mut ThreadListModel>, moves: &QString, name: &QString);
 
         /// Multi-select: checks or unchecks the Thread of `row` (X, a checkbox, Ctrl click).
         #[qinvokable]
@@ -318,6 +319,20 @@ pub mod qobject {
         /// A short message for a toast: an action the engine refused (its row came back).
         #[qsignal]
         fn notice(self: Pin<&mut ThreadListModel>, text: QString);
+        /// A `moveThreads` of `asked` Threads ended and `changed` of them moved: the others were
+        /// in the Folder already, or `notice` came before. `undo` is the action's number for
+        /// `MailService.undoAction` (0: nothing to undo), and `thread` the first one that moved
+        /// (-1: none, or the list shows another place by now).
+        #[qsignal]
+        #[cxx_name = "threadsMoved"]
+        fn threads_moved(
+            self: Pin<&mut ThreadListModel>,
+            changed: i32,
+            asked: i32,
+            name: QString,
+            undo: i32,
+            thread: f64,
+        );
     }
 }
 
@@ -330,7 +345,7 @@ use cxx_qt_lib::{
     QByteArray, QHash, QHashPair_i32_QByteArray, QList, QModelIndex, QString, QVariant,
 };
 use hyperbox_core::contract::Error;
-use hyperbox_core::contract::model::{AccountId, FolderId, ThreadId, ThreadRow};
+use hyperbox_core::contract::model::{AccountId, FolderId, MessageId, ThreadId, ThreadRow};
 use hyperbox_core::contract::query::{Query, Term};
 use hyperbox_core::contract::store::{Count, Page, Store};
 use hyperbox_sync::{AccountState, Event};
@@ -359,6 +374,22 @@ enum Hidden {
     Pending,
     /// The action ended before reload `n` started: older reloads may still have it.
     Until(u64),
+}
+
+/// One Thread of `deleteForever`.
+#[derive(serde::Deserialize)]
+struct Doomed {
+    id: i64,
+    messages: Vec<i64>,
+}
+
+/// One Thread of `moveThreads`.
+#[derive(serde::Deserialize)]
+struct Move {
+    id: i64,
+    to: i64,
+    from: i64,
+    leaves: bool,
 }
 
 #[derive(Default)]
@@ -511,7 +542,7 @@ impl View {
             let folder = folders
                 .iter()
                 .find(|f| match &self.mailbox {
-                    Mailbox::Folder(name) => f.name == *name,
+                    Mailbox::Folder(id) => f.id == *id,
                     _ => f.role == role,
                 })
                 .map(|f| f.remote_id.clone());
@@ -1359,14 +1390,78 @@ impl qobject::ThreadListModel {
         });
     }
 
-    fn move_to(self: Pin<&mut Self>, thread: f64, destination: f64, source: f64) {
-        let target = FolderId(destination as i64);
-        // Choosing the source again must never remove it.
-        let remove = (source > 0.0 && source != destination).then_some(FolderId(source as i64));
-        self.act(thread, move |s, id| async move {
-            crate::commands::move_to(&s.engine, id, vec![target], remove.into_iter().collect())
-                .await
-                .map(drop)
+    fn delete_forever(mut self: Pin<&mut Self>, threads: &QString) {
+        let threads: Vec<Doomed> = match serde_json::from_str(&threads.to_string()) {
+            Ok(threads) => threads,
+            Err(e) => return log::warn!("delete forever: {e}"),
+        };
+        let left: Vec<ThreadId> = threads.iter().map(|t| ThreadId(t.id)).collect();
+        for &id in &left {
+            self.as_mut().take_out(id);
+        }
+        let messages = threads.into_iter().flat_map(|t| t.messages);
+        let messages = messages.map(MessageId).collect();
+        let qt = self.qt_thread();
+        let s = service();
+        s.spawn_change(async move {
+            let result = s.engine.delete_forever(messages).await;
+            let _ = qt.queue(move |mut model| {
+                // The reload shows a Thread that has other mail in this list.
+                let next = model.started + 1;
+                let settled = left.into_iter().map(|id| (id, Hidden::Until(next)));
+                model.as_mut().rust_mut().hidden.extend(settled);
+                if let Err(e) = result {
+                    let text = e.to_string();
+                    model.as_mut().notice(QString::from(text.as_str()));
+                }
+                model.reload();
+            });
+        });
+    }
+
+    fn move_threads(mut self: Pin<&mut Self>, moves: &QString, name: &QString) {
+        let moves: Vec<Move> = match serde_json::from_str(&moves.to_string()) {
+            Ok(moves) => moves,
+            Err(e) => return log::warn!("move: {e}"),
+        };
+        let leaving = moves.iter().filter(|m| m.leaves);
+        let left: Vec<ThreadId> = leaving.map(|m| ThreadId(m.id)).collect();
+        for &id in &left {
+            self.as_mut().take_out(id);
+        }
+        let moves = moves.into_iter().map(|m| {
+            let from = (m.from >= 0).then_some(FolderId(m.from));
+            (ThreadId(m.id), FolderId(m.to), from)
+        });
+        let moves: Vec<_> = moves.collect();
+        let (asked, name) = (count(moves.len()), name.to_string());
+        let place = (self.view.mailbox.clone(), self.view.scope);
+        let qt = self.qt_thread();
+        let s = service();
+        s.spawn_change(async move {
+            let moved = crate::commands::move_threads(&s.engine, moves).await;
+            let undo = s.undo_log.keep(moved.undo);
+            let _ = qt.queue(move |mut model| {
+                // The reload shows a Thread that did not leave.
+                let next = model.started + 1;
+                let settled = left.into_iter().map(|id| (id, Hidden::Until(next)));
+                model.as_mut().rust_mut().hidden.extend(settled);
+                if let Some(e) = &moved.error {
+                    let text = e.to_string();
+                    model.as_mut().notice(QString::from(text.as_str()));
+                }
+                let changed = count(moved.threads.len());
+                if changed > 0 || moved.error.is_none() {
+                    let name = QString::from(name.as_str());
+                    let same = (&model.view.mailbox, model.view.scope) == (&place.0, place.1);
+                    let first = moved.threads.first().filter(|_| same);
+                    let first = first.map_or(-1.0, |t| t.0 as f64);
+                    model
+                        .as_mut()
+                        .threads_moved(changed, asked, name, undo, first);
+                }
+                model.reload();
+            });
         });
     }
 
@@ -1469,18 +1564,8 @@ impl qobject::ThreadListModel {
         }
     }
 
-    /// Takes the Thread out of the list at once, then runs `action` on the engine (local-first,
-    /// docs/adr/0008). Reloads that started before the action ended keep it out. When the
-    /// action fails, the list shows the store again and `notice` says why.
-    fn act<F, Fut>(mut self: Pin<&mut Self>, thread: f64, action: F)
-    where
-        F: FnOnce(&'static Service, ThreadId) -> Fut + Send + 'static,
-        Fut: std::future::Future<Output = hyperbox_core::contract::Result<()>> + Send + 'static,
-    {
-        if thread < 0.0 {
-            return;
-        }
-        let id = ThreadId(thread as i64);
+    /// Takes the Thread out of the list while an action runs: every reload keeps it out.
+    fn take_out(mut self: Pin<&mut Self>, id: ThreadId) {
         self.as_mut().rust_mut().hidden.insert(id, Hidden::Pending);
         if let Some(i) = self.rows.iter().position(|r| r.thread.id == id) {
             let root = QModelIndex::default();
@@ -1497,8 +1582,23 @@ impl qobject::ThreadListModel {
                 unread: clamp(self.unread_count).saturating_sub(u32::from(row.thread.unread)),
             };
             self.as_mut().set_counts(total);
-            self.as_mut().prune_checked();
+            self.prune_checked();
         }
+    }
+
+    /// Takes the Thread out of the list at once, then runs `action` on the engine (local-first,
+    /// docs/adr/0008). Reloads that started before the action ended keep it out. When the
+    /// action fails, the list shows the store again and `notice` says why.
+    fn act<F, Fut>(mut self: Pin<&mut Self>, thread: f64, action: F)
+    where
+        F: FnOnce(&'static Service, ThreadId) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = hyperbox_core::contract::Result<()>> + Send + 'static,
+    {
+        if thread < 0.0 {
+            return;
+        }
+        let id = ThreadId(thread as i64);
+        self.as_mut().take_out(id);
         let qt = self.qt_thread();
         let s = service();
         s.spawn_change(async move {
@@ -1537,10 +1637,9 @@ impl qobject::ThreadListModel {
         } else {
             match search(&text) {
                 Ok(mut query) => {
-                    if let Mailbox::Folder(name) = &self.view.mailbox {
-                        query = query.and(Term::In(
-                            hyperbox_core::contract::query::FolderRef::Name(name.clone()),
-                        ));
+                    if let Mailbox::Folder(id) = self.view.mailbox {
+                        query =
+                            query.and(Term::In(hyperbox_core::contract::query::FolderRef::Id(id)));
                     }
                     (Some(query), String::new())
                 }
@@ -1633,8 +1732,9 @@ impl qobject::ThreadListModel {
         });
     }
 
-    fn set_view(mut self: Pin<&mut Self>, account: f64, mailbox: &QString, folder: &QString) {
-        let Some(mailbox) = Mailbox::parse(&mailbox.to_string(), &folder.to_string()) else {
+    fn set_view(mut self: Pin<&mut Self>, account: f64, mailbox: &QString, folder: f64) {
+        let folder = (folder > 0.0).then_some(FolderId(folder as i64));
+        let Some(mailbox) = Mailbox::parse(&mailbox.to_string(), folder) else {
             return;
         };
         let view = View {
@@ -1750,6 +1850,42 @@ mod tests {
         assert!(view.folders(&store).unwrap().is_empty());
     }
 
+    /// The server lists its Folder by `remote_id`, the store by its ID: another Folder with the
+    /// same name has its own list.
+    #[test]
+    fn a_folder_view_holds_only_its_own_folder() {
+        use hyperbox_core::contract::source::RemoteFolder;
+        let mut store = hyperbox_store::SqliteStore::in_memory().unwrap();
+        let account = crate::service::google_account("omar@example.org".into(), "Work".into(), 1);
+        let account = store.add_account(&account).unwrap();
+        let remote =
+            ["Work/2026", "Home/2026"].map(|remote_id| RemoteFolder::new(remote_id, "2026", None));
+        let folders = store.set_folders(account, &remote).unwrap();
+        for folder in &folders {
+            let id = &folder.remote_id;
+            let raw = format!("From: Lina <lina@example.com>\r\nSubject: {id}\r\n\r\nText.\r\n");
+            let (mut meta, body) = hyperbox_mime::parse(raw.as_bytes(), account, id, None).unwrap();
+            meta.folders = vec![folder.id];
+            store.upsert_message(&meta, &body).unwrap();
+        }
+        for folder in folders {
+            let view = View {
+                mailbox: Mailbox::Folder(folder.id),
+                scope: Some(account),
+                ..Default::default()
+            };
+            let page = Page {
+                before: None,
+                limit: 10,
+            };
+            let shown = store.threads(&view.query(&store).unwrap(), page).unwrap();
+            let subjects: Vec<_> = shown.iter().map(|t| &t.subject).collect();
+            assert_eq!(subjects, [&folder.remote_id]);
+            let remote = (account, Some(folder.remote_id));
+            assert_eq!(view.folders(&store).unwrap(), [remote]);
+        }
+    }
+
     /// The Thread of a send can be far down the mailbox, outside the loaded page: the read finds
     /// its row and its Messages, so the send brings it to the top. A Thread the view does not hold
     /// gets no row and no read of its Messages; a fired reminder keeps its Thread as new as the
@@ -1761,11 +1897,7 @@ mod tests {
         let mut store = hyperbox_store::SqliteStore::in_memory().unwrap();
         let mut account = crate::service::gmail_api_account("omar@example.org", "Work", 1);
         account.id = store.add_account(&account).unwrap();
-        let folder = |remote: &str, role| RemoteFolder {
-            remote_id: remote.into(),
-            name: remote.into(),
-            role: Some(role),
-        };
+        let folder = |remote: &str, role| RemoteFolder::new(remote, remote, Some(role));
         let folders = store
             .set_folders(
                 account.id,

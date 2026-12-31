@@ -71,7 +71,7 @@ jobs:
       - name: Plan
         run: python3 tools/ci.py --plan --base origin/${{ github.base_ref }} --no-qt
       - name: Checks
-        run: python3 tools/ci.py --base origin/${{ github.base_ref }} --no-qt --step fmt --step clippy --step test
+        run: python3 tools/ci.py --base origin/${{ github.base_ref }} --no-qt --step i18n --step tools --step fmt --step clippy --step test
 
   # Pull requests from our own branches that need Qt, and main: the gate on our runner.
   gate:

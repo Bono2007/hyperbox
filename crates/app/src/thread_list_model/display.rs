@@ -630,11 +630,7 @@ mod tests {
             let inbox = store
                 .set_folders(
                     account.id,
-                    &[RemoteFolder {
-                        remote_id: "INBOX".into(),
-                        name: "Inbox".into(),
-                        role: Some(FolderRole::Inbox),
-                    }],
+                    &[RemoteFolder::new("INBOX", "Inbox", Some(FolderRole::Inbox))],
                 )
                 .unwrap()[0]
                 .id;
@@ -1100,11 +1096,7 @@ mod tests {
         let inbox = store
             .set_folders(
                 account.id,
-                &[RemoteFolder {
-                    remote_id: "INBOX".into(),
-                    name: "Inbox".into(),
-                    role: Some(FolderRole::Inbox),
-                }],
+                &[RemoteFolder::new("INBOX", "Inbox", Some(FolderRole::Inbox))],
             )
             .unwrap()[0]
             .id;

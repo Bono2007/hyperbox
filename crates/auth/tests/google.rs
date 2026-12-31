@@ -586,6 +586,39 @@ async fn invalidating_the_current_token_refreshes_once_and_an_older_one_does_not
 }
 
 #[tokio::test]
+async fn an_older_gmail_account_asks_for_the_right_to_delete_forever() {
+    const MODIFY: &str = "https://www.googleapis.com/auth/gmail.modify";
+    for (granted, succeeds) in [(GMAIL_SCOPE, true), (MODIFY, true), ("", false)] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(sign_in_tokens(&format!("openid email {granted}")))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let sign_in = oauth(&server).sign_in_for_legacy_gmail().await.unwrap();
+        let consent = Url::parse(sign_in.url()).unwrap();
+        let q = query(&consent);
+        assert_eq!(q["scope"], format!("openid email {GMAIL_SCOPE}"));
+
+        let url = redirect(&consent, &format!("state={}&code=test-code", q["state"]));
+        let (outcome, (_, page)) = tokio::join!(sign_in.finish(), browser(&url));
+        match outcome {
+            Ok(grant) => {
+                assert!(succeeds, "{granted:?} is not enough");
+                assert_eq!(grant.refresh_token(), "refresh-1");
+            }
+            Err(SignInFailure::NotGranted(message)) => {
+                assert!(!succeeds, "{granted:?}: {message}");
+                assert!(page.contains("Access not given"), "{page}");
+            }
+            Err(other) => panic!("{granted:?}: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
 async fn calendar_consent_requires_the_selected_account_and_calendar_permission() {
     use hyperbox_auth::CALENDAR_READONLY_SCOPE;
     for (scope, address, verified, succeeds) in [

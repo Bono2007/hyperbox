@@ -16,6 +16,7 @@ mod alias_relay;
 mod consent;
 mod fallback;
 mod fastmail;
+mod gmail_ids;
 mod google;
 mod google_calendar;
 mod microsoft;
@@ -42,6 +43,7 @@ use hyperbox_graph::{ConsentPage, Graph, GraphMail, MailboxLimit};
 use hyperbox_imap::setup::gmail_settings;
 use hyperbox_imap::{Credentials, ImapSettings, ImapSource, Sasl, SmtpSubmission};
 use hyperbox_jmap::Jmap;
+use hyperbox_sync::GmailIds;
 use url::Url;
 
 use alias_relay::AliasRelaySubmission;
@@ -50,6 +52,7 @@ use fallback::FallbackSubmission;
 pub use fastmail::{
     CALDAV_HOST, Fastmail, JMAP_HOST, JMAP_SESSION, fastmail_settings, signs_in_with_fastmail,
 };
+pub use gmail_ids::{ImapGmailIds, can_use_gmail_ids, imap_with_password};
 use google::{AccountTokens, ResourceTokens};
 pub use google::{ClientUnavailable, Google, signs_in_with_google};
 pub use google_calendar::{GoogleCalendars, ReadSession, Readers, Writers};
@@ -82,6 +85,8 @@ pub struct Backends {
     pins: Mutex<HashMap<AccountId, Arc<AccountPins>>>,
     /// Microsoft's limits of each Account's mailbox, shared by every Graph client of it.
     graph_limits: Mutex<HashMap<AccountId, MailboxLimit>>,
+    /// The password Accounts whose server has Gmail's ids (`gmail_ids.rs`).
+    gmail_found: Arc<gmail_ids::Found>,
     /// Where Graph requests go instead of Graph: a test fake's origin.
     #[cfg(any(test, feature = "fake"))]
     graph_origin: Option<String>,
@@ -106,6 +111,7 @@ impl Backends {
             smtp_off: Mutex::default(),
             pins: Mutex::default(),
             graph_limits: Mutex::default(),
+            gmail_found: Arc::default(),
             #[cfg(any(test, feature = "fake"))]
             graph_origin: None,
             #[cfg(any(test, feature = "fake"))]
@@ -241,6 +247,9 @@ impl Backends {
                 }
                 if gmail {
                     source = source.with_gmail_extensions();
+                } else if can_use_gmail_ids(account) {
+                    let (found, id) = (Arc::clone(&self.gmail_found), account.id);
+                    source = source.on_gmail_ids(Arc::new(move || found.tell(id)));
                 }
                 let source = match window {
                     SyncWindow::Days(days) => source.with_window(days),
@@ -406,6 +415,40 @@ impl Backends {
             ..account.clone()
         };
         self.graph_mail(&on_graph, tokens)
+    }
+
+    /// Calls `found` for each running Account that can use Gmail's ids and does not yet, also for
+    /// the ones that signed in before this call. One listener only.
+    pub fn on_gmail_ids(&self, found: impl Fn(AccountId) + Send + Sync + 'static) {
+        self.gmail_found.listen(Box::new(found));
+    }
+
+    /// The move of the Account's mail to Gmail's ids, on a connection of its own.
+    pub fn gmail_ids(&self, account: &Account) -> Result<Arc<dyn GmailIds>> {
+        let secrets = self
+            .secrets
+            .clone()
+            .ok_or_else(|| Error::Invalid("The demo cannot sign in to accounts.".into()))?;
+        if !can_use_gmail_ids(account) {
+            return Err(Error::Invalid(
+                "Only an IMAP account with a password gets the ids of Gmail.".into(),
+            ));
+        }
+        let settings = ImapSettings::from_account(account)?;
+        let pins = self.pins(account, &settings);
+        let password = Credentials::Password(Arc::new(KeyringPassword {
+            secrets,
+            account: account.id,
+            kind: SecretKind::Password,
+        }));
+        let mut source = ImapSource::new(settings, password).with_limits(
+            &account.semantics,
+            hyperbox_providers::of_account(account).imap_limits,
+        );
+        if let Some(pins) = &pins {
+            source = source.with_pin(Arc::clone(pins.get(Pinned::Mail)));
+        }
+        Ok(Arc::new(ImapGmailIds(source)))
     }
 
     /// The Graph token source and the mailbox's limit of the Account.
@@ -755,7 +798,12 @@ impl Plan {
                         settings.sent_copy = !smtp.saves_sent;
                         (settings, false)
                     }
-                    SignIn::Password => (ImapSettings::from_account(account)?, false),
+                    // The server said that it has Gmail's ids, and the stored mail has them:
+                    // only then the record has labels (`gmail_ids.rs`).
+                    SignIn::Password => (
+                        ImapSettings::from_account(account)?,
+                        account.semantics.no_folder,
+                    ),
                 };
                 Mail::ImapSmtp {
                     settings,

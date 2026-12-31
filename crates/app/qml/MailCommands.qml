@@ -66,11 +66,11 @@ Item {
                 .concat(shell.folderGroupItems())
                 .concat(shell.paneItems())
                 .concat([{id: "shortcuts", label: qsTr("Keyboard shortcuts"), icon: "keyboard", kbd: Keymap.hint("workspace.shortcuts"), run: () => commands.openShortcuts("palette")}])
-            const folders = [{id: "folder:-1:inbox:", label: qsTr("Unified Inbox"), icon: "inbox", run: () => shell.go(-1, "inbox", "")}]
+            const folders = [{id: "folder:-1:inbox", label: qsTr("Unified Inbox"), icon: "inbox", run: () => shell.go(-1, "inbox")}]
             for (const a of shell.nav.accounts) {
                 for (const row of a.rows) {
-                    folders.push({id: "folder:" + a.id + ":" + row.key + ":" + row.folder, label: row.folder || row.label, hint: a.name,
-                                  account: a.tone, icon: row.icon, run: () => shell.go(a.id, row.key, row.folder)})
+                    folders.push({id: "folder:" + a.id + ":" + (row.key || row.id), label: row.folder || row.label, hint: a.name,
+                                  account: a.tone, icon: row.icon, run: () => shell.go(a.id, row.key, row)})
                 }
             }
             return [{title: qsTr("Mail"), items: actions}, {title: qsTr("Folders"), items: folders}]

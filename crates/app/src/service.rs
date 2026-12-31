@@ -36,6 +36,7 @@ use hyperbox_core::contract::model::{
 use hyperbox_core::contract::session::Session;
 use hyperbox_core::contract::store::Store;
 use hyperbox_core::contract::{Error, Result};
+use hyperbox_core::folder_path::Paths;
 use hyperbox_demo::{DEMO_NOW, DemoSource, demo_accounts};
 use hyperbox_imap::ImapSettings;
 use hyperbox_store::SqliteStore;
@@ -52,6 +53,7 @@ mod changes;
 mod fastmail;
 mod file;
 mod gmail;
+mod gmail_move;
 mod graph_move;
 mod microsoft;
 mod opening;
@@ -60,6 +62,7 @@ mod senders;
 mod sign_in;
 pub mod staged;
 mod trashed;
+mod undo_log;
 pub use fastmail::{FASTMAIL_BROWSER_TEXT, FASTMAIL_WAITING_TEXT, FastmailSummary};
 pub(crate) use file::Joined;
 pub use gmail::{BROWSER_TEXT, WAITING_TEXT};
@@ -120,6 +123,8 @@ pub struct Service {
     changes: Arc<changes::Changes>,
     /// The undo of each delete, by its Thread, for the toast.
     pub trashed: trashed::Trashed,
+    /// The undo of the last actions, by number, for the toast.
+    pub undo_log: undo_log::UndoLog,
     /// The app's read connections (real mode); `None` in the demo, whose store is in memory.
     reads: Option<Arc<Reads>>,
     accounts: tokio::sync::watch::Sender<HashMap<AccountId, Account>>,
@@ -216,6 +221,7 @@ fn start_once() -> std::result::Result<&'static Service, OpenFailure> {
     service.save_first_certificates();
     if moves_run() {
         service.start_moves();
+        service.watch_for_gmail();
         crate::migrate::file::Working::clean();
     }
     let waiting = std::mem::take(&mut *WHEN_STARTED.lock().unwrap_or_else(PoisonError::into_inner));
@@ -225,7 +231,7 @@ fn start_once() -> std::result::Result<&'static Service, OpenFailure> {
     Ok(service)
 }
 
-/// Only Accounts whose loops run move to Graph: real mode, not offline.
+/// Only Accounts whose loops run move to other ids: real mode, not offline.
 fn moves_run() -> bool {
     matches!(MODE.get(), Some(Mode::Real { offline: false, .. }))
 }
@@ -308,6 +314,7 @@ impl Service {
             engine: parts.engine,
             changes: Default::default(),
             trashed: Default::default(),
+            undo_log: Default::default(),
             reads: parts.reads,
             accounts: tokio::sync::watch::Sender::new(parts.accounts),
             account_changes: Default::default(),
@@ -457,6 +464,7 @@ impl Service {
 
     /// Saves a new IMAP Account of `profile` (the chooser's or discovery's provider) with its
     /// password in the keyring and starts syncing it, with the CalDAV calendar that setup found.
+    /// `gmail`: the server has Gmail's ids, so the Account uses them from its first sync.
     /// Its color is the first one no Account has (else the least used). When the keyring
     /// refuses a password, the Account is removed again, so none is left without one.
     #[allow(clippy::too_many_arguments)]
@@ -469,6 +477,7 @@ impl Service {
         password: String,
         calendar: Option<NewCalendar>,
         certificate: Option<bridge::Trusted>,
+        gmail: bool,
     ) -> Result<Account> {
         let make = |tone| {
             let mut account = password_account(
@@ -483,6 +492,9 @@ impl Service {
             // only it.
             if let Some(trusted) = &certificate {
                 bridge::record_trusted(&mut account, trusted);
+            }
+            if gmail {
+                account.semantics = MailSemantics::gmail();
             }
             account
         };
@@ -825,7 +837,7 @@ impl Service {
                     })?;
                 Some(archive::Choice {
                     id: folder.remote_id.clone(),
-                    name: folder.name.clone(),
+                    name: Paths::new(&folders).of(folder),
                 })
             }
         };
@@ -833,7 +845,7 @@ impl Service {
         self.save_accounts(vec![account]).await
     }
 
-    /// The facts of the "Archive folder" choice, as JSON: `automatic` (the name of the Folder
+    /// The facts of the "Archive folder" choice, as JSON: `automatic` (the path of the Folder
     /// Hyperbox finds, or empty), `chosen` (`{ id, name }`, or null for Automatic), `gone` (the
     /// chosen one is not on the server) and `folders` (`[{ id, name }]`, the ones a person may
     /// choose, A to Z).
@@ -844,15 +856,20 @@ impl Service {
         let folders = self.read(move |store| store.folders(id)).await?;
         let chosen = archive::choice(&account.settings);
         let gone = archive::target(&account.settings, &folders) == archive::Target::ChosenGone;
-        let mut choices: Vec<_> = folders.iter().filter(|f| archive::can_choose(f)).collect();
-        choices.sort_by_cached_key(|f| (f.name.to_lowercase(), f.remote_id.clone()));
+        let paths = Paths::new(&folders);
+        let mut choices: Vec<_> = folders
+            .iter()
+            .filter(|f| archive::can_choose(f))
+            .map(|f| (paths.of(f), &f.remote_id))
+            .collect();
+        choices.sort_by_cached_key(|(path, id)| (path.to_lowercase(), *id));
         Ok(serde_json::json!({
-            "automatic": archive::automatic(&folders).map_or("", |f| f.name.as_str()),
+            "automatic": archive::automatic(&folders).map_or_else(String::new, |f| paths.of(f)),
             "chosen": chosen.map(|c| serde_json::json!({ "id": c.id, "name": c.name })),
             "gone": gone,
             "folders": choices
                 .iter()
-                .map(|f| serde_json::json!({ "id": f.remote_id, "name": f.name }))
+                .map(|(path, id)| serde_json::json!({ "id": id, "name": path }))
                 .collect::<Vec<_>>(),
         }))
     }
@@ -1263,6 +1280,11 @@ fn new_account(
     (mail, submit): (ServiceConfig<MailBackend>, ServiceConfig<SubmitBackend>),
     calendar: Option<&NewCalendar>,
 ) -> Account {
+    let semantics = MailSemantics {
+        // JMAP keeps a message in every folder it is put in (RFC 8621).
+        many_folders: matches!(mail.backend, MailBackend::Jmap { .. }),
+        ..MailSemantics::folders()
+    };
     Account {
         id: AccountId(0),
         address,
@@ -1273,7 +1295,7 @@ fn new_account(
         mail,
         submit,
         calendar: calendar.map(NewCalendar::config),
-        semantics: MailSemantics::folders(),
+        semantics,
         settings: serde_json::json!({}),
     }
 }
@@ -1407,6 +1429,29 @@ pub(crate) mod tests {
         assert_eq!(free_tone(&all), 2);
     }
 
+    #[test]
+    fn only_jmap_of_the_password_accounts_keeps_mail_in_many_folders() {
+        let many = |backend| {
+            let account = new_account(
+                "me@example.com".into(),
+                "Me".into(),
+                1,
+                ProfileId::Generic,
+                (
+                    ServiceConfig::new(backend, CredentialRef::Password),
+                    ServiceConfig::new(SubmitBackend::Jmap, CredentialRef::Password),
+                ),
+                None,
+            );
+            assert!(!account.semantics.no_folder);
+            account.semantics.many_folders
+        };
+        assert!(many(MailBackend::Jmap {
+            session: "https://api.example.com/session".into(),
+        }));
+        assert!(!many(MailBackend::Graph));
+    }
+
     /// The "Archive folder" choice: the list leaves out the Folders with another job, a choice
     /// saves next to the other settings, Automatic removes it, and a Folder that is not on the
     /// server or has another job (the Inbox) is refused with nothing saved.
@@ -1420,14 +1465,24 @@ pub(crate) mod tests {
                 .block_on(service.archive_folders(id))
                 .unwrap()
         };
-        let listed = facts();
+        // The first sync brings the Folders of the demo.
+        let mut listed = facts();
+        for _ in 0..500 {
+            if listed["folders"].as_array().is_some_and(|f| !f.is_empty()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            listed = facts();
+        }
         let names: Vec<&str> = listed["folders"]
             .as_array()
             .unwrap()
             .iter()
             .filter_map(|f| f["name"].as_str())
             .collect();
-        assert!(names.contains(&"Travel"), "{names:?}");
+        for own in ["Travel", "Travel/2026"] {
+            assert!(names.contains(&own), "{own} is not in {names:?}");
+        }
         for other in [
             "Inbox",
             "Sent",
@@ -1593,6 +1648,7 @@ pub(crate) mod tests {
             engine: parts.engine,
             changes: Default::default(),
             trashed: Default::default(),
+            undo_log: Default::default(),
             reads: parts.reads,
             accounts: tokio::sync::watch::Sender::new(parts.accounts),
             account_changes: Default::default(),
@@ -1625,6 +1681,7 @@ pub(crate) mod tests {
                 "app-password".into(),
                 None,
                 None,
+                false,
             ))
             .unwrap();
         before.runtime.block_on(async {
@@ -1672,6 +1729,7 @@ pub(crate) mod tests {
                         "test".into(),
                         None,
                         None,
+                        false,
                     )
                     .await
                     .unwrap();
@@ -1727,6 +1785,7 @@ pub(crate) mod tests {
                         "mail-app-password".into(),
                         Some(calendar),
                         None,
+                        false,
                     )
                     .await
                     .unwrap();
@@ -1793,6 +1852,7 @@ pub(crate) mod tests {
                     "app-password".into(),
                     None,
                     None,
+                    false,
                 ))
                 .unwrap()
         };
@@ -1843,6 +1903,7 @@ pub(crate) mod tests {
                     "app-password".into(),
                     None,
                     None,
+                    false,
                 ))
                 .unwrap()
         };
@@ -1899,6 +1960,7 @@ pub(crate) mod tests {
             "app-password".into(),
             None,
             None,
+            false,
         ));
         assert!(matches!(result, Err(Error::Storage(_))));
         assert!(refused.needs_setup());
@@ -1921,6 +1983,7 @@ pub(crate) mod tests {
                 "app-password".into(),
                 None,
                 None,
+                false,
             ))
             .unwrap();
         assert_eq!(
@@ -1973,6 +2036,7 @@ pub(crate) mod tests {
                 "pw-a".into(),
                 None,
                 None,
+                false,
             ))
             .unwrap();
         let b = service
@@ -1985,6 +2049,7 @@ pub(crate) mod tests {
                 "pw-b".into(),
                 None,
                 None,
+                false,
             ))
             .unwrap();
         let c = service
@@ -1997,6 +2062,7 @@ pub(crate) mod tests {
                 "pw-c".into(),
                 None,
                 None,
+                false,
             ))
             .unwrap();
 
@@ -2055,6 +2121,7 @@ pub(crate) mod tests {
                 "pw-d".into(),
                 None,
                 None,
+                false,
             ))
             .unwrap();
         assert_eq!(ids(&reopened), vec![c.id, a.id, b.id, d.id]);

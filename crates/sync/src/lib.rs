@@ -34,7 +34,9 @@ pub mod calendar;
 mod clock;
 mod codes;
 mod db;
+mod deletes;
 mod delta;
+mod departed;
 mod draft_mirror;
 mod drafts;
 pub use bodies::READER_BUDGET;
@@ -47,11 +49,16 @@ pub use files::{FileOptions, QUIET, private_dir, safe_name};
 pub use invitations::{Invitation, Outcome as InvitationOutcome};
 mod jobs;
 pub use jobs::{FailedJob, MAX_ATTEMPTS};
+mod leftovers;
 mod local;
+pub use local::{Mark, Marked, Moved};
 mod moving;
+pub use moving::gmail::{GmailCopy, GmailIds, GmailName, GmailRow};
 pub use moving::{KeyListing, KeyPage, MessageKey, Switched};
+mod outbox_lane;
 mod outcomes;
 pub use outcomes::{OutboxEnd, OutboxOutcome, SyncedCopy};
+mod pace;
 mod previews;
 pub use previews::OutboxPreview;
 mod queue;
@@ -320,6 +327,12 @@ pub enum Event {
         account: AccountId,
         error: Error,
     },
+    /// The server did not delete Messages for good ([`Engine::delete_forever`]): they are back.
+    /// One event for all the ones that were sent together, with the first error.
+    DeleteRefused {
+        account: AccountId,
+        error: Error,
+    },
     /// A service of the Account is blocked (contract v14d): it waits for
     /// [`Engine::retry_service`]. The other services go on. `help` is the provider's page for
     /// the fix. Sent again when a retry is blocked again.
@@ -392,6 +405,8 @@ struct Running {
     /// What started it: a switch that must wait starts it again.
     session: Session,
     task: JoinHandle<()>,
+    /// The Outbox lane (`outbox_lane.rs`).
+    outbox: JoinHandle<()>,
     /// The calendar loop, while the Account has a calendar source (contract v12b).
     calendar: CalendarLoops,
 }
@@ -452,6 +467,7 @@ impl Drop for Inner {
         for r in loops.running.values() {
             r.worker.signals.select(None);
             r.task.abort();
+            r.outbox.abort();
             if let Some(calendar) = &r.calendar.task {
                 calendar.abort();
             }
@@ -487,7 +503,7 @@ impl Engine {
                 .await
                 .map_err(|e| Error::Storage(format!("the queue task stopped: {e}")))??;
         let db = Db::new(store, queue);
-        // A move to Graph that a stop cut ends before any loop starts.
+        // A move to other ids that a stop cut ends before any loop starts.
         db.call(moving::resume).await?;
         let synced = Arc::new(replies::Synced::default());
         let watcher = tokio::spawn(watch_replies(
@@ -579,8 +595,9 @@ impl Engine {
         Ok(())
     }
 
-    /// Starts the Account's loop with its services (contract v14a): it sends queued work with
-    /// `session.submit`, then syncs `session.mail`, then syncs again every `poll`. The calendar
+    /// Starts the Account's loop with its services (contract v14a): it syncs `session.mail`, now
+    /// and every `poll`, and sends the queued actions. The Outbox lane beside it sends the due
+    /// Messages with `session.submit`. The calendar
     /// loop, when there is a calendar, reads the window every
     /// [`CalendarCapabilities::poll`](hyperbox_core::contract::calendar::CalendarCapabilities)
     /// of its source. `Error::Invalid` when the loop runs already or the engine is shut down. A
@@ -611,6 +628,7 @@ impl Engine {
             db: self.inner.db.clone(),
             events: self.inner.events.clone(),
             states: Arc::clone(&self.inner.states),
+            reported: Default::default(),
             clock: self.inner.clock.clone(),
             signals,
             poll,
@@ -626,6 +644,9 @@ impl Engine {
             sync_works: std::sync::atomic::AtomicBool::new(true),
             jobs_wait_for_sync: Default::default(),
             jobs_wait_for_keyring: Default::default(),
+            pace: Default::default(),
+            refused: Default::default(),
+            unopened: Default::default(),
         });
         let running = Arc::clone(&worker);
         let task = self.inner.runtime.spawn(async move {
@@ -636,12 +657,19 @@ impl Engine {
                 running.watch_folders(),
             );
         });
-        // A stopped loop (a panic) leaves its calendar loop: one calendar loop per Account.
-        let mut running_calendar = loops
-            .running
-            .remove(&account)
-            .map(|r| r.calendar)
-            .unwrap_or_default();
+        // A stopped loop (a panic) leaves its Outbox lane and its calendar loop: one of each per
+        // Account.
+        let (earlier, mut running_calendar) = match loops.running.remove(&account) {
+            Some(r) => (Some(r.outbox), r.calendar),
+            None => Default::default(),
+        };
+        let lane = Arc::clone(&worker);
+        let outbox = self.inner.runtime.spawn(async move {
+            if let Some(earlier) = earlier {
+                stop(earlier).await;
+            }
+            lane.run_outbox().await;
+        });
         self.calendar_loop(&worker, calendar, &mut running_calendar);
         loops.running.insert(
             account,
@@ -649,6 +677,7 @@ impl Engine {
                 worker,
                 session: started,
                 task,
+                outbox,
                 calendar: running_calendar,
             },
         );
@@ -797,6 +826,14 @@ impl Engine {
         }
     }
 
+    /// The folder that [`Engine::select_folder`] named last, for the caller that starts the loop
+    /// again with another session.
+    pub fn selected_folder(&self, account: AccountId) -> Option<String> {
+        let loops = self.loops();
+        let selected = loops.running.get(&account)?.worker.signals.active_folder();
+        selected.map(|(folder, _)| folder)
+    }
+
     /// The folder the reader is watching. Closing or changing it stops its idle prefetch.
     pub fn select_folder(&self, account: AccountId, folder: Option<String>) {
         if let Some(running) = self.loops().running.get(&account) {
@@ -915,7 +952,9 @@ impl Engine {
     pub fn wake(&self, account: AccountId) {
         if let Some(r) = self.loops().running.get(&account) {
             r.worker.source.refresh();
+            r.worker.forget_refused_send();
             r.worker.signals.wake.notify_one();
+            r.worker.signals.outbox.notify_one();
             r.worker.signals.calendar_wake.notify_one();
         }
     }
@@ -932,7 +971,7 @@ impl Engine {
         r.worker.unblock(service);
         match service {
             Service::Mail => r.worker.signals.wake.notify_one(),
-            Service::Submit => r.worker.signals.kick(),
+            Service::Submit => r.worker.signals.outbox.notify_one(),
             Service::Calendar => r.worker.signals.calendar_wake.notify_one(),
         }
     }
@@ -954,7 +993,7 @@ impl Engine {
         &self,
         f: impl FnOnce(&dyn Store) -> Result<R> + Send + 'static,
     ) -> Result<R> {
-        self.inner.db.call(move |s| f(s.store.as_ref())).await
+        self.inner.db.read(f).await
     }
 
     /// The bytes of one attachment of a Message (`part` as in its `AttachmentInfo`), from the
@@ -988,6 +1027,24 @@ impl Engine {
             .await
     }
 
+    /// Changes the flags of many Messages at once ([`Mark`]). The lists reload once for each
+    /// Account. A refusal of the first Account is an error; after a later one, [`Marked`] says
+    /// what changed and why the rest did not.
+    pub async fn mark(&self, marks: Vec<Mark>) -> Result<Marked> {
+        let (accounts, marked) = self.inner.db.call(move |s| local::mark(s, marks)).await?;
+        if let Err(e) = self.inner.db.publish_edits().await {
+            // The journal keeps the rest, and the next call publishes it.
+            log::warn!("the jobs of a large change wait: {e}");
+        }
+        for &account in &accounts {
+            self.changed(account);
+        }
+        match marked.error {
+            Some(error) if accounts.is_empty() => Err(error),
+            _ => Ok(marked),
+        }
+    }
+
     /// Takes the Thread out of the Inbox. `Error::Rejected` for an IMAP Account without an
     /// Archive folder, before any change.
     /// A "No reply yet" reminder of the Thread ends with it.
@@ -1016,10 +1073,57 @@ impl Engine {
             .await
     }
 
+    /// Moves the Thread to the Folder `to`. `from` is the Folder that the person looks at; without
+    /// it (a search), the engine finds which Messages move and what each one leaves. Gives each
+    /// Message that changed, for [`Engine::move_back`]: none when the Thread is in `to` already.
+    /// `Error::Invalid` for a Folder of another Account and for a Thread of drafts only.
+    pub async fn move_thread(
+        &self,
+        thread: ThreadId,
+        to: FolderId,
+        from: Option<FolderId>,
+    ) -> Result<Vec<Moved>> {
+        let (changed, moved) = self
+            .inner
+            .db
+            .call(move |s| local::move_thread(s, thread, to, from))
+            .await?;
+        self.changed(changed.account);
+        changed.error.map_or(Ok(moved), Err)
+    }
+
+    /// Undoes [`Engine::move_thread`] to `to`: each Message gets its own Folders back.
+    /// `Error::NotFound` when no Message is left; `Error::Rejected` when the Folder that a
+    /// Message left is gone and it would be in none.
+    pub async fn move_back(&self, to: FolderId, messages: Vec<Moved>) -> Result<()> {
+        self.local(move |s| local::move_back(s, to, &messages))
+            .await
+    }
+
     /// Moves the Thread to the trash. A "No reply yet" reminder of the Thread ends with it.
     pub async fn trash(&self, thread: ThreadId) -> Result<()> {
         self.dismiss_reminder(thread).await?;
         self.local(move |s| local::trash(s, thread)).await
+    }
+
+    /// Deletes these Messages for good, with no Undo: the ones that are in the trash or Spam now.
+    /// Returns how many. When it stops part-way with an error, the Messages before are deleted.
+    ///
+    /// Each one leaves the server only while it is still in the trash or Spam there. The ones
+    /// that the server does not delete come back, with one [`Event::DeleteRefused`] for all.
+    pub async fn delete_forever(&self, messages: Vec<MessageId>) -> Result<usize> {
+        let deleted = self
+            .inner
+            .db
+            .call(move |s| {
+                let db::State { store, queue } = s;
+                queue.delete_forever(store.as_mut(), &messages)
+            })
+            .await?;
+        for account in deleted.accounts {
+            self.changed(account);
+        }
+        deleted.error.map_or(Ok(deleted.count), Err)
     }
 
     /// Moves one server draft to the trash, and not the Thread it answers. Gives the Folders it
@@ -1198,7 +1302,7 @@ impl Engine {
             account,
             state: OutboxState::Queued,
         });
-        self.kick(account);
+        self.kick_outbox(account);
         Ok(id)
     }
 
@@ -1264,7 +1368,7 @@ impl Engine {
             });
         }
         if !answered.queued.is_empty() {
-            self.kick(account);
+            self.kick_outbox(account);
         }
         if answered.calendar {
             self.send_calendar_actions(account);
@@ -1305,7 +1409,7 @@ impl Engine {
             account,
             state: OutboxState::Queued,
         });
-        self.kick(account);
+        self.kick_outbox(account);
         Ok(())
     }
 
@@ -1322,7 +1426,7 @@ impl Engine {
             account,
             state: OutboxState::Queued,
         });
-        self.kick(account);
+        self.kick_outbox(account);
         Ok(())
     }
 
@@ -1337,7 +1441,7 @@ impl Engine {
             .call(move |s| s.queue.send_all_queued_now(now))
             .await?;
         for account in accounts {
-            self.kick(account);
+            self.kick_outbox(account);
         }
         Ok(())
     }
@@ -1352,7 +1456,7 @@ impl Engine {
             .call(move |s| s.queue.set_undo_held(id, now, held))
             .await?
         {
-            self.kick(account);
+            self.kick_outbox(account);
         }
         Ok(())
     }
@@ -1366,6 +1470,7 @@ impl Engine {
             account,
             state: OutboxState::Undone,
         });
+        self.kick_outbox(account);
         Ok(draft)
     }
 
@@ -1499,6 +1604,7 @@ impl Engine {
         }
         for r in running {
             stop(r.task).await;
+            stop(r.outbox).await;
             r.calendar.stop().await;
         }
         let watcher = self
@@ -1521,6 +1627,7 @@ impl Engine {
         if let Some(r) = running {
             r.worker.signals.select(None);
             stop(r.task).await;
+            stop(r.outbox).await;
             r.calendar.stop().await;
             drop(r.worker.signals.page_gate.lock().await);
         }
@@ -1587,6 +1694,13 @@ impl Engine {
     fn kick(&self, account: AccountId) {
         if let Some(r) = self.loops().running.get(&account) {
             r.worker.signals.kick();
+        }
+    }
+
+    /// The Account's Outbox changed: its lane looks at it now.
+    fn kick_outbox(&self, account: AccountId) {
+        if let Some(r) = self.loops().running.get(&account) {
+            r.worker.signals.outbox.notify_one();
         }
     }
 

@@ -86,10 +86,10 @@ async fn google_imap_archive_only_removes_inbox_even_with_a_custom_archive_folde
 }
 
 /// The archive rule follows the Account's semantics, not its sign-in: a Google credential on an
-/// Account with folders (`labels: false`, `MoveToArchive`) moves to Archive. A rule read from
+/// Account with folders (`no_folder: false`, `MoveToArchive`) moves to Archive. A rule read from
 /// the credential would only take the message out of the Inbox, into no folder.
 #[tokio::test(start_paused = true)]
-async fn labels_false_under_google_credential_moves_to_archive() {
+async fn folders_under_a_google_credential_move_to_archive() {
     let fake = Fake::new(imap_folders());
     fake.page(vec![inbox(1)], "c1", false);
     let mut google = google_imap_account();
@@ -100,7 +100,8 @@ async fn labels_false_under_google_credential_moves_to_archive() {
         }
     );
     assert_eq!(google.profile, ProfileId::Google);
-    google.semantics.labels = false;
+    google.semantics.many_folders = false;
+    google.semantics.no_folder = false;
     google.semantics.archive = ArchiveMode::MoveToArchive;
     let store = hyperbox_store::SqliteStore::in_memory().unwrap();
     let t = setup_on(google, fake, Box::new(store)).await;
@@ -120,12 +121,12 @@ async fn labels_false_under_google_credential_moves_to_archive() {
     assert_eq!(t.fake.remote("m1").unwrap().folders, ["Archive"]);
 }
 
-/// The rule "a message must stay in a folder" follows `semantics.labels`, not the sign-in.
-/// A Google credential without labels refuses a move that leaves no folder; a password
-/// credential with labels sends it.
+/// The rule "a message must stay in a folder" follows `semantics.no_folder`, not the sign-in.
+/// A Google credential without it refuses a move that leaves no folder; a password credential
+/// with it sends the move.
 #[tokio::test(start_paused = true)]
-async fn folder_rule_follows_labels_not_the_credential() {
-    for (labels, google) in [(false, true), (true, false)] {
+async fn folder_rule_follows_no_folder_not_the_credential() {
+    for (no_folder, google) in [(false, true), (true, false)] {
         let fake = Fake::new(imap_folders());
         fake.page(vec![inbox(1)], "c1", false);
         let mut account = if google {
@@ -134,7 +135,7 @@ async fn folder_rule_follows_labels_not_the_credential() {
             imap_account()
         };
         assert_eq!(account.profile == ProfileId::Google, google);
-        account.semantics.labels = labels;
+        account.semantics.no_folder = no_folder;
         let store = hyperbox_store::SqliteStore::in_memory().unwrap();
         let t = setup_on(account, fake, Box::new(store)).await;
         t.start();
@@ -143,7 +144,7 @@ async fn folder_rule_follows_labels_not_the_credential() {
         let inbox_id = t.folder_id("INBOX").await;
         let moved = t.engine.move_to(thread, vec![], vec![inbox_id]).await;
         run_for(1).await;
-        if labels {
+        if no_folder {
             moved.unwrap();
             assert!(t.find(1).await.1.folders.is_empty());
             assert_eq!(t.fake.script().applied, vec![move_("m1", &[], &["INBOX"])]);
@@ -509,6 +510,47 @@ async fn move_to_and_trash() {
             }
         ]
     );
+}
+
+/// Over IMAP a copy in a shared folder stays, so the engine asks for the Message at once after a
+/// delete. That costs a sync, so it does not ask after another change, when the delete changed
+/// nothing or took the only copy (it gave the new id), or when the server has each Message once.
+#[tokio::test(start_paused = true)]
+async fn only_an_imap_delete_asks_for_the_copies_that_stay() {
+    let mut graph = imap_account();
+    graph.mail.backend = MailBackend::Graph;
+    for (account, ids, asks) in [
+        (imap_account(), Ids::Stable, 1),
+        (imap_account(), Ids::Copyuid, 0),
+        (google_imap_account(), Ids::Stable, 0),
+        (gmail_account(), Ids::Stable, 0),
+        (graph, Ids::Stable, 0),
+    ] {
+        let server = format!("{:?} {ids:?}", account.mail);
+        let t = synced_then_offline(account).await;
+        {
+            let mut s = t.fake.script();
+            s.down = None;
+            s.ids = ids;
+            s.rechecked_changes = vec![Change::Folders {
+                remote_id: "m1".into(),
+                folders: vec!["Trash".into()],
+            }];
+        }
+        let syncs = t.fake.calls("sync").len();
+        let [(deleted, _), (archived, _)] = [t.find(1).await, t.find(2).await];
+        t.engine.archive(archived).await.unwrap();
+        run_for(1).await;
+        assert!(t.fake.script().rechecks.is_empty(), "{server}");
+        assert_eq!(t.fake.calls("sync").len(), syncs, "{server}");
+        for deletes in 1..=2 {
+            t.engine.trash(deleted).await.unwrap();
+            run_for(1).await;
+            assert_eq!(t.fake.script().applied.len(), 1 + deletes, "{server}");
+            assert_eq!(t.fake.script().rechecks, vec![["m1"]; asks], "{server}");
+            assert_eq!(t.fake.calls("sync").len(), syncs + asks, "{server}");
+        }
+    }
 }
 
 /// A thread with a received Message (1), your own answer (2) and a Message that was in the trash

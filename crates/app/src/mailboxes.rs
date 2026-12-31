@@ -3,11 +3,13 @@
 //! and again after the engine changes the store (at most a few times a second during a sync).
 //!
 //! `json`: `{ unified, drafts, outbox: { count, failed, scheduled }, accounts: [{ id, name, tone,
-//! address, unread, new, unified, rows: [{ key, folder, label, icon, depth, count }] }] }`. The
-//! top `unified` is the Unified Inbox's unread count, `drafts` its local and distinct server drafts,
-//! both without the Accounts that are out of the unified mailboxes (an Account's `unified` is
-//! false). `unread` is an Account's Inbox unread count. A row's `count` is -1 when the row shows no
-//! count (`mailbox::Counted::None`).
+//! address, unread, new, unified, rows: [{ key, id, folder, remoteId, label, icon, depth, count }]
+//! }] }`. The top `unified` is the Unified Inbox's unread count, `drafts` its local and distinct
+//! server drafts, both without the Accounts that are out of the unified mailboxes (an Account's
+//! `unified` is false). `unread` is an Account's Inbox unread count. A row of a Folder has its
+//! `id`, its name (`folder`) and the server's own ID for it (`remoteId`, the same on every
+//! computer); a mailbox has a `key`, and its `id` is -1. A row's `count` is -1 when the row shows
+//! no count (`mailbox::Counted::None`).
 //!
 //! `new` is the sidebar's count (notifications.md "Counts", C1 and C3): Inbox threads with an
 //! unread Message from people that arrived since the person last looked at that Inbox. The marks
@@ -46,6 +48,7 @@ use hyperbox_core::contract::model::{Account, AccountId, Timestamp};
 use hyperbox_core::contract::query::{Clause, Query, State, Term};
 use hyperbox_core::contract::source::DraftMirror;
 use hyperbox_core::contract::store::Store;
+use hyperbox_core::folder_path::Paths;
 use hyperbox_sync::{Event, OutboxItem, OutboxState};
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
@@ -119,6 +122,7 @@ fn read(
     let mut list = Vec::with_capacity(accounts.len());
     for account in accounts {
         let folders = store.folders(account.id)?;
+        let paths = Paths::new(&folders);
         let mut rows = Vec::new();
         let mut inbox = 0;
         for row in mailbox::rows(&folders) {
@@ -136,7 +140,9 @@ fn read(
             }
             rows.push(json!({
                 "key": row.key,
-                "folder": row.folder,
+                "id": row.folder.map_or(-1, |f| f.id.0),
+                "folder": row.folder.map_or_else(String::new, |f| paths.of(f)),
+                "remoteId": row.folder.map_or("", |f| &f.remote_id),
                 "label": row.label,
                 "icon": row.icon,
                 "depth": row.depth,
@@ -347,11 +353,7 @@ mod tests {
         let inbox = store
             .set_folders(
                 account.id,
-                &[RemoteFolder {
-                    remote_id: "INBOX".into(),
-                    name: "Inbox".into(),
-                    role: Some(FolderRole::Inbox),
-                }],
+                &[RemoteFolder::new("INBOX", "Inbox", Some(FolderRole::Inbox))],
             )
             .unwrap()[0]
             .id;
@@ -377,5 +379,83 @@ mod tests {
         };
         store.set_flags(account.id, "after", flags).unwrap();
         assert_eq!(new(&store), 0);
+    }
+
+    #[test]
+    fn a_row_shows_the_own_name_of_a_label_and_gives_its_complete_name() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let account = crate::service::gmail_api_account("me@example.com", "Work", 1);
+        let account = store.add_account(&account).unwrap();
+        let clients = RemoteFolder {
+            parent: Some("Label_1".into()),
+            ..RemoteFolder::new("Label_2", "Clients", None)
+        };
+        let work = RemoteFolder::new("Label_1", "Work", None);
+        store.set_folders(account, &[clients, work]).unwrap();
+        let accounts = store.accounts().unwrap();
+        let read = read(&store, &accounts, &Marks::new(), HashMap::new(), &[]).unwrap();
+        let rows = read["accounts"][0]["rows"].as_array().unwrap();
+        let own: Vec<_> = rows[mailbox::MAILBOXES.len()..]
+            .iter()
+            .map(|r| json!([r["label"], r["folder"], r["depth"]]))
+            .collect();
+        assert_eq!(
+            own,
+            [
+                json!(["Work", "Work", 0]),
+                json!(["Clients", "Work/Clients", 1])
+            ]
+        );
+    }
+
+    #[test]
+    fn two_folders_with_one_name_have_their_own_rows_and_numbers() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        for (address, folders) in [
+            ("me@example.com", vec![("Work/2026", 2), ("Home/2026", 1)]),
+            ("other@example.com", vec![("2026", 3)]),
+        ] {
+            let account = crate::service::google_account(address.into(), "Work".into(), 1);
+            let account = store.add_account(&account).unwrap();
+            let remote: Vec<_> = folders
+                .iter()
+                .map(|(path, _)| RemoteFolder::new(*path, "2026", None))
+                .collect();
+            let saved = store.set_folders(account, &remote).unwrap();
+            for (path, unread) in folders {
+                let folder = saved.iter().find(|f| f.remote_id == path).unwrap();
+                for n in 0..unread {
+                    let id = format!("{path}/{n}");
+                    let raw = format!("From: a@example.com\r\nSubject: {id}\r\n\r\nMail");
+                    let (mut meta, body) =
+                        hyperbox_mime::parse(raw.as_bytes(), account, &id, Some(1)).unwrap();
+                    meta.folders = vec![folder.id];
+                    store.upsert_message(&meta, &body).unwrap();
+                }
+            }
+        }
+        let accounts = store.accounts().unwrap();
+        let read = read(&store, &accounts, &Marks::new(), HashMap::new(), &[]).unwrap();
+        let mut shown = Vec::new();
+        for account in read["accounts"].as_array().unwrap() {
+            let folders = store
+                .folders(AccountId(account["id"].as_i64().unwrap()))
+                .unwrap();
+            for row in account["rows"].as_array().unwrap() {
+                let folder = folders.iter().find(|f| Some(f.id.0) == row["id"].as_i64());
+                assert_eq!(folder.is_some(), row["key"] == "", "{row}");
+                if let Some(folder) = folder {
+                    assert_eq!(
+                        (&row["folder"], &row["label"]),
+                        (&json!("2026"), &json!("2026"))
+                    );
+                    assert_eq!(row["remoteId"], *folder.remote_id);
+                    shown.push((folder.remote_id.clone(), row["count"].as_i64().unwrap()));
+                }
+            }
+        }
+        shown.sort();
+        let expected = [("2026", 3), ("Home/2026", 1), ("Work/2026", 2)];
+        assert_eq!(shown, expected.map(|(path, n)| (path.to_owned(), n)));
     }
 }

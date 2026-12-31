@@ -5,10 +5,13 @@ mod accounts_18;
 mod accounts_19;
 mod accounts_22;
 mod accounts_27;
+mod accounts_29;
 mod bodies;
 mod calendar;
 mod contacts;
+mod edits;
 mod files;
+mod folders;
 mod search;
 mod store;
 mod threading;
@@ -102,11 +105,7 @@ fn gmail_account(n: u8) -> Account {
 }
 
 fn folder(remote_id: &str, name: &str, role: Option<FolderRole>) -> RemoteFolder {
-    RemoteFolder {
-        remote_id: remote_id.into(),
-        name: name.into(),
-        role,
-    }
+    RemoteFolder::new(remote_id, name, role)
 }
 
 fn person(name: &str, email: &str) -> Address {

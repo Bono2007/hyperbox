@@ -149,7 +149,22 @@ Item {
             { what: "the People chip shows all threads again", until: () => view.count === 16 && !pane.viewModified,
               then: () => {
                   check(pane.filterChips.length === 0 && pane.filterEnd === "", "no chips and no end line after clearing People")
+                  // An older version saved the view of a nested folder by its own name.
+                  const account = shell.nav.accounts[0]
+                  options.showViews(JSON.stringify({ [account.id + "//2026"]: { group: "date", only: ["unread"] } }))
+                  shell.go(account.id, "", account.rows.find(r => r.folder === "Travel/2026"))
               } },
+            { what: "a nested folder has the view that an older version saved", until: () => shell.folder === "Travel/2026",
+              then: () => {
+                  check(options.group === "date" && options.only.join() === "unread",
+                        "the saved view, got " + JSON.stringify(options.view))
+                  options.reset()
+                  check(!options.modified, "Reset wins over the old view, got " + JSON.stringify(options.view))
+                  const account = shell.nav.accounts[0]
+                  shell.go(account.id, "", account.rows.find(r => r.folder === "Travel"))
+              } },
+            { what: "another folder keeps the default view", until: () => shell.folder === "Travel",
+              then: () => check(!options.modified, "the default view, got " + JSON.stringify(options.view)) },
         ]
     }
 }

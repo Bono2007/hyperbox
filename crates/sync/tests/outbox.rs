@@ -6,7 +6,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use hyperbox_conformance::engine::*;
 use hyperbox_conformance::mail::*;
 use hyperbox_conformance::store::*;
-use hyperbox_core::contract::Error;
 use hyperbox_core::contract::calendar::Rsvp;
 use hyperbox_core::contract::model::{
     Account, AccountId, Address, CredentialRef, Draft, DraftAttachment, Flags, FolderRole, GrantId,
@@ -18,6 +17,7 @@ use hyperbox_core::contract::session::Session;
 use hyperbox_core::contract::source::{
     Action, Change, RemoteMessage, RemoteSummary, SentCopy, SyncCursor,
 };
+use hyperbox_core::contract::{Blocked, Error};
 use hyperbox_sync::{
     DEFAULT_POLL, DEFAULT_UNDO_WINDOW, EditorDraft, Engine, Event, OutboxEnd, OutboxId, OutboxItem,
     OutboxOutcome, OutboxState, SyncedCopy, Watch,
@@ -428,12 +428,17 @@ async fn a_scheduled_message_whose_time_passed_while_closed_leaves_at_start() {
     assert!(engine.outbox().await.unwrap().is_empty());
 }
 
-/// Offline at the time (no network, so no send): the lists hear that the Message is due, and
-/// move it from Scheduled to the Outbox then, not at the next Outbox change.
+/// The submission is blocked at the time, so nothing tries to send: the lists hear that the
+/// Message is due, and move it from Scheduled to the Outbox then, not at the next Outbox change.
 #[tokio::test(start_paused = true)]
-async fn a_scheduled_message_offline_at_its_time_moves_to_the_outbox_then() {
+async fn a_scheduled_message_that_cannot_go_at_its_time_moves_to_the_outbox_then() {
     let mut t = online(gmail_account()).await;
-    t.fake.script().down = Some(Error::Offline("network down".into()));
+    t.fake.script().send_answers.push_back(Err(Error::Blocked {
+        reason: Blocked::AdminConsent,
+        help: None,
+    }));
+    let earlier = t.engine.send(t.account, draft(), None, None).await.unwrap();
+    t.engine.send_now(earlier).await.unwrap();
     let id = t
         .engine
         .send(t.account, draft(), None, Some(unix_now() + 600))
@@ -441,11 +446,12 @@ async fn a_scheduled_message_offline_at_its_time_moves_to_the_outbox_then() {
         .unwrap();
     run_for(590).await;
     t.events();
-    assert!(t.engine.outbox().await.unwrap()[0].scheduled);
+    let find = |rows: Vec<OutboxItem>| rows.into_iter().find(|row| row.id == id).unwrap();
+    assert!(find(t.engine.outbox().await.unwrap()).scheduled);
     run_for(15).await;
     assert_eq!(outbox_states(&t.events(), id), [OutboxState::Queued]);
-    let waiting = t.engine.outbox().await.unwrap();
-    assert!(!waiting[0].scheduled && waiting[0].state == OutboxState::Queued);
+    let waiting = find(t.engine.outbox().await.unwrap());
+    assert!(!waiting.scheduled && waiting.state == OutboxState::Queued);
     assert!(t.fake.script().sent.is_empty());
 }
 

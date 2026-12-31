@@ -70,11 +70,12 @@ pub(super) fn eligible(text: &str) -> bool {
 // The provider alone can check body text, virtual folders and hidden labels on these hits.
 fn remote_filters(query: &Query, folders: &[hyperbox_core::contract::model::Folder]) -> Query {
     use hyperbox_core::contract::query::{FolderRef, State};
+    let paths = hyperbox_core::folder_path::Paths::new(folders);
     let available = |term: &Term| match term {
         Term::In(FolderRef::Role(role)) => folders.iter().any(|f| f.role == Some(*role)),
-        Term::In(FolderRef::Name(name)) => {
-            folders.iter().any(|f| f.name.eq_ignore_ascii_case(name))
-        }
+        Term::In(FolderRef::Name(name)) => !paths.named(name).is_empty(),
+        // The provider looks for the folder by its path, which another folder can have too.
+        Term::In(FolderRef::Id(_)) => true,
         Term::Is(State::Unread | State::Starred | State::Automated) | Term::Account(_) => true,
         _ => false,
     };
@@ -523,7 +524,8 @@ impl qobject::ThreadListModel {
 mod tests {
     use super::*;
     use hyperbox_core::contract::model::{Folder, FolderId, FolderRole};
-    use hyperbox_core::contract::query::parse;
+    use hyperbox_core::contract::query::{FolderRef, parse};
+    use hyperbox_core::contract::source::FolderRights;
 
     #[test]
     fn changing_search_mode_cancels_paging_only_once() {
@@ -579,13 +581,36 @@ mod tests {
             remote_id: "SPAM".into(),
             name: "Spam".into(),
             role: Some(FolderRole::Spam),
+            parent: None,
+            holds_mail: true,
+            hidden: false,
+            order: None,
+            rights: FolderRights::all(),
         };
-        let query =
-            parse("in:archive in:hidden -in:spam is:unread -is:automated has:attachment invoice")
-                .unwrap();
+        let own = |id, name: &str, parent| Folder {
+            id: FolderId(id),
+            name: name.into(),
+            role: None,
+            parent,
+            ..spam.clone()
+        };
+        let folders = [
+            own(3, "Work", None),
+            own(4, "Clients", Some(FolderId(3))),
+            spam.clone(),
+        ];
+        let query = parse(
+            "in:archive in:hidden -in:spam in:Work/Clients in:clients in:Work/Spam \
+             is:unread -is:automated has:attachment invoice",
+        )
+        .unwrap();
+        // The folder on screen stays, also when the account does not have it any more.
+        let open = Term::In(FolderRef::Id(FolderId(2)));
         assert_eq!(
-            remote_filters(&query, &[spam]),
-            parse("-in:spam is:unread -is:automated").unwrap()
+            remote_filters(&query.and(open.clone()), &folders),
+            parse("-in:spam in:Work/Clients in:clients is:unread -is:automated")
+                .unwrap()
+                .and(open)
         );
     }
 }

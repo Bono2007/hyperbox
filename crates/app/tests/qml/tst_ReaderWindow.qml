@@ -9,8 +9,8 @@ import "../../../ui/tests/support"
 // reader's More opens the open one; the same thread twice is one window. The window keeps its
 // thread while the main window goes to another thread and mailbox. Its keys, bar and menus act on
 // its thread alone, a reply opens in a compose window, and Esc closes it. An archive there closes
-// it, also with the menu still open, and its Undo is in the main window; so does a delete. A
-// draft's row does not offer it.
+// it, also with the menu still open, and its Undo is in the main window; so does a delete, and so
+// does Delete forever, without Undo. A draft's row does not offer it.
 Item {
     id: test
     readonly property bool busy: driver.busy
@@ -183,7 +183,19 @@ Item {
                   check(shell.toast.message === "Moved 1 thread to Trash" && shell.toast.action === "Undo", "the main window offers Undo of the delete")
                   shell.toast.actionClicked()
               } },
-            { what: "Undo brings the deleted thread back", until: () => shell.threads.rowOf(test.open) >= 0, then: () => shell.toast.dismiss() },
+            { what: "Undo brings the deleted thread back", until: () => shell.threads.rowOf(test.open) >= 0, then: () => shell.threads.trash(test.open) },
+            { what: "the thread is in the Trash", until: () => shell.threads.rowOf(test.open) < 0, then: () => shell.go(-1, "trash", "") },
+            { what: "the Trash lists it", until: () => shell.mailbox === "trash" && shell.threads.rowOf(test.open) >= 0, then: () => shell.openThreadWindow(test.open) },
+            { what: "a thread of the Trash in a window", until: () => ready(test.windows[0]) && button(test.windows[0].pane, "Delete forever"),
+              then: () => click(button(test.windows[0].pane, "Delete forever")) },
+            { what: "the window asks", until: () => test.windows[0].actions.foreverDialog.opened, then: () => {
+                check(!actions.foreverDialog.visible, "and not the main window")
+                click(button(test.windows[0].actions.foreverDialog.contentItem, "Delete forever"))
+            } },
+            { what: "the window of the thread that is gone closes", until: () => test.closed === 6 && test.windows.length === 0 && shell.threads.rowOf(test.open) < 0, then: () => {
+                check(shell.toast.message === "Deleted 1 thread forever" && shell.toast.action === "", "the main window says so, with no Undo")
+                shell.toast.dismiss()
+            } },
             { what: "the toast is gone", until: () => !shell.toast.visible },
         ]
     }

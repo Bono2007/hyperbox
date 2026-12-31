@@ -176,7 +176,7 @@ Item {
                 key(Qt.Key_Return)
             } },
             { what: "Move removes the thread from Inbox", until: () => !actions.picker.visible && shell.currentThread !== initialThread && !row(initialThread),
-              then: () => shell.go(initialAccount, "", destination) },
+              then: () => shell.go(initialAccount, "", shell.nav.accounts.find(a => a.id === initialAccount).rows.find(r => r.folder === destination)) },
             { what: "moved thread appears in the destination", until: () => !!row(initialThread),
               then: () => paletteKey() },
             { what: "palette opens", until: () => find(overlay, c => c.Accessible.name === "Command palette"), then: () => key(Qt.Key_Escape) },

@@ -8,8 +8,8 @@ import Hyperbox.Ui
 // `ready`. `back` puts Back first (one page at a time), and `steps` adds Previous and Next before
 // More (Full view). The first icon lines up with the subject, the last with the column's end.
 // `place` names where the thread is: outside the Inbox, Archive reads "Move to Inbox" (E still
-// sends `archiveClicked()`, which the screen runs as a move to the Inbox); in Trash, Delete reads
-// "Delete forever" (the screen asks first).
+// sends `archiveClicked()`, which the screen runs as a move to the Inbox). `forever`: Delete reads
+// "Delete forever" (the screen asks first); `deleteBlocked` disables it with that reason in its tooltip.
 T.ToolBar {
     id: root
 
@@ -25,17 +25,19 @@ T.ToolBar {
     property bool canStepBack: false
     property bool canStepOn: false
     property bool deleteAvailable: true
+    property bool forever: false
+    property string deleteBlocked
     // Other buttons in place of the thread's (the Outbox: Edit draft, Delete draft), with no More.
     property Component actions: null
     readonly property bool threadActions: actions === null
     property bool starred: false
-    // inbox | folder | trash
+    // inbox | folder
     property string place: "inbox"
     // The thread's subject, shown after the actions while `subjectShown` (the thread header has
     // scrolled under the toolbar; artboard ReadHtmlScrolled). It keeps its words while it fades out.
     property string subject
     property bool subjectShown: false
-    readonly property bool outside: place === "folder" || place === "trash"
+    readonly property bool outside: place === "folder"
     // The thread column's side inset (--reader-pad, more in a wide reader).
     property int readerPad: 40
     // From an IconButton's edge to its icon.
@@ -182,8 +184,10 @@ T.ToolBar {
                 size: "sm"
                 visible: root.threadActions && root.deleteAvailable
                 icon.name: "trash"
-                text: root.place === "trash" ? qsTr("Delete forever") : qsTr("Delete")
+                text: root.forever ? qsTr("Delete forever") : qsTr("Delete")
                 kbd: Keymap.hint("mail.delete")
+                enabled: root.deleteBlocked === ""
+                tooltip: root.deleteBlocked
                 onClicked: root.deleteClicked()
             }
             // .hb-readerbar__sep, .hb-readerbar__subject: a divider, then one line of 13/600. At rest it

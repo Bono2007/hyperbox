@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Translation packs: the Qt `.ts` files in crates/app/i18n (see crates/app/src/i18n.rs).
+"""Translations: one Qt `.ts` file for each language in crates/app/i18n (crates/app/src/i18n.rs).
 
-    i18n update [lang ...]   find every qsTr() word in the QML and add the new ones to each pack
-                             (or to the packs named; a name with no pack yet starts one: es_419)
-    i18n stats               how much of each pack is done
+    i18n.py update [name ...]   bring each file (or those named) up to date with the texts in the
+                                QML; a name with no file yet starts one: fr, pt_BR, zh_Hant
+    i18n.py stats               how much of each language is done
+    i18n.py check               each translation keeps the placeholders (%1) and tags of its text
 
-A word with no translation, or one still marked unfinished, shows in English. The packs keep no
-file names or line numbers, so a change elsewhere in the QML does not change them.
-`LUPDATE` names Qt's lupdate; else the one beside qmake (`QMAKE`), else the first on the path.
+A text with no translation, or one still marked unfinished, shows in English. The files keep no
+line numbers, so a change elsewhere in the QML does not change them.
 """
 
 import os
@@ -19,86 +19,95 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PACKS = ROOT / "crates/app/i18n"
-# The QML, and the words that Rust makes (`crate::i18n::tr`).
-SOURCES = [ROOT / "crates/app/qml", ROOT / "crates/ui/qml", ROOT / "crates/app/cpp/i18n.cpp"]
-NAME = re.compile(r"^[a-z]{2,3}(_[A-Z]{2}|_[0-9]{3})?$")
+FOLDER = ROOT / "crates/app/i18n"
+# The last one holds the words that Rust makes (`crate::i18n::native`).
+QML = [ROOT / "crates/app/qml", ROOT / "crates/ui/qml", ROOT / "crates/app/cpp/i18n_native.cpp"]
+# A language, its script when it has more than one (Chinese), its region when it matters.
+NAME = re.compile(r"[a-z]{2,3}(_[A-Z][a-z]{3})?(_[A-Z]{2}|_[0-9]{3})?")
+MARKS = re.compile(r"%(?:L?\d+|n)|</?[a-z][^>]*>")
 
 
 def lupdate():
-    if os.environ.get("LUPDATE"):
-        return os.environ["LUPDATE"]
-    qmake = os.environ.get("QMAKE", "qmake6")
-    for key in ("QT_HOST_BINS", "QT_INSTALL_BINS"):
-        try:
-            bins = subprocess.run([qmake, "-query", key], capture_output=True, text=True, check=True).stdout.strip()
-        except (OSError, subprocess.CalledProcessError):
-            continue
-        tool = Path(bins) / ("lupdate.exe" if os.name == "nt" else "lupdate")
-        if tool.is_file():
-            return str(tool)
-    for tool in ("lupdate6", "lupdate-qt6", "lupdate"):
-        if shutil.which(tool):
-            return tool
-    sys.exit("lupdate not found: install Qt's Linguist tools, or set LUPDATE")
+    """Qt 6's lupdate: Qt 5's marks texts as gone that are still in the QML."""
+    qmake = os.environ.get("QMAKE") or shutil.which("qmake6") or "qmake"
+    try:
+        query = subprocess.run([qmake, "-query", "QT_HOST_BINS"], capture_output=True, text=True, check=True)
+        beside = Path(query.stdout.strip()) / "lupdate"
+    except (OSError, subprocess.CalledProcessError):
+        beside = Path("lupdate")
+    return shutil.which(beside) or shutil.which("lupdate6") or sys.exit(
+        "lupdate not found: install Qt's Linguist tools (qt6-tools on Arch Linux)")
 
 
-def packs():
-    return sorted(PACKS.glob("hyperbox_*.ts"))
+def files():
+    return sorted(FOLDER.glob("*.ts"))
+
+
+def language(file):
+    return file.stem.removeprefix("hyperbox_")
 
 
 def update(names):
-    if names:
-        for name in names:
-            if not NAME.match(name):
-                sys.exit(f"{name}: a pack name is a language, with an optional region (es, es_419, pt_BR)")
-        files = [PACKS / f"hyperbox_{name}.ts" for name in names]
-    else:
-        files = packs()
-        if not files:
-            sys.exit("no pack yet: name one (tools/i18n.py update es)")
-    PACKS.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        if not NAME.fullmatch(name):
+            sys.exit(f"{name}: name a language as fr, pt_BR or zh_Hant")
     tool = lupdate()
-    for file in files:
-        language = file.stem.removeprefix("hyperbox_")
+    for file in [FOLDER / f"hyperbox_{name}.ts" for name in names] or files():
         subprocess.run(
-            [tool, "-silent", "-locations", "none", "-extensions", "qml,js,cpp",
-             "-source-language", "en", "-target-language", language,
-             *map(str, SOURCES), "-ts", str(file)],
+            [tool, "-silent", "-locations", "none", "-no-obsolete", "-extensions", "qml,js,cpp",
+             "-source-language", "en", "-target-language", language(file), *map(str, QML), "-ts", str(file)],
             check=True,
         )
-        print(f"{file.relative_to(ROOT)}: {summary(file)}")
+        print(f"{language(file)}: {summary(file)}")
+
+
+def translations(file):
+    """Each finished translation of a file: its text in English and its forms (one, or one for
+    each plural)."""
+    for message in ET.parse(file).getroot().iter("message"):
+        translation = message.find("translation")
+        if translation.get("type") is None:
+            forms = [form.text or "" for form in translation.iter("numerusform")]
+            yield message.findtext("source"), forms or [translation.text or ""]
 
 
 def summary(file):
-    done = unfinished = gone = 0
-    for message in ET.parse(file).getroot().iter("message"):
-        # lupdate marks a new word unfinished, and a word that left the QML vanished.
-        kind = message.find("translation").get("type", "")
-        if kind in ("vanished", "obsolete"):
-            gone += 1
-        elif kind == "unfinished":
-            unfinished += 1
-        else:
-            done += 1
-    total = done + unfinished
-    share = 100 * done // total if total else 0
-    return f"{done} of {total} words done ({share}%), {gone} no longer in the app"
+    total = sum(1 for _ in ET.parse(file).getroot().iter("message"))
+    done = sum(1 for _ in translations(file))
+    return f"{done} of {total} texts done ({100 * done // max(total, 1)}%)"
 
 
 def stats():
-    for file in packs():
-        print(f"{file.stem.removeprefix('hyperbox_')}: {summary(file)}")
+    for file in files():
+        print(f"{language(file)}: {summary(file)}")
+
+
+def marks(text):
+    # A plural form can leave the number out ("one message").
+    return sorted(mark for mark in MARKS.findall(text) if mark != "%n")
+
+
+def check():
+    wrong = [f"{file.name}: not hyperbox_<language>.ts" for file in files()
+             if not NAME.fullmatch(language(file)) or not file.stem.startswith("hyperbox_")]
+    for file in files():
+        for source, forms in translations(file):
+            wrong += [f"{file.name}: {source!r} is {form!r}" for form in forms
+                      if not form.strip() or marks(form) != marks(source)]
+    if wrong:
+        sys.exit("\n".join(["A translation is empty, or loses a placeholder or a tag:", *wrong]))
 
 
 def main():
-    args = sys.argv[1:]
-    if args[:1] == ["update"]:
-        update(args[1:])
-    elif args == ["stats"]:
-        stats()
-    else:
-        sys.exit(__doc__)
+    match sys.argv[1:]:
+        case ["update", *names]:
+            update(names)
+        case ["stats"]:
+            stats()
+        case ["check"]:
+            check()
+        case _:
+            sys.exit(__doc__)
 
 
 if __name__ == "__main__":

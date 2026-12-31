@@ -44,6 +44,11 @@ pub(crate) fn criteria(query: &Query, gmail: bool) -> Result<Command> {
     let mut positive_folder = None;
     for clause in &query.clauses {
         if let Term::In(folder) = &clause.term {
+            if let FolderRef::Id(_) = folder {
+                return Err(Error::Invalid(
+                    "This IMAP server cannot search for this folder.".into(),
+                ));
+            }
             if !clause.negated
                 && positive_folder
                     .replace(folder)
@@ -102,6 +107,7 @@ fn matches(folder: &RemoteFolder, reference: &FolderRef) -> bool {
     match reference {
         FolderRef::Role(role) => folder.role == Some(*role),
         FolderRef::Name(name) => folder.name.eq_ignore_ascii_case(name),
+        FolderRef::Id(_) => false,
     }
 }
 
@@ -329,8 +335,8 @@ pub(crate) async fn run(
             }
         } else {
             let (found, unreadable) = fetch_headers(session, &state, &missing).await?;
-            if !unreadable.is_empty() {
-                return Err(mailbox_unavailable());
+            if let Some(refused) = unreadable.into_values().next() {
+                return Err(refused);
             }
             headers.extend(found);
         }
@@ -454,7 +460,7 @@ pub(crate) async fn run(
     }
     let mut seen = BTreeSet::new();
     let mut summaries: Vec<_> = run
-        .into_changes(session, &state)
+        .into_changes(session, &mut state)
         .await?
         .into_iter()
         .filter_map(|c| {

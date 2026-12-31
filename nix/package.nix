@@ -70,6 +70,7 @@ rustPlatform.buildRustPackage {
   nativeBuildInputs = [
     pkg-config
     qt6.wrapQtAppsHook
+    qt6.qttools # lrelease, for the translation packs
   ];
   buildInputs = qtModules ++ [
     icu

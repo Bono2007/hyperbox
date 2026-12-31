@@ -14,8 +14,8 @@ Rectangle {
 
     readonly property date day: new Date(2026, 10, 12, 12)
     function folders(list) {
-        return [{ key: "inbox", folder: "", label: "Inbox", icon: "inbox", depth: 0, count: 0 }].concat(
-            list.map(([label, depth, count]) => ({ key: "", folder: label, label: label, icon: "folder", depth: depth ?? 0, count: count ?? 0 })))
+        return [{ key: "inbox", id: -1, folder: "", label: "Inbox", icon: "inbox", depth: 0, count: 0 }].concat(
+            list.map(([label, depth, count], i) => ({ key: "", id: i + 1, folder: label, label: label, icon: "folder", depth: depth ?? 0, count: count ?? 0 })))
     }
     readonly property var mail: [
         { id: 1, name: "Gmail", tone: 1, address: "you@example.com", new: 4,

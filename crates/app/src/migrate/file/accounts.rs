@@ -3,7 +3,9 @@
 
 use hyperbox_auth::SecretKind;
 use hyperbox_backends::{CERTIFICATE, SyncWindow};
-use hyperbox_core::contract::model::{Account, AccountId, ProfileId};
+use hyperbox_core::contract::model::{
+    Account, AccountId, CredentialRef, MailBackend, MailSemantics, ProfileId, ServiceConfig,
+};
 use hyperbox_migrate::file::AccountRow;
 use serde_json::{Map, Value, json};
 
@@ -48,12 +50,27 @@ pub fn row(account: &Account, sign_ins: bool) -> AccountRow {
         mail,
         submit,
         calendar,
-        semantics: account.semantics.clone(),
+        semantics: semantics(&account.semantics, &account.mail),
         signatures: setting(sender::SIGNATURES),
         icon: account.settings["icon"]["name"]
             .as_str()
             .map(|name| json!({ "name": name })),
         choices,
+    }
+}
+
+/// An account that reads IMAP with a password has folders in the file, and after the import: the
+/// file does not know its server. Gmail says who it is at the first sign-in, and the account gets
+/// its labels then.
+fn semantics(of: &MailSemantics, mail: &ServiceConfig<MailBackend>) -> MailSemantics {
+    let password = mail.credential == CredentialRef::Password;
+    if !password || !matches!(mail.backend, MailBackend::Imap(_)) {
+        return of.clone();
+    }
+    MailSemantics {
+        max_connections: of.max_connections,
+        poll: of.poll,
+        ..MailSemantics::folders()
     }
 }
 
@@ -111,7 +128,7 @@ pub fn made(row: &AccountRow, others: &[Account], tone: u8, sign_ins: bool) -> A
         mail,
         submit,
         calendar,
-        semantics: row.semantics.clone(),
+        semantics: semantics(&row.semantics, &row.mail),
         settings: json!({}),
     };
     for identity in &row.identities {
@@ -242,6 +259,40 @@ mod tests {
         }
         a.id = AccountId(0);
         assert_eq!(made, a);
+    }
+
+    /// Hyperbox asks the server of a password account what it can do at the first sign-in.
+    #[test]
+    fn a_password_account_has_folders_in_the_file_and_after_it() {
+        use hyperbox_core::contract::model::{Endpoint, GrantId, Security};
+        let endpoint = Endpoint {
+            host: "imap.example.com".into(),
+            port: 993,
+            security: Security::Tls,
+            user: "ana@example.com".into(),
+        };
+        let mut a = account(5, "ana@example.com");
+        a.semantics = MailSemantics {
+            max_connections: 3,
+            ..MailSemantics::gmail()
+        };
+        a.mail = ServiceConfig::new(MailBackend::Imap(endpoint), CredentialRef::Password);
+        let folders = MailSemantics {
+            max_connections: 3,
+            poll: a.semantics.poll,
+            ..MailSemantics::folders()
+        };
+        let mut saved = row(&a, false);
+        assert_eq!(saved.semantics, folders);
+        saved.semantics = a.semantics.clone();
+        assert_eq!(made(&saved, &[], 1, false).semantics, folders);
+
+        // Gmail with a Google sign-in has labels, in the file too.
+        a.mail.credential = CredentialRef::OAuth {
+            grant: GrantId::Mail,
+        };
+        assert_eq!(row(&a, false).semantics, a.semantics);
+        assert_eq!(made(&row(&a, false), &[], 1, false).semantics, a.semantics);
     }
 
     #[test]

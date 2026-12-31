@@ -1161,7 +1161,7 @@ Window {
                     window.addedCalendars = calendars
                     window.added = name
                 }
-                onOpenOutbox: window.onMail(() => shell.item?.go(-1, "outbox", ""))
+                onOpenOutbox: window.onMail(() => shell.item?.go(-1, "outbox"))
                 onBookingRequested: view => window.openBookingAt(view)
                 // "Back to your reply": the reply is still open, with Share times.
                 onBookingBackToReply: window.onMail(() => shell.item?.compose.shareBookingTimes("settings"))

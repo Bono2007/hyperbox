@@ -364,11 +364,7 @@ mod tests {
     use super::*;
 
     fn folder(name: &str, role: Option<FolderRole>) -> RemoteFolder {
-        RemoteFolder {
-            remote_id: name.into(),
-            name: name.into(),
-            role,
-        }
+        RemoteFolder::new(name, name, role)
     }
 
     fn roles(folders: &[RemoteFolder]) -> Vec<(&str, Option<FolderRole>)> {
@@ -436,11 +432,7 @@ mod tests {
     /// names keep their rule.
     #[test]
     fn a_nested_folder_gets_no_localized_role() {
-        let nested = |path: &str, name: &str| RemoteFolder {
-            remote_id: path.into(),
-            name: name.into(),
-            role: None,
-        };
+        let nested = |path: &str, name: &str| RemoteFolder::new(path, name, None);
         let mut folders = vec![
             nested("Work/Архив", "Архив"),
             nested("Work/Gesendet", "Gesendet"),

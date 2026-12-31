@@ -6,7 +6,7 @@ import Hyperbox.Ui
 // Confirms an irreversible action only; everything else acts at once and offers Undo in a Toast.
 //     Dialog {
 //         title: qsTr("Delete %n thread(s) forever?", "", count)
-//         body: qsTr("They will be removed from %1 and can’t be restored.").arg(address)
+//         body: qsTr("They will be removed from %1 and cannot be restored.").arg(address)
 //         confirmText: qsTr("Delete forever")
 //         danger: true
 //         onAccepted: …

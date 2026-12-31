@@ -164,7 +164,7 @@ T.Control {
     }
     onVisibleChanged: clickedTime = 0
     // Scrolls back to the first row, eased.
-    function scrollToTop() { rowsScroller.scrollToStart() }
+    function scrollToTop() { rows.scroller.scrollToStart() }
     // Where each part of the pane is now, in the pane, for the motion between two of its sizes
     // (ListMorph). `parts`: rects by name; a part that does not show has none. `rows`, `heads` (of
     // groups) and `tail`: what is in view, from the top of the rows' area.
@@ -588,7 +588,7 @@ T.Control {
         Separator {}
 
         // .hb-listpane__rows: padding-top 6px, gap 1px.
-        ListView {
+        ScrollList {
             id: rows
             function keyboardMenu(event) {
                 if (root.plainRows && currentIndex >= 0 && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
@@ -651,7 +651,7 @@ T.Control {
                 const top = currentItem.y - contentY
                 if (top > -currentItem.height && top < was && top + currentItem.height > height) positionViewAtIndex(currentIndex, ListView.Contain)
             }
-            boundsBehavior: Flickable.StopAtBounds
+            overscroll: true
             // A desktop list does not move when the mouse drags it (touch still does); the
             // wheel and the touchpad scroll it natively (WheelScroller, docs/adr/0008).
             acceptedButtons: Qt.NoButton
@@ -792,18 +792,10 @@ T.Control {
                 }
             }
 
-            WheelScroller {
-                id: rowsScroller
-                flickable: rows
-                overscroll: true
-            }
             RowSwipe {
                 id: rowSwipe
                 view: rows
                 onActionRequested: (row, action) => root.rowSwipeAction(row.model.threadId, action)
-            }
-            T.ScrollBar.vertical: ScrollBar {
-                scrolling: rowsScroller.scrolling
             }
 
             // Hold and drag on the checkboxes, as in Linear: the rows the pointer passes take the

@@ -57,7 +57,9 @@ pub const FASTMAIL: Profile = Profile {
         },
         CredentialRef::Password,
     ],
+    // The sign-in uses JMAP, where an email can be in several mailboxes (RFC 8621, 2).
     semantics: MailSemantics {
+        many_folders: true,
         max_connections: 8,
         ..FOLDERS
     },

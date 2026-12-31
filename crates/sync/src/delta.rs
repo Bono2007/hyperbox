@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use hyperbox_core::contract::model::{FlagChanges, Flags, FolderId};
+use hyperbox_core::contract::model::{FlagChanges, Flags, Folder, FolderId, FolderRole};
 use hyperbox_core::contract::source::Action;
 
 /// `flags` with `changes` done.
@@ -60,20 +60,71 @@ pub fn flags_after(flags: Flags, actions: &[Action]) -> Flags {
     })
 }
 
-/// The Folders after the actions, in order. `ids` maps Folder remote ids to local ids;
-/// trash puts the Message in the Trash Folder only (in none when there is none).
-pub fn folders_after(
-    folders: Vec<FolderId>,
-    actions: &[Action],
-    ids: &HashMap<String, FolderId>,
+/// The Folders of an Account as the actions name them.
+pub struct Places {
+    /// By remote id.
+    pub ids: HashMap<String, FolderId>,
     trash: Option<FolderId>,
-) -> Vec<FolderId> {
+    /// The trash, then Spam: a permanent delete works only there.
+    bins: Vec<FolderId>,
+}
+
+impl Places {
+    pub fn new(folders: &[Folder]) -> Self {
+        let with = |role| {
+            let folders = folders.iter().filter(move |f| f.role == Some(role));
+            folders.map(|f| f.id)
+        };
+        Self {
+            ids: folders
+                .iter()
+                .map(|f| (f.remote_id.clone(), f.id))
+                .collect(),
+            trash: with(FolderRole::Trash).next(),
+            bins: with(FolderRole::Trash)
+                .chain(with(FolderRole::Spam))
+                .collect(),
+        }
+    }
+
+    /// The remote id of a Folder.
+    pub fn name(&self, folder: FolderId) -> Option<&str> {
+        let mut ids = self.ids.iter();
+        ids.find(|(_, id)| **id == folder)
+            .map(|(name, _)| name.as_str())
+    }
+
+    /// `folders` without the ones that the Account no longer has.
+    pub fn known(&self, mut folders: Vec<FolderId>) -> Vec<FolderId> {
+        folders.retain(|f| self.ids.values().any(|id| id == f));
+        folders
+    }
+
+    /// The remote id of the trash when `folders` has it, else of Spam.
+    pub fn bin_of(&self, folders: &[FolderId]) -> Option<&str> {
+        let bin = self.bins.iter().find(|bin| folders.contains(bin))?;
+        self.name(*bin)
+    }
+
+    /// `folders` without the trash and Spam.
+    pub fn outside_bins(&self, mut folders: Vec<FolderId>) -> Vec<FolderId> {
+        folders.retain(|f| !self.bins.contains(f));
+        folders
+    }
+}
+
+/// The Folders after the actions, in order. Trash puts the Message in the Trash Folder only (in
+/// none when there is none).
+pub fn folders_after(folders: Vec<FolderId>, actions: &[Action], places: &Places) -> Vec<FolderId> {
     actions
         .iter()
         .fold(folders, |mut folders, action| match action {
             Action::Move { add, remove, .. } => {
                 let local = |names: &[String]| -> Vec<FolderId> {
-                    names.iter().filter_map(|n| ids.get(n).copied()).collect()
+                    names
+                        .iter()
+                        .filter_map(|n| places.ids.get(n).copied())
+                        .collect()
                 };
                 let remove = local(remove);
                 folders.retain(|f| !remove.contains(f));
@@ -84,7 +135,8 @@ pub fn folders_after(
                 }
                 folders
             }
-            Action::Trash { .. } => trash.into_iter().collect(),
+            Action::Trash { .. } => places.trash.into_iter().collect(),
+            Action::Delete { .. } => places.outside_bins(folders),
             Action::SetFlags { .. } => folders,
         })
 }

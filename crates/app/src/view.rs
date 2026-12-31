@@ -6,6 +6,7 @@ use hyperbox_core::contract::model::{
     Account, Address, Folder, FolderRole, MessageBody, MessageMeta, Timestamp,
 };
 use hyperbox_core::contract::source::DraftMirror;
+use hyperbox_core::folder_path::Paths;
 use hyperbox_sync::{OutboxId, OutboxPreview};
 use serde::Serialize;
 
@@ -118,13 +119,15 @@ pub fn reader(
     let discarded = |meta: &MessageMeta| {
         has_reply_target && is_draft(meta, folders) && has_role(meta, folders, FolderRole::Trash)
     };
-    let mut shown: Vec<&Folder> = folders
+    let paths = Paths::new(folders);
+    let mut shown: Vec<(bool, String)> = folders
         .iter()
         .filter(|f| f.role.is_none_or(|r| !HIDDEN_ROLES.contains(&r)))
         .filter(|f| thread.iter().any(|(m, _)| m.folders.contains(&f.id)))
+        .map(|f| (f.role != Some(FolderRole::Inbox), paths.of(f)))
         .collect();
-    // The Inbox first, then by name.
-    shown.sort_by_key(|f| (f.role != Some(FolderRole::Inbox), f.name.to_lowercase()));
+    // The Inbox first, then by path.
+    shown.sort_by_cached_key(|(other, path)| (*other, path.to_lowercase()));
     Reader {
         subject: title(thread, folders).unwrap_or_default().to_owned(),
         account: AccountView {
@@ -135,10 +138,7 @@ pub fn reader(
         },
         folders: shown
             .into_iter()
-            .map(|f| match f.role {
-                Some(FolderRole::Inbox) => tr("Inbox"),
-                _ => f.name.clone(),
-            })
+            .map(|(other, path)| if other { path } else { tr("Inbox") })
             .collect(),
         messages: thread
             .iter()
@@ -190,6 +190,7 @@ pub fn message_view(
     let html = crate::html::shows_html(body);
     let plain = !html && crate::html::renders(body);
     let draft = is_draft(meta, folders);
+    let paths = Paths::new(folders);
     MessageView {
         id: meta.id.0,
         from: if is_own(&meta.from, account) {
@@ -215,7 +216,7 @@ pub fn message_view(
                         Some(FolderRole::All | FolderRole::Important | FolderRole::Starred)
                     )
             })
-            .map(|f| f.name.clone())
+            .map(|f| paths.of(f))
             .collect(),
         images_from: crate::html::images_from(&meta.from.email),
         to_line: to_line(meta, account),
@@ -316,6 +317,7 @@ fn local_part(email: &str) -> &str {
 mod tests {
     use super::*;
     use hyperbox_core::contract::model::{AccountId, AttachmentInfo, Flags, FolderId, MessageId};
+    use hyperbox_core::contract::source::FolderRights;
 
     fn account() -> Account {
         Account {
@@ -365,6 +367,11 @@ mod tests {
             remote_id: name.into(),
             name: name.into(),
             role,
+            parent: None,
+            holds_mail: true,
+            hidden: false,
+            order: None,
+            rights: FolderRights::all(),
         }
     }
 
@@ -414,6 +421,25 @@ mod tests {
             reader(&thread, &account(), &folders, &[&account().address]).folders,
             ["Inbox", "Travel"]
         );
+    }
+
+    #[test]
+    fn a_folder_chip_shows_the_path_of_the_folder() {
+        let folders = [
+            folder(1, "Travel", None),
+            Folder {
+                parent: Some(FolderId(1)),
+                ..folder(2, "2026", None)
+            },
+        ];
+        let lina = person(Some("Lina"), "lina@example.com");
+        let thread = [(
+            message(lina, vec![], vec![FolderId(2)]),
+            MessageBody::default(),
+        )];
+        let view = reader(&thread, &account(), &folders, &[&account().address]);
+        assert_eq!(view.folders, ["Travel/2026"]);
+        assert_eq!(view.messages[0].folders, ["Travel/2026"]);
     }
 
     #[test]

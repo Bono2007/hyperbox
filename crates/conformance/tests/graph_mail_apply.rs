@@ -1,5 +1,5 @@
-//! `GraphMail::apply` on the fake Graph mail service: read, flag, move, archive and
-//! trash; errors by kind; the interrupted cases (a change Graph stored but did not confirm,
+//! `GraphMail::apply` on the fake Graph mail service: read, flag, move, archive, trash and
+//! delete; errors by kind; the interrupted cases (a change Graph stored but did not confirm,
 //! offline, an old cursor, an app restart); and, through the engine, a refused sign-in that
 //! stops the queue, a move during a full sync's sweep and a message Graph refuses to show.
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8,16 +8,17 @@ use std::time::Duration;
 
 use hyperbox_conformance::gmail::FakeToken;
 use hyperbox_conformance::graph_mail::{
-    FakeFolder, FakeGraphMail, INBOX, JUNK, PROJECTS, SENT, TOKEN, TRASH,
+    FakeFolder, FakeGraphMail, Fault, INBOX, JUNK, MailState, PROJECTS, SENT, TOKEN, TRASH,
 };
 use hyperbox_conformance::store::file_store;
 use hyperbox_core::contract::model::{
     Account, AccountId, CredentialRef, FlagChanges, Flags, GrantId, MailBackend, MailSemantics,
-    ProfileId, ServiceConfig, SubmitBackend,
+    MessageMeta, ProfileId, ServiceConfig, SubmitBackend,
 };
 use hyperbox_core::contract::session::Session;
 use hyperbox_core::contract::source::{
-    Action, Applied, Change, Changes, MailCapabilities, MailSource, RemoteFolder, SyncCursor,
+    Action, Applied, Change, Changes, MailCapabilities, MailSource, Priority, RemoteFolder,
+    SyncCursor,
 };
 use hyperbox_core::contract::{BoxFuture, Error, Result};
 use hyperbox_graph::{Graph, GraphMail, MailboxLimit};
@@ -321,7 +322,8 @@ fn action_id(action: &Action) -> &str {
     match action {
         Action::SetFlags { remote_id, .. }
         | Action::Move { remote_id, .. }
-        | Action::Trash { remote_id } => remote_id,
+        | Action::Trash { remote_id }
+        | Action::Delete { remote_id } => remote_id,
     }
 }
 
@@ -363,6 +365,210 @@ async fn a_move_during_a_first_round_needs_no_extra_read() {
             .all(|s| s.path != "/v1.0/me/messages/p1"),
         "a message read after a move"
     );
+}
+
+// Delete forever.
+
+fn delete(id: &str) -> Action {
+    Action::Delete {
+        remote_id: id.into(),
+    }
+}
+
+/// The requests for one message that the fake saw: method, path and the body, when there is one.
+fn requests(fake: &FakeGraphMail) -> Vec<String> {
+    let of_a_message = |path: &str| path.contains("/messages/");
+    let seen = fake.take_seen().into_iter();
+    seen.filter(|s| of_a_message(&s.path))
+        .map(|s| match s.body {
+            Value::Null => format!("{} {}", s.method, s.path),
+            body => format!("{} {} {body}", s.method, s.path),
+        })
+        .collect()
+}
+
+fn look(id: &str) -> String {
+    format!("GET /v1.0/me/messages/{id}")
+}
+
+fn removal(folder: &str, id: &str) -> String {
+    format!("POST /v1.0/me/mailFolders/{folder}/messages/{id}/permanentDelete")
+}
+
+/// The messages that Graph still has.
+fn kept(fake: &FakeGraphMail) -> Vec<String> {
+    let state = fake.state();
+    let kept = state.messages.iter().filter(|(_, m)| !m.deleted);
+    kept.map(|(id, _)| id.clone()).collect()
+}
+
+#[tokio::test]
+async fn only_a_message_in_deleted_items_or_junk_email_goes_for_good() {
+    let fake = FakeGraphMail::start().await;
+    fake.state()
+        .folders
+        .push(FakeFolder::new("f-below", "Old", Some(TRASH)));
+    for (id, folder) in [
+        ("t1", TRASH),
+        ("t2", TRASH),
+        ("j1", JUNK),
+        ("i1", INBOX),
+        ("p1", PROJECTS),
+        ("b1", "f-below"),
+    ] {
+        fake.deliver(folder, id, "Hello", "2026-11-20T09:00:00Z");
+    }
+    let mail = source(&fake);
+
+    for (id, applied) in [
+        ("t1", Applied::Gone),
+        ("j1", Applied::Gone),
+        ("i1", Applied::Unchanged),
+        ("p1", Applied::Unchanged),
+        ("b1", Applied::Unchanged),
+    ] {
+        assert_eq!(mail.apply(&delete(id)).await.unwrap(), applied, "{id}");
+    }
+
+    assert_eq!(kept(&fake), ["b1", "i1", "p1", "t2"]);
+    assert_eq!(
+        requests(&fake),
+        [
+            look("t1"),
+            removal(TRASH, "t1"),
+            look("j1"),
+            removal(JUNK, "j1"),
+            look("i1"),
+            look("p1"),
+            look("b1"),
+        ]
+    );
+}
+
+/// The worst moment: another device takes the message out of the folder after the look.
+#[tokio::test]
+async fn a_message_that_leaves_right_before_its_delete_is_looked_at_again() {
+    let fake = FakeGraphMail::start().await;
+    for id in ["back", "gone", "spam", "restless"] {
+        fake.deliver(TRASH, id, "Hello", "2026-11-20T09:00:00Z");
+    }
+    let mail = source(&fake);
+
+    fake.state().after_message_read = Some(|state, id| state.move_to(id, INBOX));
+    let back = mail.apply(&delete("back")).await.unwrap();
+    fake.state().after_message_read = Some(MailState::delete);
+    let gone = mail.apply(&delete("gone")).await.unwrap();
+    fake.state().after_message_read = Some(|state, id| state.move_to(id, JUNK));
+    let spam = mail.apply(&delete("spam")).await.unwrap();
+    assert_eq!(
+        [back, gone, spam],
+        [Applied::Unchanged, Applied::Gone, Applied::Gone]
+    );
+    assert_eq!(folder_of(&fake, "back"), INBOX);
+
+    // It never stays where the look saw it: a later try can work.
+    fn away(state: &mut MailState, id: &str) {
+        let here = state.messages[id].folder == TRASH;
+        state.move_to(id, if here { JUNK } else { TRASH });
+        state.after_message_read = Some(away);
+    }
+    fake.state().after_message_read = Some(away);
+    let restless = mail.apply(&delete("restless")).await;
+    assert!(
+        matches!(&restless, Err(e @ Error::Server { .. }) if e.is_transient()),
+        "{restless:?}"
+    );
+    assert_eq!(kept(&fake), ["back", "restless"]);
+}
+
+/// A new token starts again with the look: the message can leave while Hyperbox gets the token.
+#[tokio::test]
+async fn a_refused_token_at_the_delete_starts_again_with_the_look() {
+    let fake = FakeGraphMail::start().await;
+    for id in ["t1", "t2"] {
+        fake.deliver(TRASH, id, "Hello", "2026-11-20T09:00:00Z");
+    }
+    let mail = source(&fake);
+    fn expire(state: &mut MailState) {
+        state.faults.push_back(Fault {
+            status: 401,
+            retry_after: None,
+            code: Some("InvalidAuthenticationToken"),
+        });
+    }
+
+    fake.state().after_message_read = Some(|state, _| expire(state));
+    assert_eq!(mail.apply(&delete("t1")).await.unwrap(), Applied::Gone);
+    fake.state().after_message_read = Some(|state, id| {
+        expire(state);
+        state.move_to(id, INBOX);
+    });
+    assert_eq!(mail.apply(&delete("t2")).await.unwrap(), Applied::Unchanged);
+
+    assert_eq!(kept(&fake), ["t2"]);
+    assert_eq!(
+        requests(&fake),
+        [
+            look("t1"),
+            removal(TRASH, "t1"),
+            look("t1"),
+            removal(TRASH, "t1"),
+            look("t2"),
+            removal(TRASH, "t2"),
+            look("t2"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_delete_without_a_clear_answer_is_not_done() {
+    let fake = FakeGraphMail::start().await;
+    fake.deliver(TRASH, "t1", "Hello", "2026-11-20T09:00:00Z");
+    let mail = source(&fake);
+    let retried = |result: Result<Applied>| {
+        assert!(
+            matches!(&result, Err(e @ Error::Server { .. }) if e.is_transient()),
+            "{result:?}"
+        );
+    };
+
+    // Graph does not say that the message is gone, or where it is.
+    for failure in [(404, "ResourceNotFound"), (503, "ServiceUnavailable")] {
+        fake.state().failed_message_reads = 1;
+        fake.state().message_read_failure = Some(failure);
+        retried(mail.apply(&delete("t1")).await);
+    }
+    let place = fake.state().messages.get_mut("t1").unwrap().json["parentFolderId"].take();
+    retried(mail.apply(&delete("t1")).await);
+    fake.state().messages.get_mut("t1").unwrap().json["parentFolderId"] = place;
+    assert!(writes(&fake).is_empty());
+
+    // Graph refuses the look, then the delete: no later try.
+    refuse_message_reads(&fake);
+    let refused = mail.apply(&delete("t1")).await;
+    assert!(matches!(refused, Err(Error::Rejected(_))), "{refused:?}");
+    fake.state().failed_message_reads = 0;
+    fake.state().after_message_read = Some(|state, _| {
+        state.faults.push_back(Fault {
+            status: 403,
+            retry_after: None,
+            code: Some("ErrorAccessDenied"),
+        });
+    });
+    let refused = mail.apply(&delete("t1")).await;
+    assert!(matches!(refused, Err(Error::Rejected(_))), "{refused:?}");
+
+    fake.state().refused_deletes = 1;
+    retried(mail.apply(&delete("t1")).await);
+    assert_eq!(kept(&fake), ["t1"]);
+
+    // Graph deleted the message, and the answer was lost: the next try finds it gone.
+    fake.state().lost_writes = 1;
+    retried(mail.apply(&delete("t1")).await);
+    assert!(kept(&fake).is_empty());
+    writes(&fake);
+    assert_eq!(mail.apply(&delete("t1")).await.unwrap(), Applied::Gone);
+    assert!(writes(&fake).is_empty());
 }
 
 // The engine.
@@ -410,6 +616,13 @@ impl Held {
 
     fn inner(&self) -> Arc<GraphMail> {
         self.inner.lock().unwrap().clone()
+    }
+
+    /// The source of the next start takes the place of this one, when there is one.
+    fn restarted(&self) {
+        if let Some(mail) = self.restart.lock().unwrap().take() {
+            *self.inner.lock().unwrap() = Arc::new(mail);
+        }
     }
 }
 
@@ -459,9 +672,18 @@ impl MailSource for Held {
     fn apply<'a>(&'a self, action: &'a Action) -> BoxFuture<'a, Result<Applied>> {
         Box::pin(async move {
             let applied = self.inner().apply(action).await;
-            if let Some(mail) = self.restart.lock().unwrap().take() {
-                *self.inner.lock().unwrap() = Arc::new(mail);
-            }
+            self.restarted();
+            applied
+        })
+    }
+    fn apply_all<'a>(
+        &'a self,
+        actions: &'a [Action],
+        priority: Priority,
+    ) -> BoxFuture<'a, Vec<Result<Applied>>> {
+        Box::pin(async move {
+            let applied = self.inner().apply_all(actions, priority).await;
+            self.restarted();
             applied
         })
     }
@@ -527,27 +749,28 @@ impl Run {
         .unwrap_or_else(|_| panic!("timed out: {what}"));
     }
 
-    /// The store's folders of the message `remote`, by remote id.
-    async fn folders_of(&self, remote: &str) -> Vec<String> {
+    /// The store's copy of the message `remote`.
+    async fn meta(&self, remote: &str) -> MessageMeta {
         let (id, remote) = (self.id, remote.to_owned());
         self.engine
             .read(move |s| {
-                let folders = s.folders(id)?;
                 let thread = s.threads_for_remote(id, std::slice::from_ref(&remote))?[0];
-                let meta = s
-                    .thread(thread)?
-                    .into_iter()
-                    .map(|(m, _)| m)
-                    .find(|m| m.remote_id == remote)
-                    .unwrap();
-                Ok(folders
-                    .into_iter()
-                    .filter(|f| meta.folders.contains(&f.id))
-                    .map(|f| f.remote_id)
-                    .collect())
+                let mut metas = s.thread(thread)?.into_iter().map(|(m, _)| m);
+                Ok(metas.find(|m| m.remote_id == remote).unwrap())
             })
             .await
             .unwrap()
+    }
+
+    /// The store's folders of the message `remote`, by remote id.
+    async fn folders_of(&self, remote: &str) -> Vec<String> {
+        let (id, held) = (self.id, self.meta(remote).await.folders);
+        let folders = self.engine.read(move |s| s.folders(id)).await.unwrap();
+        folders
+            .into_iter()
+            .filter(|f| held.contains(&f.id))
+            .map(|f| f.remote_id)
+            .collect()
     }
 
     /// Moves the thread of the message `remote` from `from` to `to` (remote folder ids).
@@ -606,6 +829,35 @@ async fn a_move_during_a_full_sync_keeps_the_message_through_the_sweep() {
     assert_eq!(run.rows().await, ["i1", "p1"]);
     assert_eq!(run.folders_of("p1").await, [INBOX]);
     held.release.notify_one();
+    run.engine.shutdown().await;
+}
+
+/// Another device moves a message to the Inbox at the moment of its permanent delete: it stays,
+/// and Hyperbox shows it there again.
+#[tokio::test]
+async fn a_message_that_left_deleted_items_comes_back_where_it_is() {
+    let fake = FakeGraphMail::start().await;
+    fake.deliver(TRASH, "t1", "One", "2026-11-20T09:00:00Z");
+    fake.deliver(TRASH, "t2", "Two", "2026-11-20T10:00:00Z");
+    let run = Run::new().await;
+    run.start(&fake, Arc::new(source(&fake)));
+    run.until("the first sync", async |r| {
+        r.idle() && r.rows().await == ["t1", "t2"]
+    })
+    .await;
+
+    fake.state().after_message_read = Some(|state, id| state.move_to(id, INBOX));
+    let chosen = vec![run.meta("t1").await.id, run.meta("t2").await.id];
+    run.engine.delete_forever(chosen).await.unwrap();
+    run.until("t2 is gone and t1 is back", async |r| {
+        kept(&fake) == ["t1"] && r.rows().await == ["t1"]
+    })
+    .await;
+    run.until("t1 is in the Inbox", async |r| {
+        r.folders_of("t1").await == [INBOX]
+    })
+    .await;
+    assert_eq!(folder_of(&fake, "t1"), INBOX);
     run.engine.shutdown().await;
 }
 
@@ -818,10 +1070,7 @@ async fn a_moved_message_graph_refuses_after_a_restart_stays_in_its_new_folder()
     fake.move_to("p1", INBOX);
     run.engine.wake(run.id);
     run.until("the old folder's page failed", async |r| {
-        matches!(
-            r.engine.account_state(r.id),
-            Some(hyperbox_sync::AccountState::Offline(_))
-        )
+        fake.state().failed_message_reads < usize::MAX && r.idle()
     })
     .await;
     assert_eq!(run.folders_of("p1").await, [INBOX]);

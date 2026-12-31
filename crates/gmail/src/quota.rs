@@ -64,5 +64,6 @@ mod tests {
         assert_eq!(cost(&Method::POST, &["messages"], &[]), 25);
         assert_eq!(cost(&Method::POST, &["messages", "abc", "trash"], &[]), 20);
         assert_eq!(cost(&Method::POST, &["messages", "abc", "modify"], &[]), 5);
+        assert_eq!(cost(&Method::DELETE, &["messages", "abc"], &[]), 10);
     }
 }

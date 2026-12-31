@@ -110,7 +110,7 @@ impl Drop for Claim {
     fn drop(&mut self) {
         let mut state = self.download.lock();
         match self.priority {
-            Priority::Now => state.people -= 1,
+            Priority::Now | Priority::Bulk => state.people -= 1,
             Priority::Background => state.background = false,
         }
         if state.people == 0 && !state.background {
@@ -356,7 +356,7 @@ impl Engine {
             Some(download) => {
                 let mut state = download.lock();
                 match priority {
-                    Priority::Now => state.people += 1,
+                    Priority::Now | Priority::Bulk => state.people += 1,
                     Priority::Background => state.background = true,
                 }
                 // A person takes over a background download that has no byte yet.
@@ -386,7 +386,7 @@ impl Engine {
                     progress: watch::channel((0, 0)).0,
                     done: watch::channel(None).0,
                     state: Mutex::new(Waiting {
-                        people: usize::from(priority == Priority::Now),
+                        people: usize::from(priority != Priority::Background),
                         background: priority == Priority::Background,
                         priority,
                         task: None,

@@ -16,6 +16,9 @@ Item {
     readonly property var selection: ({ids: []})
     readonly property int currentThread: 1
     readonly property bool draftsView: false
+    readonly property var threads: ({ searching: false })
+    readonly property real folderId: -1
+    readonly property string mailbox: "inbox"
     function readerUsed() {}
     readonly property QtObject compose: QtObject {
         function open(kind, message) { test.requested = kind + " " + message }

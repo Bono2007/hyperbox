@@ -52,9 +52,11 @@ fn main() {
     let mut app = QGuiApplication::new();
     hyperbox::memory::start();
     hyperbox_ui::register_fonts();
+    hyperbox::hidden_popups::end_transitions();
     if let Some(app) = app.as_mut() {
         hyperbox::set_identity(app);
     }
+    hyperbox::i18n::install_requested();
     let mut engine = QQmlApplicationEngine::new();
     if let Some(mut engine) = engine.as_mut() {
         if hyperbox::qml_dev::from_source() {

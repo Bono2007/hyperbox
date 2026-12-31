@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import Hyperbox.Ui
 
 // One Settings page: a centered column (at most 720 px of content; 48 px sides, 24 px when the
@@ -81,20 +80,15 @@ Rectangle {
 
     color: Theme.pageGround
 
-    Flickable {
+    ScrollPage {
         id: flick
         anchors.fill: parent
         contentWidth: width
         contentHeight: page.implicitHeight + page.y * 2
-        boundsBehavior: Flickable.StopAtBounds
         clip: true
 
-        WheelScroller { id: scroller; flickable: flick }
         // The app's window buttons (48 px tall) cover the bar's top: the thumb starts below them.
-        T.ScrollBar.vertical: ScrollBar {
-            scrolling: scroller.scrolling
-            topPadding: WindowFrame.buttonsRoom > 0 ? 48 : 2
-        }
+        barTop: WindowFrame.buttonsRoom > 0 ? 48 : 2
 
         ColumnLayout {
             id: page

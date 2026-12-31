@@ -1,8 +1,9 @@
 //! Server search membership is durable. Headers and bodies remain in the mail store.
 use hyperbox_core::contract::Result;
-use hyperbox_core::contract::model::{AccountId, ThreadId};
-use hyperbox_core::contract::query::{Query, Term};
+use hyperbox_core::contract::model::{AccountId, Folder, ThreadId};
+use hyperbox_core::contract::query::{FolderRef, Query, Term};
 use hyperbox_core::contract::store::CachedSearch;
+use hyperbox_core::folder_path::Paths;
 
 use crate::Engine;
 use crate::clock::Clock;
@@ -38,6 +39,35 @@ fn provider_query(account: AccountId, query: &Query) -> Option<Query> {
         provider_query.clauses.push(clause);
     }
     (!provider_query.clauses.is_empty()).then_some(provider_query)
+}
+
+/// The query as a source reads it: with the path of a Folder, not its ID or its own name, because
+/// Gmail knows a label only by its complete name. `None` when there is nothing to ask the server,
+/// as for a Folder that the account does not have.
+pub(crate) fn by_folder_path(query: &Query, folders: &[Folder]) -> Option<Query> {
+    let paths = Paths::new(folders);
+    let mut asked = Query::default();
+    for clause in &query.clauses {
+        let mut clause = clause.clone();
+        match &clause.term {
+            // The path can also be the one of a Folder whose mail matches. The caller checks each
+            // hit in the store, so a hit too many does no harm and a missing one would.
+            Term::In(FolderRef::Id(_)) if clause.negated => continue,
+            Term::In(FolderRef::Id(id)) => {
+                let folder = folders.iter().find(|f| f.id == *id)?;
+                clause.term = Term::In(FolderRef::Name(paths.of(folder)));
+            }
+            // With two such Folders, one path would leave out the mail of the other.
+            Term::In(FolderRef::Name(typed)) => {
+                if let [folder] = paths.named(typed)[..] {
+                    clause.term = Term::In(FolderRef::Name(paths.of(folder)));
+                }
+            }
+            _ => {}
+        }
+        asked.clauses.push(clause);
+    }
+    (!asked.clauses.is_empty()).then_some(asked)
 }
 
 impl Engine {

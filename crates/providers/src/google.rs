@@ -42,7 +42,8 @@ pub const GOOGLE: Profile = Profile {
         CredentialRef::Password,
     ],
     semantics: MailSemantics {
-        labels: true,
+        many_folders: true,
+        no_folder: true,
         archive: ArchiveMode::RemoveInbox,
         ..FOLDERS
     },

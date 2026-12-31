@@ -70,7 +70,7 @@ impl GraphMail {
             _ => Position {
                 tag: LINK_TAG.into(),
                 folders: self
-                    .list_folders()
+                    .last_folders()
                     .await?
                     .into_iter()
                     .map(|f| f.remote_id)

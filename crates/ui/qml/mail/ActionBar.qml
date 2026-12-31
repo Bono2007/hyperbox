@@ -8,8 +8,8 @@ import Hyperbox.Ui
 // Unread, Delete and More. Keys show in the tooltips only.
 //     ActionBar { parent: readerPane; count: 3; onArchiveClicked: … }
 //     bar.open() when the first row is checked, bar.close() when none is.
-// `place`: outside the Inbox, Archive reads "Move to Inbox"; in Trash, Delete reads "Delete forever";
-// in Drafts, Delete is the only action.
+// `place`: outside the Inbox, Archive reads "Move to Inbox"; in Drafts, Delete is the only action.
+// `forever`: Delete reads "Delete forever" (the screen asks first).
 // `moveBlocked` (or `deleteBlocked`) disables the action with that reason in its tooltip;
 // `showMoveReason()` (the V key) shows it above Move at once, for duration-toast-life.
 // `compact` (a narrow window) shows the actions as icon buttons; so does a full bar that does not
@@ -69,9 +69,10 @@ T.Popup {
         easing.bezierCurve: Theme.easing.standard
         onFinished: control.travelling = false
     }
-    // inbox | folder | trash | drafts
+    // inbox | folder | drafts
     property string place: "inbox"
-    readonly property bool outside: place === "folder" || place === "trash"
+    readonly property bool outside: place === "folder"
+    property bool forever: false
     // "Mark as read", or "Mark as unread" when every checked thread is read.
     property string markLabel: qsTr("Mark as read")
     // "Star", or "Unstar" when every checked thread has a star.
@@ -100,7 +101,7 @@ T.Popup {
         { key: "star", icon: allStarred ? "star-fill" : "star", label: starLabel, wide: qsTr("Unstar"), kbd: Keymap.hint("mail.star") },
         { key: "mark", icon: unreadMark ? "mark-unread" : "mark-read", label: unreadMark ? qsTr("Unread") : qsTr("Read"),
           wide: qsTr("Unread"), tip: markLabel, kbd: Keymap.hint("mail.toggleRead") },
-        { key: "delete", icon: "trash", label: place === "trash" ? qsTr("Delete forever") : qsTr("Delete"), kbd: Keymap.hint("mail.delete"), blocked: deleteBlocked }
+        { key: "delete", icon: "trash", label: forever ? qsTr("Delete forever") : qsTr("Delete"), kbd: Keymap.hint("mail.delete"), blocked: deleteBlocked }
     ].filter(a => place !== "drafts" || a.key === "delete")
     function trigger(key) {
         ({ archive: archiveClicked, move: moveClicked, star: starClicked, mark: markClicked, delete: deleteClicked })[key]()

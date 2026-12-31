@@ -400,19 +400,7 @@ pub(crate) fn trash_retired(s: &mut State) -> Result<Vec<AccountId>> {
     let mut changed = Vec::new();
     for (account, remote) in rows {
         let account = AccountId(account);
-        let ids = [remote.clone()];
-        let mut found = None;
-        for thread in store.threads_for_remote(account, &ids)? {
-            found = store
-                .thread(thread)?
-                .into_iter()
-                .map(|(meta, _)| meta)
-                .find(|meta| meta.remote_id == remote);
-            if found.is_some() {
-                break;
-            }
-        }
-        if let Some(meta) = found {
+        if let Some(meta) = crate::local::by_remote_id(store.as_ref(), account, &remote)? {
             let trash = store
                 .folders(account)?
                 .into_iter()
@@ -999,6 +987,7 @@ impl Engine {
             state: OutboxState::Undone,
         });
         self.kick(account);
+        self.kick_outbox(account);
         Ok(editor)
     }
 

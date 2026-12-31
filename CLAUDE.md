@@ -54,7 +54,7 @@ A review, when the change needs one, runs in the same slot (`slot.py join <branc
 
 ## Build and test
 - **Machine limits**: at most 2 cargo-heavy agents at once on the machine. The gate runs cargo with low priority.
-- **Slots** keep a warm `target/` (a new slot builds in about 2.5 min, a fresh worktree in over 10). `tools/slot.py list` shows them.
+- **Slots** keep a warm `target/` (a new slot builds in about 2.5 min, a fresh worktree in over 10). `tools/slot.py list` shows them. A slot stays yours until its branch is merged; `git switch --detach` in it gives back one without commits. `warm` stops when less than 40 GB are free.
 - **sccache** is the shared compile cache (`.cargo/config.toml`). If it is missing, run `cargo install sccache --locked`. Never stop or restart the sccache server.
 - `hb.py check`: type-checks only the crates your branch changed. Search for every call site before the first check.
 - `hb.py build capture` (or `app`, `bench`): builds only that binary. Never `--bins` or `--workspace`.
@@ -77,7 +77,7 @@ A review, when the change needs one, runs in the same slot (`slot.py join <branc
 - Build on agent-env (`docs/release.md` › Windows), copy with `scp`, and start GUI work in the desktop session with a scheduled task (`docs/agents/windows.md`).
 
 ## Disk
-Run `python3 tools/disk_clean.py --apply` without asking at session start, after each merge, before you start builders, and when `df -h /home` shows less than 100 GB free. It never touches the main checkout, a busy worktree, uncommitted work or unmerged commits (run it without `--apply` to see the plan). Delete your own scratch files when you finish. Report what was freed.
+Run `python3 tools/disk_clean.py --apply` without asking at session start, after each merge, before you start builders, and when `df -h /home` shows less than 100 GB free. It never touches the main checkout, uncommitted work or unmerged commits (run it without `--apply` to see the plan). In a busy slot it deletes only build files that a newer build replaced, and nothing during a build; any other busy worktree stays as it is. Delete your own scratch files when you finish. Report what was freed.
 
 ## Design
 The design lives in claude.ai artifacts on the owner's account, not in the repo:

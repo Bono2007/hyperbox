@@ -74,7 +74,10 @@ Item {
                   key(Qt.Key_L, Qt.ControlModifier | Qt.ShiftModifier)
               } },
             { what: "Travel opens", until: () => !compose.replying,
-              then: () => shell.go(shell.nav.accounts.find(a => a.tone === 1).id, "", "Travel") },
+              then: () => {
+                  const account = shell.nav.accounts.find(a => a.tone === 1)
+                  shell.go(account.id, "", account.rows.find(r => r.folder === "Travel"))
+              } },
             { what: "the list thread is in Travel", until: () => shell.folder === "Travel" && test.row(test.subject),
               then: () => click(test.row(test.subject)) },
             { what: "the list thread opens", until: () => test.listOpen && test.menuReady,

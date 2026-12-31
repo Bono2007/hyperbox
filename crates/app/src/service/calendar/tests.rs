@@ -907,6 +907,12 @@ fn app_starts_offline_after_upgrade_with_its_events() {
          DROP TABLE calendar_reminders_fired;
          DROP TABLE calendar_seen;
          DROP TABLE calendar_seen_horizons;
+         DROP INDEX folders_parent;
+         ALTER TABLE folders DROP COLUMN parent;
+         ALTER TABLE folders DROP COLUMN holds_mail;
+         ALTER TABLE folders DROP COLUMN hidden;
+         ALTER TABLE folders DROP COLUMN position;
+         ALTER TABLE folders DROP COLUMN rights;
          PRAGMA user_version = 13;",
     )
     .unwrap();

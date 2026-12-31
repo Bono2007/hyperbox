@@ -54,12 +54,9 @@ fn step_19_moves_sent_copy_into_the_submit_service() {
     let others = other_typed(&conn);
     let old = settings_and_submit(&conn);
 
-    crate::schema::migrate(&mut conn).unwrap();
+    crate::schema::migrate_to(&mut conn, 19).unwrap();
 
-    assert_eq!(
-        crate::schema::version(&conn).unwrap(),
-        crate::schema::VERSION
-    );
+    assert_eq!(crate::schema::version(&conn).unwrap(), 19);
     assert_eq!(counts(&conn), before);
     assert_eq!(other_typed(&conn), others, "the other typed columns stay");
     let new = settings_and_submit(&conn);

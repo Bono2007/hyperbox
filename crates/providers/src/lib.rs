@@ -142,10 +142,11 @@ pub struct Help {
     pub plans: Option<&'static str>,
 }
 
-/// How most providers keep mail: folders, Archive is a move, 4 connections, a check each
-/// minute.
+/// How most providers keep mail: one folder for each email, Archive is a move, 4 connections, a
+/// check each minute.
 pub(crate) const FOLDERS: MailSemantics = MailSemantics {
-    labels: false,
+    many_folders: false,
+    no_folder: false,
     archive: ArchiveMode::MoveToArchive,
     max_connections: 4,
     poll: Duration::from_secs(60),

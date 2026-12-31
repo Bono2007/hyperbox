@@ -117,8 +117,8 @@ impl Service {
     }
 
     /// Starts a sign-in, gives its page to `browser`, and waits for the grant. The caller's
-    /// ticket bounds the wait. `gmail_api`: the Account reads the Gmail API, whose grant has the
-    /// legacy Gmail scope. `hint`: the address Google's page offers first.
+    /// ticket bounds the wait. `gmail_api`: the Account reads the Gmail API, whose grant can have
+    /// the legacy Gmail scope. `hint`: the address Google's page offers first.
     pub(super) async fn google_sign_in(
         &self,
         gmail_api: bool,
@@ -183,6 +183,8 @@ pub(super) mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
+
+    mod delete_forever;
 
     const ADDRESS: &str = "someone@example.com";
     const API: &str = "/gmail/v1/users/me";
@@ -463,6 +465,7 @@ pub(super) mod tests {
                 backends: parts.backends,
                 calendar_epoch: Default::default(),
                 trashed: Default::default(),
+                undo_log: Default::default(),
                 now: None,
             };
             Self {

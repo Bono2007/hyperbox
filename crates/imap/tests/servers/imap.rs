@@ -64,7 +64,9 @@ pub(crate) async fn sync_all(
             changes,
             cursor: next,
             more,
+            unopened,
         } = source.sync(cursor.as_ref(), limit).await.unwrap();
+        assert!(unopened.is_empty(), "{unopened:?} did not open");
         calls.push(changes);
         cursor = Some(next);
         if !more {
@@ -1753,6 +1755,41 @@ async fn a_search_without_a_search_line_finds_nothing() {
         .await
         .unwrap();
     assert!(page.messages.is_empty());
+}
+
+/// The app's ID of a folder means nothing to the server; its name can be the one of two folders.
+#[tokio::test]
+async fn a_search_in_a_name_looks_in_each_folder_with_it_and_an_id_is_refused() {
+    use hyperbox_core::contract::model::FolderId;
+    use hyperbox_core::contract::query::{FolderRef, Term, parse};
+    let world = World::new(PLAIN).await;
+    for (path, id) in [("Work/2026", "work"), ("Home/2026", "home")] {
+        let mut s = world.imap.lock();
+        s.add_mailbox(path, &[], 7);
+        s.append(
+            path,
+            &message(&format!("{id}@example.com"), "summer report"),
+            "10-Nov-2026 10:00:00 +0000",
+            &[],
+        );
+    }
+    let source = world.source();
+    let stored = std::collections::HashSet::new();
+    let page = source
+        .search(&parse("summer in:2026").unwrap(), 5, None, &stored)
+        .await
+        .unwrap();
+    let mut found: Vec<_> = page.messages.iter().map(|m| &m.remote_id).collect();
+    found.sort();
+    assert_eq!(found, ["Home/2026/7:1", "Work/2026/7:1"]);
+
+    let by_id = parse("summer")
+        .unwrap()
+        .and(Term::In(FolderRef::Id(FolderId(1))));
+    assert!(matches!(
+        source.search(&by_id, 5, None, &stored).await,
+        Err(Error::Invalid(_))
+    ));
 }
 
 #[tokio::test]

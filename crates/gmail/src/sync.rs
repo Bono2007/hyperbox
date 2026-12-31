@@ -64,6 +64,7 @@ pub async fn resume_full(
         changes,
         cursor: cursor.to_sync(),
         more,
+        unopened: Vec::new(),
     })
 }
 
@@ -205,6 +206,7 @@ pub async fn next(api: &Api, mut queue: FolderQueue, limit: usize) -> Result<Cha
         changes,
         cursor: cursor.to_sync(),
         more: !done,
+        unopened: Vec::new(),
     })
 }
 
@@ -266,6 +268,7 @@ pub async fn history(
         changes,
         cursor: cursor.to_sync(),
         more,
+        unopened: Vec::new(),
     })
 }
 
@@ -304,6 +307,7 @@ pub async fn older(
         changes,
         cursor: cursor.to_sync(),
         more,
+        unopened: Vec::new(),
     })
 }
 
@@ -397,6 +401,7 @@ pub async fn folder_page(
         changes,
         cursor: SyncCursor(cursor),
         more,
+        unopened: Vec::new(),
     })
 }
 

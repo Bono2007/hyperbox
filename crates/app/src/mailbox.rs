@@ -2,8 +2,10 @@
 //! query on the store, and the sidebar's list of an Account's Folders. Pure functions; the
 //! bridge objects (`ThreadListModel`, `Mailboxes`) run them.
 
+use std::collections::{HashMap, HashSet};
+
 use hyperbox_core::archive;
-use hyperbox_core::contract::model::{Account, AccountId, Folder, FolderRole};
+use hyperbox_core::contract::model::{Account, AccountId, Folder, FolderId, FolderRole};
 use hyperbox_core::contract::query::{Clause, FolderRef, Query, Term};
 use serde::Serialize;
 use serde_json::Value;
@@ -19,16 +21,17 @@ pub enum Mailbox {
     Archive,
     Spam,
     Trash,
-    /// A Folder by its name (a Gmail label is a Folder, labels.md).
-    Folder(String),
+    /// A Folder by its ID, because two Folders of an Account can have the same name (a Gmail
+    /// label is a Folder, labels.md).
+    Folder(FolderId),
 }
 
 impl Mailbox {
     /// The mailbox of a sidebar key (`inbox`, `starred`, `sent`, `drafts`, `archive`, `spam`,
-    /// `trash`), or of a Folder name when `folder` is not empty.
-    pub fn parse(key: &str, folder: &str) -> Option<Self> {
-        if !folder.is_empty() {
-            return Some(Mailbox::Folder(folder.to_owned()));
+    /// `trash`), or `folder` when there is one.
+    pub fn parse(key: &str, folder: Option<FolderId>) -> Option<Self> {
+        if let Some(id) = folder {
+            return Some(Mailbox::Folder(id));
         }
         Some(match key {
             "inbox" => Mailbox::Inbox,
@@ -95,10 +98,10 @@ pub fn query(mailbox: &Mailbox, account: Option<AccountId>, archive: Option<&Fol
             Some(f) if f.role == Some(FolderRole::Archive) => {
                 vec![role(false, FolderRole::Archive)]
             }
-            Some(f) => vec![clause(false, Term::In(FolderRef::Name(f.name.clone())))],
+            Some(f) => vec![clause(false, Term::In(FolderRef::Id(f.id)))],
             None => NOT_ARCHIVED.iter().map(|r| role(true, *r)).collect(),
         },
-        Mailbox::Folder(name) => vec![clause(false, Term::In(FolderRef::Name(name.clone())))],
+        Mailbox::Folder(id) => vec![clause(false, Term::In(FolderRef::Id(*id)))],
     };
     if let Some(account) = account {
         clauses.push(clause(false, Term::Account(account)));
@@ -156,12 +159,12 @@ pub enum Counted {
 
 /// One row under an open Account in the sidebar.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Row {
+pub struct Row<'a> {
     /// `inbox`, `starred` … for a mailbox; empty for a Folder.
     pub key: &'static str,
-    /// The Folder's full name for its query (`Work/Clients`); empty for a mailbox.
-    pub folder: String,
-    /// What the row shows: the last part of a Folder path (`Clients`).
+    /// The Folder that the row opens; `None` for a mailbox.
+    pub folder: Option<&'a Folder>,
+    /// What the row shows: the own name of a Folder (`Clients`).
     pub label: String,
     pub icon: &'static str,
     /// 0 at the top level; 1 for a sub-folder, and so on.
@@ -189,15 +192,16 @@ const CATEGORIES: [&str; 4] = [
     "CATEGORY_FORUMS",
 ];
 
-/// The sidebar rows of an Account: its mailboxes, its Gmail categories, then its own Folders
-/// A–Z, each sub-folder under its parent (`/` separates the parts, as Gmail and most IMAP
-/// servers do). Folders with a role are the mailboxes above (Important stays hidden).
-pub fn rows(folders: &[Folder]) -> Vec<Row> {
+/// The sidebar rows of an Account: its mailboxes, its Gmail categories, then its own Folders,
+/// each one under its parent. Folders with the same parent are in the order of the provider, and
+/// those without a place in it follow A to Z. Folders with a role are the mailboxes above
+/// (Important stays hidden), so a Folder inside one of them is at the top level.
+pub fn rows(folders: &[Folder]) -> Vec<Row<'_>> {
     let mut rows: Vec<Row> = MAILBOXES
         .iter()
         .map(|&(key, label, icon, counted)| Row {
             key,
-            folder: String::new(),
+            folder: None,
             label: crate::i18n::tr(label),
             icon,
             depth: 0,
@@ -213,19 +217,56 @@ pub fn rows(folders: &[Folder]) -> Vec<Row> {
         .iter()
         .filter(|f| f.role.is_none() && !CATEGORIES.contains(&f.remote_id.as_str()))
         .collect();
-    own.sort_by_cached_key(|f| f.name.split('/').map(str::to_lowercase).collect::<Vec<_>>());
+    own.sort_by_cached_key(|f| {
+        let place = (f.order.is_none(), f.order);
+        (place, natural(&f.name), f.name.clone(), f.id.0)
+    });
+    let shown: HashSet<FolderId> = own.iter().map(|f| f.id).collect();
+    let mut inside: HashMap<Option<FolderId>, Vec<&Folder>> = HashMap::new();
     for f in own {
-        let depth = f.name.matches('/').count();
+        let parent = f.parent.filter(|id| shown.contains(id));
+        inside.entry(parent).or_default().push(f);
+    }
+    // The last one is the next row, so the Folders inside one come right after it.
+    let mut next: Vec<(&Folder, usize)> = Vec::new();
+    let mut open = |next: &mut Vec<_>, parent, depth| {
+        let children = inside.remove(&parent).unwrap_or_default();
+        next.extend(children.into_iter().rev().map(|f| (f, depth)));
+    };
+    open(&mut next, None, 0);
+    while let Some((f, depth)) = next.pop() {
         rows.push(folder_row(f, depth, Counted::Unread));
+        open(&mut next, Some(f.id), depth + 1);
     }
     rows
 }
 
-fn folder_row(f: &Folder, depth: usize, counted: Counted) -> Row {
+/// The key that puts names A to Z, with `a` beside `A` and "2" before "10": each character, and
+/// a run of digits as one number (its length without zeros, then its digits).
+fn natural(name: &str) -> Vec<(char, usize, String)> {
+    let name = name.to_lowercase();
+    let mut key = Vec::new();
+    let mut rest = name.as_str();
+    while let Some(first) = rest.chars().next() {
+        let after = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        let digits = &rest[..rest.len() - after.len()];
+        if digits.is_empty() {
+            key.push((first, 0, String::new()));
+            rest = &rest[first.len_utf8()..];
+        } else {
+            let number = digits.trim_start_matches('0');
+            key.push(('0', number.len(), number.to_owned()));
+            rest = after;
+        }
+    }
+    key
+}
+
+fn folder_row(f: &Folder, depth: usize, counted: Counted) -> Row<'_> {
     Row {
         key: "",
-        folder: f.name.clone(),
-        label: f.name.rsplit('/').next().unwrap_or(&f.name).to_owned(),
+        folder: Some(f),
+        label: f.name.clone(),
         icon: "folder",
         depth,
         counted,
@@ -234,14 +275,14 @@ fn folder_row(f: &Folder, depth: usize, counted: Counted) -> Row {
 
 /// The query that counts a row of `account`.
 pub fn row_query(row: &Row, account: &Account, folders: &[Folder]) -> Query {
-    let mailbox = Mailbox::parse(row.key, &row.folder).unwrap_or(Mailbox::Inbox);
+    let mailbox = Mailbox::parse(row.key, row.folder.map(|f| f.id)).unwrap_or(Mailbox::Inbox);
     query(&mailbox, Some(account.id), archive_folder(account, folders))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hyperbox_core::contract::model::FolderId;
+    use hyperbox_core::contract::source::FolderRights;
 
     fn folder(id: i64, remote_id: &str, name: &str, role: Option<FolderRole>) -> Folder {
         Folder {
@@ -250,7 +291,37 @@ mod tests {
             remote_id: remote_id.into(),
             name: name.into(),
             role,
+            parent: None,
+            holds_mail: true,
+            hidden: false,
+            order: None,
+            rights: FolderRights::all(),
         }
+    }
+
+    fn inside(parent: i64, folder: Folder) -> Folder {
+        Folder {
+            parent: Some(FolderId(parent)),
+            ..folder
+        }
+    }
+
+    /// The label and the depth of each own Folder.
+    fn own(folders: &[Folder]) -> Vec<(String, usize)> {
+        rows(folders)
+            .into_iter()
+            .skip(MAILBOXES.len())
+            .map(|r| (r.label, r.depth))
+            .collect()
+    }
+
+    /// Folders at the top level with these names, in the order of the sidebar.
+    fn sorted(names: &[&str]) -> Vec<String> {
+        let folders: Vec<Folder> = (1..)
+            .zip(names)
+            .map(|(id, name)| folder(id, name, name, None))
+            .collect();
+        own(&folders).into_iter().map(|(label, _)| label).collect()
     }
 
     #[test]
@@ -277,25 +348,44 @@ mod tests {
         let chosen = folder(2, "Work/Done", "Done", None);
         assert_eq!(
             query(&Mailbox::Archive, Some(AccountId(1)), Some(&chosen)).clauses[0],
-            clause(false, Term::In(FolderRef::Name("Done".into())))
+            clause(false, Term::In(FolderRef::Id(FolderId(2))))
         );
     }
 
     #[test]
-    fn a_folder_lists_by_name_in_its_account() {
-        let q = query(&Mailbox::Folder("Travel".into()), Some(AccountId(2)), None);
+    fn a_folder_lists_by_its_id_in_its_account() {
+        let q = query(&Mailbox::Folder(FolderId(7)), Some(AccountId(2)), None);
         assert_eq!(
             q.clauses,
             [
-                clause(false, Term::In(FolderRef::Name("Travel".into()))),
+                clause(false, Term::In(FolderRef::Id(FolderId(7)))),
                 clause(false, Term::Account(AccountId(2)))
             ]
         );
         assert_eq!(
-            Mailbox::parse("inbox", "Travel"),
-            Some(Mailbox::Folder("Travel".into()))
+            Mailbox::parse("inbox", Some(FolderId(7))),
+            Some(Mailbox::Folder(FolderId(7)))
         );
-        assert_eq!(Mailbox::parse("outbox", ""), None);
+        assert_eq!(Mailbox::parse("outbox", None), None);
+    }
+
+    #[test]
+    fn each_of_two_folders_with_one_name_has_its_own_row_and_number() {
+        let folders = [
+            folder(1, "Work/2026", "2026", None),
+            folder(2, "Home/2026", "2026", None),
+        ];
+        let account = &hyperbox_demo::demo_accounts()[0];
+        let rows = rows(&folders);
+        let own = &rows[MAILBOXES.len()..];
+        assert_eq!(own.len(), 2);
+        for (row, folder) in own.iter().zip(&folders) {
+            assert_eq!(row.folder, Some(folder));
+            assert_eq!(
+                row_query(row, account, &folders).clauses[0],
+                clause(false, Term::In(FolderRef::Id(folder.id)))
+            );
+        }
     }
 
     #[test]
@@ -331,7 +421,7 @@ mod tests {
             folder(1, "INBOX", "Inbox", Some(FolderRole::Inbox)),
             folder(2, "IMPORTANT", "Important", Some(FolderRole::Important)),
             folder(3, "Label_3", "travel", None),
-            folder(4, "Label_4", "Travel/2026", None),
+            inside(3, folder(4, "Label_4", "2026", None)),
             folder(5, "CATEGORY_SOCIAL", "Social", None),
             folder(6, "Label_6", "Legal", None),
             folder(7, "CATEGORY_PROMOTIONS", "Promotions", None),
@@ -361,5 +451,89 @@ mod tests {
         assert_eq!(shown[7].2, Counted::None, "a category has no count");
         assert_eq!(shown[11].1, 1, "a sub-folder is one level in");
         assert_eq!(shown[3].2, Counted::Total, "Drafts counts every thread");
+    }
+
+    #[test]
+    fn a_folder_is_right_under_its_parent_at_every_level() {
+        let folders = [
+            inside(3, folder(1, "a", "Deep", None)),
+            folder(2, "b", "Work", None),
+            inside(2, folder(3, "c", "Clients", None)),
+            folder(4, "d", "Home", None),
+            inside(2, folder(5, "e", "Admin", None)),
+            folder(6, "f", "Work A", None),
+            // Its parent is not in the list.
+            inside(99, folder(7, "g", "Lost", None)),
+        ];
+        let expected = [
+            ("Home", 0),
+            ("Lost", 0),
+            ("Work", 0),
+            ("Admin", 1),
+            ("Clients", 1),
+            ("Deep", 2),
+            ("Work A", 0),
+        ];
+        assert_eq!(own(&folders), expected.map(|(l, d)| (l.to_owned(), d)));
+    }
+
+    #[test]
+    fn a_folder_inside_a_mailbox_is_at_the_top_level_with_its_own_folders() {
+        let folders = [
+            folder(1, "INBOX", "Inbox", Some(FolderRole::Inbox)),
+            inside(1, folder(2, "INBOX.Work", "Work", None)),
+            inside(2, folder(3, "INBOX.Work.2026", "2026", None)),
+        ];
+        assert_eq!(own(&folders), [("Work".into(), 0), ("2026".into(), 1)]);
+    }
+
+    #[test]
+    fn a_slash_in_a_name_is_a_part_of_the_name() {
+        let folders = [
+            folder(1, "In/Out", "In/Out", None),
+            inside(1, folder(2, "x", "/", None)),
+        ];
+        assert_eq!(own(&folders), [("In/Out".into(), 0), ("/".into(), 1)]);
+    }
+
+    #[test]
+    fn names_sort_a_to_z_with_numbers_by_value() {
+        assert_eq!(
+            sorted(&["10", "b", "2", "A", "a", "B", "01", "1"]),
+            ["01", "1", "2", "10", "A", "a", "B", "b"]
+        );
+        assert_eq!(
+            sorted(&["Q10 b", "Q9", "q10 a", "Q", "2026-12", "2026-2"]),
+            ["2026-2", "2026-12", "Q", "Q9", "q10 a", "Q10 b"]
+        );
+        // Special letters come after z, and a number can be longer than any integer type.
+        assert_eq!(
+            sorted(&["ärzte", "Zoo", "Éclair", "École", "_", "-1"]),
+            ["-1", "_", "Zoo", "ärzte", "Éclair", "École"]
+        );
+        let long = "9".repeat(60);
+        assert_eq!(sorted(&[&long, "10"]), ["10", &long]);
+    }
+
+    #[test]
+    fn the_order_of_the_provider_comes_first() {
+        let placed = |id, name: &str, order| Folder {
+            order,
+            ..folder(id, name, name, None)
+        };
+        let folders = [
+            placed(1, "Alpha", None),
+            placed(2, "Zoo", Some(1)),
+            placed(3, "Item 10", Some(7)),
+            placed(4, "Item 2", Some(7)),
+            placed(5, "Bills", Some(2)),
+        ];
+        assert_eq!(
+            own(&folders)
+                .into_iter()
+                .map(|(l, _)| l)
+                .collect::<Vec<_>>(),
+            ["Zoo", "Bills", "Item 2", "Item 10", "Alpha"]
+        );
     }
 }

@@ -222,6 +222,8 @@ pub struct AccountSetupRust {
     run: u64,
     /// Stops the running `find` when a new run starts.
     cancel: Cancel,
+    /// The checked settings, when their server has Gmail's ids.
+    gmail: Option<ImapSettings>,
 }
 
 impl Default for AccountSetupRust {
@@ -233,6 +235,7 @@ impl Default for AccountSetupRust {
             calendar_consent: None,
             run: 0,
             cancel: Cancel::new(),
+            gmail: None,
         }
     }
 }
@@ -532,6 +535,14 @@ impl qobject::AccountSetup {
                     kind: ProblemKind::Certificate(CertificateReason::Other),
                 }),
             };
+            if let Ok(c) = &result {
+                let gmail = c.gmail.then(|| c.settings.clone());
+                let _ = qt.queue(move |mut setup| {
+                    if setup.run == run {
+                        setup.as_mut().rust_mut().gmail = gmail;
+                    }
+                });
+            }
             answer(match result {
                 Ok(c) => json!({
                     "ok": true,
@@ -613,6 +624,7 @@ impl qobject::AccountSetup {
                 return;
             }
         };
+        let gmail = self.gmail.as_ref() == Some(&request.settings);
         let password = secret(password);
         let calendar_password = secret(calendar_password);
         let s = service();
@@ -652,6 +664,7 @@ impl qobject::AccountSetup {
                         password,
                         calendar,
                         certificate,
+                        gmail,
                     )
                     .await
                 }

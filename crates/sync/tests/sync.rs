@@ -229,6 +229,7 @@ async fn the_cursor_restarts_at_most_once_per_sync() {
                 changes: vec![inbox(2)],
                 cursor: SyncCursor("f1".into()),
                 more: true,
+                unopened: Vec::new(),
             }));
         s.pages.push_back(expired());
     }
@@ -478,6 +479,7 @@ async fn a_cut_full_sync_starts_again_from_the_beginning_and_keeps_the_mail() {
             changes: vec![inbox(4)],
             cursor: SyncCursor("c2".into()),
             more: false,
+            unopened: Vec::new(),
         },
     ));
     run_for(60).await;
@@ -554,6 +556,7 @@ async fn opening_and_reopening_sent_preempts_background_and_keeps_saved_mail_thr
             )],
             more: false,
             cursor: SyncCursor("end-of-sent".into()),
+            unopened: Vec::new(),
         })
     };
     for seen in [false, true] {
@@ -600,6 +603,7 @@ async fn server_notification_refreshes_only_while_its_folder_is_open() {
             changes,
             more: false,
             cursor: SyncCursor("done".into()),
+            unopened: Vec::new(),
         })
     };
     fake.script().folder_pages.push_back(page(vec![]));
@@ -652,6 +656,7 @@ async fn the_inbox_is_watched_with_the_open_folder() {
         changes: vec![],
         more: false,
         cursor: SyncCursor("done".into()),
+        unopened: Vec::new(),
     }));
     t.engine.select_folder(t.account, Some("SENT".into()));
     t.engine
@@ -695,6 +700,7 @@ async fn without_many_the_inbox_alone_is_watched() {
         changes: vec![],
         more: false,
         cursor: SyncCursor("done".into()),
+        unopened: Vec::new(),
     }));
     t.engine.select_folder(t.account, Some("SENT".into()));
     t.engine
@@ -722,6 +728,7 @@ async fn an_account_stream_watches_the_inbox_and_syncs_on_a_change() {
         changes: vec![],
         more: false,
         cursor: SyncCursor("done".into()),
+        unopened: Vec::new(),
     }));
     t.engine.select_folder(t.account, Some("SENT".into()));
     t.engine
@@ -790,6 +797,7 @@ async fn warm_open_rechecks_cached_members_before_updating_the_folder() {
         changes: vec![inbox(6)],
         cursor: SyncCursor("end".into()),
         more: false,
+        unopened: Vec::new(),
     }));
     fake.script().rechecked_changes.push(Change::Folders {
         remote_id: "m5".into(),
@@ -977,6 +985,105 @@ async fn server_search_cache_shares_downloads_and_survives_an_offline_restart() 
     );
 }
 
+/// Two Folders of one account can have the same name. A source knows only the name; the hits
+/// belong to the Folder that was open.
+#[tokio::test(start_paused = true)]
+async fn a_server_search_in_a_folder_asks_for_its_name_and_is_kept_for_this_folder_only() {
+    use hyperbox_core::contract::model::FolderId;
+    use hyperbox_core::contract::query::{FolderRef, Term};
+    let mut folders = imap_folders();
+    folders.push(folder("Work/2026", "2026", None));
+    folders.push(folder("Home/2026", "2026", None));
+    let fake = Fake::new(folders);
+    let Change::Summary(mut hit) = fake.summary(7, 7) else {
+        unreachable!()
+    };
+    hit.folders = vec!["Work/2026".into()];
+    fake.script().search_page.push(hit);
+    let t = setup(imap_account(), fake.clone()).await;
+    t.start();
+    run_for(1).await;
+    let work = t.folder_id("Work/2026").await;
+    let home = t.folder_id("Home/2026").await;
+    let words = || Query::default().and(Term::Text("onlyinbody".into()));
+    let within = |folder| words().and(Term::In(folder));
+
+    let (hits, more) = t
+        .engine
+        .search_remote(t.account, &within(FolderRef::Id(work)), 25)
+        .await
+        .unwrap();
+    assert_eq!((hits.len(), more), (1, false));
+    assert_eq!(
+        fake.script().searches,
+        [within(FolderRef::Name("2026".into()))]
+    );
+    let cached = |folder| t.engine.cached_search(t.account, folder);
+    let of_work = within(FolderRef::Id(work));
+    assert_eq!(cached(&of_work).await.unwrap().unwrap().threads, hits);
+    let of_home = within(FolderRef::Id(home));
+    assert_eq!(cached(&of_home).await.unwrap(), None);
+
+    // The account has no such Folder: no mail can match, so there is nothing to ask.
+    let gone = within(FolderRef::Id(FolderId(9_999)));
+    assert_eq!(
+        t.engine.search_remote(t.account, &gone, 25).await.unwrap(),
+        (vec![], false)
+    );
+    assert_eq!(fake.calls("search").len(), 1);
+
+    // Outside one Folder: its name would also leave out the mail of the other one.
+    let mut outside = within(FolderRef::Id(work));
+    outside.clauses.last_mut().unwrap().negated = true;
+    t.engine
+        .search_remote(t.account, &outside, 25)
+        .await
+        .unwrap();
+    assert_eq!(fake.script().searches.last(), Some(&words()));
+}
+
+/// Gmail knows a label only by its complete name, so a source gets the path of the Folder, also
+/// when the person typed only its own name.
+#[tokio::test(start_paused = true)]
+async fn a_server_search_asks_for_the_path_of_a_folder() {
+    use hyperbox_core::contract::query::{FolderRef, Term};
+    let mut folders = gmail_folders();
+    for (id, name, parent) in [
+        ("Label_90", "Work", None),
+        ("Label_91", "Clients", Some("Label_90")),
+        ("Label_92", "2026", Some("Label_90")),
+        ("Label_93", "Home", None),
+        ("Label_94", "2026", Some("Label_93")),
+    ] {
+        let mut label = folder(id, name, None);
+        label.parent = parent.map(str::to_owned);
+        folders.push(label);
+    }
+    let fake = Fake::new(folders);
+    let t = setup(gmail_account(), fake.clone()).await;
+    t.start();
+    run_for(1).await;
+    let clients = t.folder_id("Label_91").await;
+    let name = |name: &str| FolderRef::Name(name.into());
+    for (asked, sent) in [
+        (FolderRef::Id(clients), "Work/Clients"),
+        (name("work/clients"), "Work/Clients"),
+        (name("Clients"), "Work/Clients"),
+        (name("Home/2026"), "Home/2026"),
+        // Two labels, or none: as the person typed it.
+        (name("2026"), "2026"),
+        (name("Receipts/2019"), "Receipts/2019"),
+    ] {
+        let query = |folder| Query::default().and(Term::In(folder));
+        t.engine
+            .search_remote(t.account, &query(asked.clone()), 25)
+            .await
+            .unwrap();
+        let last = fake.script().searches.last().cloned();
+        assert_eq!(last, Some(query(name(sent))), "{asked:?}");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn new_mail_is_a_delivery_after_the_initial_sync_once_across_folder_and_account_reads() {
     use hyperbox_core::contract::source::Changes;
@@ -1021,6 +1128,7 @@ async fn new_mail_is_a_delivery_after_the_initial_sync_once_across_folder_and_ac
         changes,
         cursor: SyncCursor("folder".into()),
         more: false,
+        unopened: Vec::new(),
     }));
     t.engine.select_folder(t.account, Some("INBOX".into()));
     t.engine

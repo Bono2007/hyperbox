@@ -299,7 +299,10 @@ fn step_26_adds_the_list_address_and_keeps_every_message() {
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch(
         "ALTER TABLE messages DROP COLUMN list_post; ALTER TABLE messages DROP COLUMN code;
-         ALTER TABLE threads DROP COLUMN code; PRAGMA user_version = 25;",
+         ALTER TABLE threads DROP COLUMN code; DROP INDEX folders_parent;
+         ALTER TABLE folders DROP COLUMN parent; ALTER TABLE folders DROP COLUMN holds_mail;
+         ALTER TABLE folders DROP COLUMN hidden; ALTER TABLE folders DROP COLUMN position;
+         ALTER TABLE folders DROP COLUMN rights; PRAGMA user_version = 25;",
     )
     .unwrap();
     drop(conn);

@@ -135,6 +135,12 @@ impl Service {
                 }
             }
         };
+        Ok(Some((self.publish_switched(id).await?, changing)))
+    }
+
+    /// Publishes the record that a switch of the engine changed. The caller holds
+    /// `account_changes` since before the switch.
+    pub(super) async fn publish_switched(&self, id: AccountId) -> Result<Account> {
         let account = self
             .engine
             .read(move |s| s.accounts())
@@ -145,7 +151,7 @@ impl Service {
         self.accounts.send_modify(|map| {
             map.insert(id, account.clone());
         });
-        Ok(Some((account, changing)))
+        Ok(account)
     }
 }
 
@@ -205,6 +211,7 @@ mod tests {
                     "pw-ms".into(),
                     None,
                     None,
+                    false,
                 )
                 .await
                 .unwrap();
@@ -217,6 +224,7 @@ mod tests {
                     "pw-other".into(),
                     None,
                     None,
+                    false,
                 )
                 .await
                 .unwrap();

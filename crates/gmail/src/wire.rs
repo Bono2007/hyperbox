@@ -66,6 +66,9 @@ pub struct Label {
     /// `"system"` or `"user"`.
     #[serde(rename = "type", default)]
     pub kind: Option<String>,
+    /// `"labelShow"`, `"labelShowIfUnread"` or `"labelHide"`.
+    #[serde(rename = "labelListVisibility", default)]
+    pub list_visibility: Option<String>,
 }
 
 /// `users.messages.list`.

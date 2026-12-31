@@ -4,11 +4,17 @@
 //! The cursor holds every folder's link and is saved with each page:
 //!
 //! - A round gives each folder's changes since its delta link. A folder with no link yet (the
-//!   first sync, a new folder) starts with all its mail, newest first. At the start of a round
-//!   the folder list is read again: a new folder joins, a gone folder leaves the cursor. A
+//!   first sync, a new folder) starts with all its mail, newest first. A round
+//!   starts with the last folder list (`folders.rs`; the engine reads it before each sync): a
+//!   new folder joins, a gone folder leaves the cursor. A
 //!   folder deleted during a round (a 404 on its delta page, and Graph's `ErrorItemNotFound`
-//!   for the folder itself) leaves the cursor at once, and the call ends with no changes. A
-//!   404 on the page of a folder that is still there is a fault: the page comes again.
+//!   for the folder itself) leaves the cursor at once, and the call ends with no changes.
+//! - One folder never stops the others. When a turn fails for a reason of its folder or of one
+//!   message in it (a refusal, a 404 while the folder is still there, a 5xx that names no
+//!   wait), the call ends with no changes, the folder keeps its link for the next round, and
+//!   `Changes::unopened` names it until a turn works. No connection, a refused sign-in, an app
+//!   the tenant did not approve, a busy Graph and an expired link are about the account, and so
+//!   is each failure of the Inbox: they end the sync.
 //! - One call gives one page of one folder, at most `limit` messages; the folders take turns,
 //!   the Inbox first, so a first sync shows new mail in every folder early. `more` is true
 //!   until every folder of the round has its delta link.
@@ -22,9 +28,9 @@
 //!   is never a blind delete: a move that one folder's page gives before the other's would
 //!   otherwise lose the message.
 //! - Graph can refuse to show that message for good (403 `ErrorAccessDenied`). An error would
-//!   give the same page for ever and stop every folder, so the message leaves the folder that
-//!   reported it and is not deleted. When its new folder gave it before that, it stays there:
-//!   the cursor keeps the folder of the messages the deltas gave last.
+//!   give the same page for ever, so the message leaves the folder that reported it and is not
+//!   deleted. When its new folder gave it before that, it stays there: the cursor keeps the
+//!   folder of the messages the deltas gave last.
 //! - A later round gives a changed message "with at least the updated properties" (Microsoft),
 //!   so an entry can hold the read mark alone. The sync then reads the whole message: a summary
 //!   made from the entry would empty the stored sender, subject and date.
@@ -37,9 +43,9 @@
 //!   the listed folders only.
 //! - The first request of a folder asks for `internetMessageHeaders` (the automated-mail rule
 //!   needs them), which Microsoft does not say delta supports. A 400 to it that is not an
-//!   expiry asks once more without the field, and the cursor keeps "without" for every folder,
-//!   also after a restart: list mail is then not marked automated, but mail syncs. A full sync
-//!   from a new cursor tries the field again.
+//!   expiry asks once more without the field. When that gives a page, the cursor keeps "without"
+//!   for every folder, also after a restart: list mail is then not marked automated, but mail
+//!   syncs. A full sync from a new cursor tries the field again.
 
 use std::collections::{HashMap, HashSet};
 
@@ -135,6 +141,9 @@ struct FolderState {
     /// The newest received time seen in the folder: a later message in a delta of the Inbox
     /// is new mail (`RemoteSummary::arrived`).
     newest: Option<i64>,
+    /// Its last turn failed: `link` is still the page to read.
+    #[serde(default)]
+    unopened: bool,
 }
 
 impl State {
@@ -164,6 +173,19 @@ impl State {
 }
 
 impl FolderState {
+    /// A folder that no round read yet.
+    fn new(id: String) -> Self {
+        Self {
+            id,
+            inbox: false,
+            link: None,
+            pending: true,
+            synced: false,
+            newest: None,
+            unopened: false,
+        }
+    }
+
     /// `link` when it is a delta page of this folder.
     fn page(&self, link: &str) -> Option<Url> {
         api::mail_delta_link(link)
@@ -174,6 +196,19 @@ impl FolderState {
 
 fn expired() -> error::Error {
     contract::Error::CursorExpired("this mail cursor cannot be used: sync from the start".into())
+}
+
+/// An answer about one folder or one message: Graph can still give the others.
+fn of_one_item(err: &error::Error) -> bool {
+    matches!(
+        err,
+        contract::Error::Rejected(_)
+            | contract::Error::NotFound(_)
+            | contract::Error::Server {
+                retry_after: None,
+                ..
+            }
+    )
 }
 
 /// What Graph said last of one id in a page.
@@ -202,13 +237,41 @@ impl GraphMail {
         if state.next().is_none() {
             self.start_round(&mut state).await?;
         }
-        let Some(i) = state.next() else {
-            return Ok(Changes {
-                changes: Vec::new(),
-                cursor: state.cursor(),
-                more: false,
-            });
-        };
+        let mut changes = Vec::new();
+        if let Some(i) = state.next() {
+            // A turn that fails leaves nothing of itself in the cursor.
+            let mut after = state.clone();
+            match self.turn(&mut after, i, limit).await {
+                Ok(given) => {
+                    state = after;
+                    changes = given;
+                }
+                Err(err) if !state.folders[i].inbox && of_one_item(&err) => {
+                    let folder = &mut state.folders[i];
+                    if !folder.unopened {
+                        log::warn!("Microsoft Graph did not give the mail of one folder: {err}");
+                    }
+                    folder.unopened = true;
+                    folder.pending = false;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(Changes {
+            changes,
+            more: state.next().is_some(),
+            cursor: state.cursor(),
+            unopened: state
+                .folders
+                .iter()
+                .filter(|f| f.unopened)
+                .map(|f| f.id.clone())
+                .collect(),
+        })
+    }
+
+    /// The turn of folder `i`: one page of its changes.
+    async fn turn(&self, state: &mut State, i: usize, limit: usize) -> Result<Vec<Change>> {
         let mut page_size = PAGE_SIZE
             .min(u32::try_from(limit).unwrap_or(u32::MAX))
             .max(1);
@@ -217,25 +280,18 @@ impl GraphMail {
             Some(link) => folder.page(link).ok_or_else(expired)?,
             None => self.first_link(&folder.id, !state.no_headers),
         };
-        let (url, body) = self.page(&mut state, i, url, &mut page_size).await;
-        let folder = &state.folders[i];
-        let body = match body {
+        let (url, body) = match self.page(state, i, url, &mut page_size).await {
             // The folder was deleted after the round listed it: it leaves the cursor, and the
             // engine's next folder refresh removes it from the store. The next round lists
-            // the folders again. A 404 on a folder that is still there (a fault of Graph)
-            // keeps its link: the page comes again.
-            Err(contract::Error::NotFound(_)) if self.folder_gone(&folder.id).await? => {
+            // the folders again.
+            Err(contract::Error::NotFound(_)) if self.folder_gone(&state.folders[i].id).await? => {
                 state.folders.remove(i);
                 state.turn = i;
-                return Ok(Changes {
-                    changes: Vec::new(),
-                    more: state.next().is_some(),
-                    cursor: state.cursor(),
-                });
+                return Ok(Vec::new());
             }
-            body => body?,
+            page => page?,
         };
-        let link = link(folder, &body)?;
+        let link = link(&state.folders[i], &body)?;
         if matches!(&link, Link::Next(next) if *next == url) {
             return Err(error::link_loop());
         }
@@ -279,52 +335,56 @@ impl GraphMail {
                 folder.synced = true;
             }
         }
+        folder.unopened = false;
         state.turn = i + 1;
-        Ok(Changes {
-            changes,
-            more: state.next().is_some(),
-            cursor: state.cursor(),
-        })
+        Ok(changes)
     }
 
     /// The page at `url` of folder `i`, and the URL it came from. On the folder's first
     /// request a 400 that is not an expiry asks again without the header list, and `state`
-    /// keeps that.
+    /// keeps that when it gives a page.
     async fn page(
         &self,
         state: &mut State,
         i: usize,
         url: Url,
         page_size: &mut u32,
-    ) -> (Url, Result<Value>) {
-        if state.folders[i].link.is_some() || state.no_headers {
-            let body = self.api.delta_body(&url, page_size).await;
-            return (url, body);
-        }
-        let answer = match self.api.delta_page(&url, page_size).await {
-            Ok(Ok(body)) => return (url, Ok(body)),
-            Ok(Err(answer)) => answer,
-            Err(err) => return (url, Err(err)),
+    ) -> Result<(Url, Value)> {
+        let folder = &state.folders[i];
+        let asked = if folder.inbox {
+            Asked::Delta
+        } else {
+            Asked::Folder
         };
-        let err = self.api.failure(&answer, Asked::Delta).await;
-        let refused = answer.status == reqwest::StatusCode::BAD_REQUEST
+        let answer = match self.api.delta_page(&url, page_size).await? {
+            Ok(body) => return Ok((url, body)),
+            Err(answer) => answer,
+        };
+        let err = self.api.failure(&answer, asked).await;
+        let headers_refused = folder.link.is_none()
+            && !state.no_headers
+            && answer.status == StatusCode::BAD_REQUEST
             && matches!(err, contract::Error::Rejected(_));
-        if !refused {
-            return (url, Err(err));
+        if !headers_refused {
+            return Err(err);
         }
-        log::warn!(
-            "Microsoft Graph refused the header list on a mail delta: \
-             mail syncs without it, and list mail is not marked automated"
-        );
-        state.no_headers = true;
-        let url = self.first_link(&state.folders[i].id, false);
-        let body = self.api.delta_body(&url, page_size).await;
-        (url, body)
+        let url = self.first_link(&folder.id, false);
+        match self.api.delta_page(&url, page_size).await? {
+            Ok(body) => {
+                log::warn!(
+                    "Microsoft Graph refused the header list on a mail delta: \
+                     mail syncs without it, and list mail is not marked automated"
+                );
+                state.no_headers = true;
+                Ok((url, body))
+            }
+            Err(answer) => Err(self.api.failure(&answer, asked).await),
+        }
     }
 
-    /// A new round: the folder list again, every folder pending, the Inbox first.
+    /// A new round: the last folder list, every folder pending, the Inbox first.
     async fn start_round(&self, state: &mut State) -> Result<()> {
-        let listed = self.list_folders().await?;
+        let listed = self.last_folders().await?;
         let mut old: HashMap<String, FolderState> =
             state.folders.drain(..).map(|f| (f.id.clone(), f)).collect();
         state.tag = CURSOR_TAG.into();
@@ -333,14 +393,9 @@ impl GraphMail {
             .into_iter()
             .map(|f| {
                 let inbox = f.role == Some(contract::model::FolderRole::Inbox);
-                let mut folder = old.remove(&f.remote_id).unwrap_or(FolderState {
-                    id: f.remote_id,
-                    inbox,
-                    link: None,
-                    pending: true,
-                    synced: false,
-                    newest: None,
-                });
+                let mut folder = old
+                    .remove(&f.remote_id)
+                    .unwrap_or_else(|| FolderState::new(f.remote_id));
                 folder.inbox = inbox;
                 folder.pending = true;
                 folder
@@ -378,6 +433,7 @@ impl GraphMail {
                 changes: Vec::new(),
                 cursor: from.cloned().unwrap_or(SyncCursor(String::new())),
                 more: false,
+                unopened: Vec::new(),
             });
         };
         let first = |before: i64| {
@@ -417,7 +473,7 @@ impl GraphMail {
         };
         let body = self.api.json(&Request::get(url, Asked::Read)).await?;
         let listed: HashSet<String> = self
-            .list_folders()
+            .last_folders()
             .await?
             .into_iter()
             .map(|f| f.remote_id)
@@ -447,6 +503,7 @@ impl GraphMail {
             changes,
             cursor: SyncCursor(serde_json::to_string(&state).expect("the cursor is plain JSON")),
             more,
+            unopened: Vec::new(),
         })
     }
 
@@ -516,6 +573,7 @@ impl GraphMail {
             changes,
             cursor: SyncCursor(serde_json::to_string(&state).expect("the cursor is plain JSON")),
             more,
+            unopened: Vec::new(),
         })
     }
 
@@ -590,43 +648,61 @@ impl GraphMail {
     pub(crate) async fn recheck(&self, ids: &[String]) -> Result<Vec<Change>> {
         let mut changes = Vec::new();
         for id in ids {
-            let mut url = self.api.url(&["me", "messages", id]);
-            url.query_pairs_mut()
-                .append_pair("$select", "id,parentFolderId,isRead,isDraft,flag");
-            let request = Request {
-                lane: Lane::Now,
-                ..Request::get(url, Asked::Read)
-            };
-            let answer = self.api.send(&request).await?;
-            if error::is_item_not_found(answer.status, &answer.body) {
-                changes.push(Change::Deleted {
-                    remote_id: id.clone(),
-                });
-                continue;
-            }
-            if answer.status == StatusCode::NOT_FOUND {
-                return Err(error::message_missing());
-            }
-            if !answer.is_success() {
-                return Err(self.api.failure(&answer, Asked::Read).await);
-            }
-            let message: Message =
-                serde_json::from_slice(&answer.body).map_err(|_| error::unreadable())?;
-            let folder = message
-                .parent_folder_id
-                .as_deref()
-                .ok_or_else(error::unreadable)?
-                .to_owned();
-            changes.push(Change::Flags {
-                remote_id: id.clone(),
-                flags: message.flags(),
-            });
-            changes.push(Change::Folders {
-                remote_id: id.clone(),
-                folders: vec![folder],
-            });
+            changes.extend(self.state_of(id, Asked::Read).await?);
         }
         Ok(changes)
+    }
+
+    /// Confirms the state of messages after a refused action (`MailSource::recheck_actions`).
+    /// A sync starts with it, so a message that Graph does not show now is left out and comes
+    /// again at the next sync: an error would hold back the mail of every folder.
+    pub(crate) async fn recheck_refused(&self, ids: &[String]) -> Result<Vec<Change>> {
+        let mut changes = Vec::new();
+        for id in ids {
+            match self.state_of(id, Asked::Item).await {
+                Ok(state) => changes.extend(state),
+                Err(err) if of_one_item(&err) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(changes)
+    }
+
+    /// The marks of the message `id` and the folder it is in now, or `Deleted`.
+    async fn state_of(&self, id: &str, asked: Asked) -> Result<Vec<Change>> {
+        let mut url = self.api.url(&["me", "messages", id]);
+        url.query_pairs_mut()
+            .append_pair("$select", "id,parentFolderId,isRead,isDraft,flag");
+        let request = Request {
+            lane: Lane::Now,
+            ..Request::get(url, asked)
+        };
+        let answer = self.api.send(&request).await?;
+        if error::is_item_not_found(answer.status, &answer.body) {
+            return Ok(vec![Change::Deleted {
+                remote_id: id.into(),
+            }]);
+        }
+        if answer.status == StatusCode::NOT_FOUND {
+            return Err(error::message_missing());
+        }
+        if !answer.is_success() {
+            return Err(self.api.failure(&answer, asked).await);
+        }
+        let message: Message =
+            serde_json::from_slice(&answer.body).map_err(|_| error::unreadable())?;
+        let flags = message.flags();
+        let folder = message.parent_folder_id.ok_or_else(error::unreadable)?;
+        Ok(vec![
+            Change::Flags {
+                remote_id: id.into(),
+                flags,
+            },
+            Change::Folders {
+                remote_id: id.into(),
+                folders: vec![folder],
+            },
+        ])
     }
 
     /// Graph has the folder `id` no more: a 404 `ErrorItemNotFound` on the folder itself.
@@ -796,6 +872,7 @@ mod tests {
                 pending: false,
                 synced: true,
                 newest: None,
+                unopened: true,
             }],
             turn: 0,
             no_headers: false,
@@ -828,19 +905,17 @@ mod tests {
     }
 
     #[test]
-    fn a_cursor_from_before_it_kept_where_messages_are_is_still_read() {
-        let mut old: Value = serde_json::from_str(
-            &State {
-                tag: CURSOR_TAG.into(),
-                ..State::default()
-            }
-            .cursor()
-            .0,
-        )
-        .unwrap();
+    fn a_cursor_of_an_older_version_is_still_read() {
+        let state = State {
+            tag: CURSOR_TAG.into(),
+            folders: vec![FolderState::new("f".into())],
+            ..State::default()
+        };
+        let mut old: Value = serde_json::from_str(&state.cursor().0).unwrap();
         old.as_object_mut().unwrap().remove("given").unwrap();
-        let state = State::read(&SyncCursor(old.to_string())).unwrap();
-        assert_eq!(state.given, Given::default());
+        let folder = old["folders"][0].as_object_mut().unwrap();
+        folder.remove("unopened").unwrap();
+        assert_eq!(State::read(&SyncCursor(old.to_string())).unwrap(), state);
     }
 
     #[test]
@@ -881,14 +956,7 @@ mod tests {
             seed ^= seed << 17;
             seed
         };
-        let folder = FolderState {
-            id: "f".into(),
-            inbox: true,
-            link: None,
-            pending: true,
-            synced: false,
-            newest: None,
-        };
+        let folder = FolderState::new("f".into());
         let noise = b"{}[]\",:0nul\\\x00\xff\xc3 trueidvalue@removed";
         for round in 0..20_000 {
             let mut bytes = good.clone();

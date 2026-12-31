@@ -163,12 +163,36 @@ impl Api {
     /// One request, and once more with a new token after a 401. Every whole answer is `Ok`
     /// whatever its status, except a 401 after the refresh and a busy answer.
     pub(crate) async fn send(&self, request: &Request) -> Result<Answer> {
+        Ok(self.send_row(request, 1, |_| Ok(None)).await?.0)
+    }
+
+    /// A look and, right after it, the change that `next` makes of its body: the answers to
+    /// both. `next` sees only a good answer; without a change the second answer is `None`.
+    ///
+    /// Graph has no condition for such a change, so nothing waits between the two: the units,
+    /// the slot and the token of both are there before the look.
+    pub(crate) async fn look_then(
+        &self,
+        look: &Request,
+        next: impl Fn(&[u8]) -> Result<Option<Request>>,
+    ) -> Result<(Answer, Option<Answer>)> {
+        self.send_row(look, 2, next).await
+    }
+
+    /// `first` and then what `next` makes of it, `units` requests in all. After a 401 they
+    /// start again with a new token.
+    async fn send_row(
+        &self,
+        first: &Request,
+        units: u32,
+        next: impl Fn(&[u8]) -> Result<Option<Request>>,
+    ) -> Result<(Answer, Option<Answer>)> {
         let pass = self.gate.pass().await;
         let mut token = self.token.access_token().await?;
         for attempt in 0..2 {
-            let answer = self.attempt(request, &token).await?;
-            if !answer.refresh {
-                return Ok(answer);
+            let answers = self.attempt(first, units, &next, &token).await?;
+            if !answers.1.as_ref().unwrap_or(&answers.0).refresh {
+                return Ok(answers);
             }
             if attempt == 0 {
                 token = self
@@ -251,13 +275,30 @@ impl Api {
         }
     }
 
-    async fn attempt(&self, request: &Request, token: &str) -> Result<Answer> {
-        self.http.limiter().take(1, request.lane).await;
+    async fn attempt(
+        &self,
+        first: &Request,
+        units: u32,
+        next: &impl Fn(&[u8]) -> Result<Option<Request>>,
+        token: &str,
+    ) -> Result<(Answer, Option<Answer>)> {
+        self.http.limiter().take(units, first.lane).await;
         let _slot = self
             .slots
             .acquire()
             .await
             .expect("the semaphore stays open");
+        let answer = self.request(first, token).await?;
+        if answer.is_success()
+            && let Some(change) = next(&answer.body)?
+        {
+            let changed = self.request(&change, token).await?;
+            return Ok((answer, Some(changed)));
+        }
+        Ok((answer, None))
+    }
+
+    async fn request(&self, request: &Request, token: &str) -> Result<Answer> {
         let mut prefer = String::from(r#"IdType="ImmutableId", outlook.timezone="UTC""#);
         if matches!(request.asked, Asked::Delta | Asked::Item) {
             prefer.push_str(r#", outlook.body-content-type="text""#);
@@ -686,5 +727,47 @@ mod tests {
 
         assert!(matches!(&err, Error::Invalid(_)), "{err:?}");
         assert!(listener.accept().is_err(), "a connection was made");
+    }
+
+    #[tokio::test]
+    async fn nothing_waits_between_a_look_and_its_change() {
+        use std::pin::pin;
+        use std::task::{Context, Waker};
+        use std::time::Duration;
+
+        use hyperbox_conformance::gmail::FakeToken;
+        use hyperbox_conformance::graph_mail::{FakeGraphMail, TOKEN, TRASH};
+        use tokio::time::{Instant, timeout};
+
+        let fake = FakeGraphMail::start().await;
+        fake.deliver(TRASH, "m1", "Hello", "2026-11-20T09:00:00Z");
+        let limit = MailboxLimit::new();
+        let route = Some(Url::parse(&fake.uri()).unwrap());
+        let api = Api::new(FakeToken::new(TOKEN), route, &limit).unwrap();
+        let look = Request::get(api.url(&["me", "messages", "m1"]), Asked::Write);
+        let folder = ["me", "mailFolders", TRASH];
+
+        // Right after the look, a hold of the mailbox starts and its other slots are taken.
+        let change = |_: &[u8]| {
+            let hold = pin!(
+                limit
+                    .limiter
+                    .throttle(Instant::now() + Duration::from_secs(60))
+            );
+            let held = hold.poll(&mut Context::from_waker(Waker::noop()));
+            assert!(held.is_ready());
+            let others = limit.slots.try_acquire_many(IN_FLIGHT as u32 - 1);
+            others.unwrap().forget();
+            let url = api.url(&[&folder[..], &["messages", "m1", "permanentDelete"]].concat());
+            Ok(Some(Request {
+                body: Some(Body::Empty),
+                ..Request::write(Method::POST, url, None)
+            }))
+        };
+        let answers = timeout(Duration::from_secs(5), api.look_then(&look, change)).await;
+
+        let (seen, changed) = answers.expect("no wait").unwrap();
+        assert!(seen.is_success() && changed.unwrap().is_success());
+        assert!(fake.state().messages["m1"].deleted);
     }
 }

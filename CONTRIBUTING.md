@@ -54,7 +54,7 @@ You need Rust 1.89 or later, Qt 6 with Qt Quick, Qt Multimedia (it plays attachm
 
 ```sh
 sudo pacman -S --needed base-devel git clang rustup sqlite \
-    qt6-base qt6-declarative qt6-shadertools qt6-svg qt6-multimedia
+    qt6-base qt6-declarative qt6-shadertools qt6-svg qt6-multimedia qt6-tools
 rustup default stable
 ```
 
@@ -142,6 +142,19 @@ Google and Microsoft sign-in need an OAuth client. The release packages have one
 | Microsoft | `microsoft.env` | `HYPERBOX_MICROSOFT_CLIENT_ID` |
 
 Make a "Desktop app" client in your own Google Cloud project (enable the Gmail API and the Google Calendar API), or a public client in Microsoft Entra. Accounts with an app password need no client.
+
+## Translate Hyperbox
+
+Each language is one file, `crates/app/i18n/hyperbox_<language>.ts` ([ADR 0032](docs/adr/0032-translations.md)). Edit it in [Qt Linguist](https://doc.qt.io/qt-6/linguist-translators.html) (it comes with `qt6-tools`) or in a text editor. A text without a translation shows in English, so a part of a language is welcome too.
+
+```sh
+python3 tools/i18n.py update fr   # start a language, or add the new texts to it
+python3 tools/i18n.py stats       # how much is done
+python3 tools/i18n.py check       # CI runs this one
+HYPERBOX_LANG=fr python3 tools/hb.py run
+```
+
+A pull request that adds a text to the app needs no translation: write it in English with `qsTr("…")`.
 
 ## Architecture
 

@@ -17,6 +17,8 @@
 //!    Message ("left") is re-keyed when the sync brings a Message with its Message-ID
 //!    ([`rekey_left`]), before the save, so its body stays. The sweep at the end of the full
 //!    sync removes only the rows that it did not see: a failed match alone removes nothing.
+//!
+//! [`gmail`] uses the same switch for an Account that stays on IMAP and gets Gmail's ids.
 
 use std::collections::{HashMap, HashSet};
 
@@ -30,6 +32,8 @@ use rusqlite::{OptionalExtension, params};
 use crate::db::State;
 use crate::queue::{Db, Queue, json, parse};
 use crate::{Engine, Event};
+
+pub(crate) mod gmail;
 
 /// Version 10 of the queue file.
 pub(crate) const SCHEMA: &str = "
@@ -85,13 +89,12 @@ pub trait KeyListing: Send + Sync {
     fn keys<'a>(&'a self, from: Option<&'a str>) -> BoxFuture<'a, Result<KeyPage>>;
 }
 
-/// What [`Engine::switch_to_graph`] did.
+/// What a switch did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Switched {
-    /// The Account is on Graph: start its Graph session.
+    /// The stored mail has its new ids: start the session that uses them.
     Done,
-    /// IMAP still has this work for the Account; the loop is stopped: start its IMAP session
-    /// again and try later.
+    /// The old session still has this work for the Account, and its loop runs as before: try later.
     Waits(&'static str),
 }
 
@@ -135,33 +138,54 @@ impl Engine {
     /// Moves the listed Account to Graph (module docs). `Error::Invalid` before the listing is
     /// done. On `Waits` and on an error the Account stays on IMAP, and its loop runs as before.
     pub async fn switch_to_graph(&self, account: AccountId) -> Result<Switched> {
+        let ready = move |s: &State| ready(s, account);
+        let nothing = std::future::ready(Ok(()));
+        self.switch(account, ready, nothing, ready, move |s| plan(s, account))
+            .await
+    }
+
+    /// Stops the loop when `before` names no work, waits for `last`, and when `ready` names none
+    /// either (work can come while the loop stops), saves the plan and does its store steps.
+    async fn switch(
+        &self,
+        account: AccountId,
+        before: impl FnOnce(&State) -> Result<Option<&'static str>> + Send + 'static,
+        last: impl Future<Output = Result<()>>,
+        ready: impl FnOnce(&State) -> Result<Option<&'static str>> + Send + 'static,
+        plan: impl FnOnce(&mut State) -> Result<()> + Send + 'static,
+    ) -> Result<Switched> {
         let db = &self.inner.db;
-        if let Some(waits) = db.call(move |s| ready(s, account)).await? {
+        if let Some(waits) = db.call(move |s| before(s)).await? {
             return Ok(Switched::Waits(waits));
         }
+        let selected = self.selected_folder(account);
         let started = self.stop_loop(account).await;
-        let switched = db
-            .call(move |s| {
-                // Work queued while the loop stopped.
-                if let Some(waits) = ready(s, account)? {
-                    return Ok(Switched::Waits(waits));
-                }
-                plan(s, account)?;
-                finish(s, account)?;
-                Ok(Switched::Done)
-            })
-            .await;
+        let switched = match last.await {
+            Ok(()) => {
+                db.call(move |s| {
+                    if let Some(waits) = ready(s)? {
+                        return Ok(Switched::Waits(waits));
+                    }
+                    plan(s)?;
+                    finish(s, account)?;
+                    Ok(Switched::Done)
+                })
+                .await
+            }
+            Err(e) => Err(e),
+        };
         match switched {
             Ok(Switched::Done) => {
                 self.emit(Event::ThreadsChanged { account });
                 self.emit(Event::DraftsChanged { account });
             }
-            // A stop of a cut switch is finished by `Engine::open`: the IMAP loop must not
+            // A stop of a cut switch is finished by `Engine::open`: the old loop must not
             // start on a half-moved store.
             Err(_) if switching(db, account).await => {}
             _ => {
                 if let Some((session, poll)) = started {
                     self.start(account, session, poll)?;
+                    self.select_folder(account, selected);
                 }
             }
         }
@@ -280,6 +304,11 @@ fn ready(s: &State, account: AccountId) -> Result<Option<&'static str>> {
             ));
         }
     }
+    work(s, account)
+}
+
+/// The work of the old session that has to be done with the old ids.
+fn work(s: &State, account: AccountId) -> Result<Option<&'static str>> {
     let has = |sql: &str| -> Result<bool> {
         s.queue
             .conn
@@ -385,8 +414,35 @@ fn plan(s: &mut State, account: AccountId) -> Result<()> {
     tx.commit().db()
 }
 
-/// The store steps of a saved plan. Each one is safe to do again after a stop.
+/// The store steps of a saved plan, then the end of the switch. Each one is safe to do again
+/// after a stop.
 fn finish(s: &mut State, account: AccountId) -> Result<()> {
+    let to_gmail: bool = s
+        .queue
+        .conn
+        .query_row(
+            "SELECT gmail FROM moves WHERE account = ? AND state = 'switching'",
+            [account.0],
+            |r| r.get(0),
+        )
+        .db()?;
+    if to_gmail {
+        gmail::finish(s, account)?;
+    } else {
+        finish_graph(s, account)?;
+    }
+    let tx = s.queue.conn.transaction().db()?;
+    tx.execute("DELETE FROM moves WHERE account = ?", [account.0])
+        .db()?;
+    tx.execute(
+        "DELETE FROM move_plan WHERE account = ? AND new IS NOT NULL",
+        [account.0],
+    )
+    .db()?;
+    tx.commit().db()
+}
+
+fn finish_graph(s: &mut State, account: AccountId) -> Result<()> {
     let folders: Vec<RemoteFolder> = s
         .queue
         .conn
@@ -433,19 +489,10 @@ fn finish(s: &mut State, account: AccountId) -> Result<()> {
     record.mail = ServiceConfig::new(MailBackend::Graph, credential.clone());
     record.submit = ServiceConfig::new(SubmitBackend::Graph, credential);
     s.store.update_account(&record)?;
-    stepped(&mut done)?;
-    let tx = s.queue.conn.transaction().db()?;
-    tx.execute("DELETE FROM moves WHERE account = ?", [account.0])
-        .db()?;
-    tx.execute(
-        "DELETE FROM move_plan WHERE account = ? AND new IS NOT NULL",
-        [account.0],
-    )
-    .db()?;
-    tx.commit().db()
+    stepped(&mut done)
 }
 
-/// Counts a store step of [`finish`]; a test cuts the switch after one (`tests.rs`).
+/// Counts a store step of a switch; a test cuts the switch after one (`tests.rs`).
 fn stepped(done: &mut usize) -> Result<()> {
     *done += 1;
     #[cfg(test)]

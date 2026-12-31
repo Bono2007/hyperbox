@@ -42,6 +42,12 @@ _Avoid_: Label, tag, mailbox, category
 
 A Thread appears in a Folder when any of its Messages is in that Folder.
 
+**Parent**:
+The Folder that a Folder is inside. A Folder without one is at the top level.
+
+**Path**:
+The names of the Folders from the top down to a Folder, joined with `/` ("Work/Clients"). On Gmail it is the complete name of the label. The name of a Folder is only its last part.
+
 ### Sending
 
 **Draft**:

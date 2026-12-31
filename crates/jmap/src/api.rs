@@ -179,30 +179,29 @@ impl Api {
         let mut rest = calls;
         while !rest.is_empty() {
             let (body, taken) = batch(rest, &session)?;
-            let answer = self
-                .send(
-                    Method::POST,
-                    &session.api,
-                    Some(Body::json(body)),
-                    ANSWER_LIMIT,
-                    session.limits.concurrent,
-                    lane,
-                    Purpose::Read,
-                )
-                .await?;
-            let answer = self.success(answer).await?;
-            let answered: Answered =
-                serde_json::from_slice(&answer).map_err(|_| error::unreadable())?;
-            if answered.session_state.as_deref() != Some(session.state.as_str()) {
-                // The session changed: the next call reads it again.
-                *self.session.lock().unwrap_or_else(PoisonError::into_inner) = None;
-            }
+            let answered = self.exchange(&session, body, lane, Purpose::Read).await?;
             for (index, call) in rest[..taken].iter().enumerate() {
                 out.push(response(&answered, call, &call_id(index), &self.session)?);
             }
             rest = &rest[taken..];
         }
         Ok(out)
+    }
+
+    /// The arguments of one `/set` call with `ifInState` (RFC 8620 §5.3). `None`: the server has
+    /// another state now, so it changed nothing.
+    pub(crate) async fn set_in_state(&self, call: Call, lane: Lane) -> Result<Option<Value>> {
+        let session = self.session_in(lane).await?;
+        let (body, _) = batch(std::slice::from_ref(&call), &session)?;
+        let answered = self.exchange(&session, body, lane, Purpose::Read).await?;
+        let id = call_id(0);
+        let other_state = |(name, args, of): &(String, Value, String)| {
+            name == "error" && *of == id && args["type"] == "stateMismatch"
+        };
+        if answered.method_responses.iter().any(other_state) {
+            return Ok(None);
+        }
+        response(&answered, &call, &id, &self.session).map(Some)
     }
 
     /// Each call's arguments, in order, from one request that sends mail: the calls may refer
@@ -227,6 +226,32 @@ impl Api {
         if taken < calls.len() {
             return Err(error::call_too_large());
         }
+        let answered = self.exchange(&session, body, lane, purpose).await?;
+        let sent = purpose == Purpose::Send;
+        calls
+            .iter()
+            .enumerate()
+            .map(|(index, call)| {
+                match response(&answered, call, &call_id(index), &self.session) {
+                    // After `serverFail` or `serverPartialFail` the server's state is undefined
+                    // (RFC 8620 §3.6.2): the submission may have gone, so it is never retried.
+                    Err(Error::Server { .. }) if sent && call.name == "EmailSubmission/set" => {
+                        Err(Error::SendUnconfirmed)
+                    }
+                    answer => answer,
+                }
+            })
+            .collect()
+    }
+
+    /// One request with the method calls of `body`, and the server's answer to them.
+    async fn exchange(
+        &self,
+        session: &Session,
+        body: String,
+        lane: Lane,
+        purpose: Purpose,
+    ) -> Result<Answered> {
         let answer = self
             .send(
                 Method::POST,
@@ -251,22 +276,10 @@ impl Api {
             }
         })?;
         if answered.session_state.as_deref() != Some(session.state.as_str()) {
+            // The session changed: the next call reads it again.
             *self.session.lock().unwrap_or_else(PoisonError::into_inner) = None;
         }
-        calls
-            .iter()
-            .enumerate()
-            .map(|(index, call)| {
-                match response(&answered, call, &call_id(index), &self.session) {
-                    // After `serverFail` or `serverPartialFail` the server's state is undefined
-                    // (RFC 8620 §3.6.2): the submission may have gone, so it is never retried.
-                    Err(Error::Server { .. }) if sent && call.name == "EmailSubmission/set" => {
-                        Err(Error::SendUnconfirmed)
-                    }
-                    answer => answer,
-                }
-            })
-            .collect()
+        Ok(answered)
     }
 
     /// Uploads `body` (RFC 8620 §6.1) and gives its blob id.

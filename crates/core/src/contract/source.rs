@@ -8,13 +8,81 @@ use super::BoxFuture;
 use super::Result;
 use super::model::{FlagChanges, Flags, FolderRole, Timestamp};
 
-/// A Folder as the server lists it.
+/// A Folder as the server lists it. The sync engine keeps a list on disk while an Account moves
+/// to another backend, and a list of an older version has only the first three values.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteFolder {
     /// The IMAP mailbox path, or the Gmail label id.
     pub remote_id: String,
+    /// Its own name, without the names of the Folders above it.
     pub name: String,
     pub role: Option<FolderRole>,
+    /// The `remote_id` of the Folder that it is in; `None` at the top level.
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// `false`: it only has Folders inside, and no Message can be in it.
+    #[serde(default = "yes")]
+    pub holds_mail: bool,
+    /// The user hid it at the provider.
+    #[serde(default)]
+    pub hidden: bool,
+    /// Its place among the Folders of the same parent, the lowest first; `None` when the
+    /// provider gives no order.
+    #[serde(default)]
+    pub order: Option<u32>,
+    #[serde(default = "FolderRights::all")]
+    pub rights: FolderRights,
+}
+
+impl RemoteFolder {
+    /// A plain Folder: at the top level, with mail, not hidden, in no order of the provider,
+    /// and the user may do everything in it.
+    pub fn new(
+        remote_id: impl Into<String>,
+        name: impl Into<String>,
+        role: Option<FolderRole>,
+    ) -> Self {
+        RemoteFolder {
+            remote_id: remote_id.into(),
+            name: name.into(),
+            role,
+            parent: None,
+            holds_mail: true,
+            hidden: false,
+            order: None,
+            rights: FolderRights::all(),
+        }
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// What the user may do in a Folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderRights {
+    /// Put a Message in it.
+    pub add_mail: bool,
+    /// Take a Message out of it.
+    pub remove_mail: bool,
+    /// Make a Folder in it.
+    pub add_folder: bool,
+    /// Give it another name or another parent.
+    pub rename: bool,
+    pub delete: bool,
+}
+
+impl FolderRights {
+    pub const fn all() -> Self {
+        FolderRights {
+            add_mail: true,
+            remove_mail: true,
+            add_folder: true,
+            rename: true,
+            delete: true,
+        }
+    }
 }
 
 /// A Message as the server gives it.
@@ -128,6 +196,13 @@ pub struct Changes {
     pub cursor: SyncCursor,
     /// More changes are waiting: call [`MailSource::sync`] again with `cursor`.
     pub more: bool,
+    /// Folders that the server lists and that did not open: keep their stored mail (contract
+    /// v21). The page that ends a sync (`more` is false) names every folder that the sync did
+    /// not read, and the next sync tries each of them again. A folder page names the folders
+    /// that were never read, when its changes cannot say what they hold. A change can still
+    /// name an unopened folder: the source can know from elsewhere that a Message is there.
+    #[serde(default)]
+    pub unopened: Vec<String>,
 }
 
 /// What the app asks the server to do. The store has already done it locally (local-first).
@@ -145,10 +220,13 @@ pub enum Action {
     },
     /// To the trash; the server decides when it is gone.
     Trash { remote_id: String },
+    /// Gone for good, with no Undo (contract v23). Only while the Message is in the trash or in
+    /// Spam on the server: the source looks just before it deletes.
+    Delete { remote_id: String },
 }
 
-/// The Message's id after an [`Action`] (contract v13, docs/adr/0016 D3). It replaces the
-/// `Option<String>` of [`MailSource::apply`], where `None` meant two things.
+/// The Message's id after an [`Action`] (contract v13, docs/adr/0016 D3; `Gone`: contract v23).
+/// It replaces the `Option<String>` of [`MailSource::apply`], where `None` meant two things.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Applied {
     /// The id did not change.
@@ -158,6 +236,9 @@ pub enum Applied {
     /// The backend cannot name the new id, or the server had already moved the Message; the
     /// engine holds the header until the next sync matches it again by Message-ID.
     Unknown,
+    /// The server has no Message with this id any more: an [`Action::Delete`] deleted it, or it
+    /// was gone before. A copy in another mailbox has an id of its own, and a sync brings it.
+    Gone,
 }
 
 /// Logical Gmail Archive. The API has no label for mail outside the five standard mailboxes.
@@ -169,11 +250,13 @@ pub const CALENDAR_PUSH: &str = "\0hyperbox:calendar";
 
 pub use super::draft::DraftMirror;
 
-/// Who waits for a transfer (contract v11).
+/// Who waits for a transfer (contract v11) or for a change (`Bulk`: contract v26).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Priority {
     /// A person waits: preview, save, open, copy or drag.
     Now,
+    /// A large job that takes turns with the sync.
+    Bulk,
     /// A download ahead of need: the lowest priority, below sync and body downloads.
     Background,
 }
@@ -428,6 +511,7 @@ pub trait MailSource: Send + Sync {
                 changes: Vec::new(),
                 cursor: from.cloned().unwrap_or(SyncCursor(String::new())),
                 more: false,
+                unopened: Vec::new(),
             })
         })
     }
@@ -439,7 +523,30 @@ pub trait MailSource: Send + Sync {
     /// without COPYUID) or the server had already moved the Message (a move or trash of a
     /// mailbox UID that is gone): the engine holds the Message's later actions, with its
     /// Message-ID header, until a sync finds it again.
+    ///
+    /// An [`Action::Delete`] never deletes a Message that left the trash and Spam. A copy in
+    /// another folder stays; only where folders are labels (Gmail) the whole Message goes. Its
+    /// answer is [`Applied::Gone`], or [`Applied::Unchanged`] when the Message goes on with this
+    /// id outside the trash and Spam, or [`Applied::Unknown`] when a mailbox UID does not name a
+    /// Message in the trash or in Spam any more; never `Renamed`.
     fn apply<'a>(&'a self, action: &'a Action) -> BoxFuture<'a, Result<Applied>>;
+
+    /// Does many actions, each on another Message (contract v26): one result for each action, in
+    /// the same order. Each result is about its own action, and it is final. A source that sends
+    /// one request for many Messages and gets one refusal for all of them finds the bad Message
+    /// itself (`groups::split`).
+    ///
+    /// The default calls `apply` for one action after the other. After an error that stops the
+    /// account (no connection, sign-in, blocked, a server that asks to wait) it calls nothing
+    /// more, and the other actions get the same error.
+    fn apply_all<'a>(
+        &'a self,
+        actions: &'a [Action],
+        priority: Priority,
+    ) -> BoxFuture<'a, Vec<Result<Applied>>> {
+        let _ = priority;
+        Box::pin(crate::groups::one_by_one(self, actions))
+    }
 
     /// Stores `raw` in the Folder `folder` (a `RemoteFolder::remote_id`) with `flags`: the Sent
     /// copy of a Message sent over SMTP. Gmail keeps its own Sent copy and uses this only for

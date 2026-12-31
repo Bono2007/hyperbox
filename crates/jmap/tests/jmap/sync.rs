@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use hyperbox_conformance::jmap::{EmailChange, EmailKind, FakeJmap, Fault, email, raw};
 use hyperbox_core::contract::Error;
 use hyperbox_core::contract::model::Flags;
-use hyperbox_core::contract::source::{Change, Changes, MailSource, Priority, SyncCursor};
+use hyperbox_core::contract::source::{Action, Change, Changes, MailSource, Priority, SyncCursor};
 use hyperbox_jmap::Jmap;
 use serde_json::{Value, json};
 
@@ -178,6 +178,42 @@ async fn a_second_sync_gives_adds_flags_moves_and_deletes() {
     // Nothing new: no change, the same state.
     let again = jmap.sync(Some(&page.cursor), 50).await.unwrap();
     assert!(again.changes.is_empty() && !again.more);
+}
+
+/// Another app deletes mail from the Inbox, from the Trash where Hyperbox moved it a moment ago,
+/// and then all of the Trash.
+#[tokio::test]
+async fn mail_that_another_app_deletes_goes() {
+    let fake = FakeJmap::start().await;
+    seed(&fake, 9);
+    for i in 0..600 {
+        fake.add_email(email(
+            &format!("old{i}"),
+            "mb-trash",
+            "2026-11-19T08:00:00Z",
+        ));
+    }
+    let jmap = client(&fake);
+    let mut model = Model::default();
+    let (_, cursor) = sync_all(&jmap, None, 500, &mut model).await;
+
+    fake.destroy_email("e1");
+    for remote_id in ["e2", "e3"] {
+        let remote_id = remote_id.into();
+        jmap.apply(&Action::Trash { remote_id }).await.unwrap();
+    }
+    fake.destroy_email("e2");
+    let (_, cursor) = sync_all(&jmap, Some(cursor), 500, &mut model).await;
+    assert_eq!(model, Model::of(&fake));
+    assert_eq!(model.0.len(), 607);
+
+    fake.destroy_email("e3");
+    for i in 0..600 {
+        fake.destroy_email(&format!("old{i}"));
+    }
+    sync_all(&jmap, Some(cursor), 500, &mut model).await;
+    let left: Vec<&str> = model.0.keys().map(String::as_str).collect();
+    assert_eq!(left, ["e4", "e5", "e6", "e7", "e8", "e9"]);
 }
 
 #[tokio::test]

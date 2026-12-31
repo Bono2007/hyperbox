@@ -4,6 +4,7 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read};
 use std::path::{Path, PathBuf};
 
+use hyperbox_core::contract::model::{MailBackend, MailSemantics, ServiceConfig};
 use rusqlite::config::DbConfig;
 use rusqlite::limits::Limit;
 use rusqlite::types::FromSql;
@@ -186,6 +187,7 @@ impl Archive {
             if accounts.len() == MAX_ACCOUNTS {
                 return Err(Error::Damaged("too many accounts".into()));
             }
+            let mail: ServiceConfig<MailBackend> = json(r, 7)?;
             accounts.push(AccountRow {
                 key: r.get(0)?,
                 address: r.get(1)?,
@@ -194,10 +196,10 @@ impl Archive {
                 profile: json(r, 4)?,
                 sender_name: r.get(5)?,
                 identities: json(r, 6)?,
-                mail: json(r, 7)?,
+                semantics: semantics(json(r, 10)?, &mail.backend)?,
+                mail,
                 submit: json(r, 8)?,
                 calendar: json_or_none(r, 9)?,
-                semantics: json(r, 10)?,
                 signatures: json_or_none(r, 11)?,
                 icon: json_or_none(r, 12)?,
                 choices: json(r, 13)?,
@@ -268,6 +270,19 @@ fn json<T: DeserializeOwned>(row: &Row<'_>, at: usize) -> Result<T> {
 fn json_or_none<T: DeserializeOwned>(row: &Row<'_>, at: usize) -> Result<Option<T>> {
     let text: Option<String> = row.get(at)?;
     Ok(text.map(|t| serde_json::from_str(&t)).transpose()?)
+}
+
+/// An older Hyperbox wrote only `labels`: an email can be in several folders and in none. JMAP
+/// has several folders without it.
+fn semantics(mut value: Value, backend: &MailBackend) -> Result<MailSemantics> {
+    if value.get("many_folders").is_none()
+        && let Some(labels) = value.get("labels").and_then(Value::as_bool)
+    {
+        let jmap = matches!(backend, MailBackend::Jmap { .. });
+        value["many_folders"] = (labels || jmap).into();
+        value["no_folder"] = labels.into();
+    }
+    Ok(serde_json::from_value(value)?)
 }
 
 fn about(conn: &Connection) -> Result<About> {

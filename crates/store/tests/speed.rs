@@ -139,11 +139,7 @@ fn fill(store: &mut SqliteStore) {
                     ("Archive", Some(FolderRole::Archive)),
                     ("Travel", None),
                 ]
-                .map(|(name, role)| RemoteFolder {
-                    remote_id: name.into(),
-                    name: name.into(),
-                    role,
-                }),
+                .map(|(name, role)| RemoteFolder::new(name, name, role)),
             )
             .unwrap();
         accounts.push((id, gmail, folders));

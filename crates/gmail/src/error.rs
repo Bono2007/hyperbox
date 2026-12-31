@@ -5,6 +5,7 @@
 //! | 401 | `Auth`: the token is not valid any more |
 //! | 403 with a rate or quota reason | `Server` with `retry_after` (60 s if Google gives none: the quota is per minute) |
 //! | 403, other reasons (missing scope, access denied) | `Auth`: sign in again to grant access |
+//! | the same 403 on a permanent delete | `Rejected`: the rest of the account works ([`may_not_delete`]) |
 //! | 404 | `NotFound` |
 //! | 400 on a request with a `pageToken` | `CursorExpired`: the page token is too old |
 //! | other 4xx (and 3xx: only a same-origin redirect is followed) | `Rejected`: retrying does not help |
@@ -90,6 +91,14 @@ pub fn from_status(status: StatusCode, busy: Option<u64>, paged: bool) -> Error 
         },
         _ => Error::Rejected(message),
     }
+}
+
+/// Gmail refused a permanent delete. An older sign-in has only the right to change mail, which
+/// is enough for everything else, so this is never `Auth`: `Auth` stops the whole account.
+pub fn may_not_delete() -> Error {
+    Error::Rejected(
+        "This Gmail sign-in does not let Hyperbox delete forever. To allow it, sign in to Gmail again in Settings.".into(),
+    )
 }
 
 fn rate_limited(body: &[u8]) -> bool {

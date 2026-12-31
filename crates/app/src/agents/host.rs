@@ -6,12 +6,13 @@ use std::sync::{Mutex, PoisonError};
 
 use hyperbox_core::contract::calendar::{GuestStatus, Role, When};
 use hyperbox_core::contract::model::{
-    AccountId, Address, AttachmentInfo, FolderId, MessageId, ThreadId, ThreadRow, Timestamp,
+    AccountId, Address, AttachmentInfo, Folder, FolderId, MessageId, ThreadId, ThreadRow, Timestamp,
 };
 use hyperbox_core::contract::query::{self, Clause, Query, Term};
 use hyperbox_core::contract::source::Priority;
 use hyperbox_core::contract::store::{Page, Store};
 use hyperbox_core::contract::{Error, Result};
+use hyperbox_core::folder_path::Paths;
 use hyperbox_mcp::Id;
 use hyperbox_mcp::host::{
     AccountInfo, DraftInput, EventEdit, EventInput, Host, Organize, SignatureInput, SnippetChange,
@@ -23,7 +24,7 @@ use serde_json::{Value, json};
 use super::settings::{self as agent_settings, SnippetUndo};
 use crate::attachment_files;
 use crate::attachment_kind::{self, Kind as AttachmentKind};
-use crate::commands::{self, Undo};
+use crate::commands::{self, ThreadMark, Undo};
 use crate::compose::sender;
 use crate::compose::{self, Contacts, Field, Kind, Recipient, Start};
 use crate::service::{Service, service};
@@ -684,8 +685,9 @@ impl Host for AppHost {
             .map(|(m, _)| m.account)
             .ok_or_else(|| Error::NotFound("The thread is gone.".into()))?;
         let folders = s.read(move |store| store.folders(account)).await?;
-        let names: HashMap<FolderId, &str> =
-            folders.iter().map(|f| (f.id, f.name.as_str())).collect();
+        let paths = Paths::new(&folders);
+        let names: HashMap<FolderId, String> =
+            folders.iter().map(|f| (f.id, paths.of(f))).collect();
         let max = if full { FULL_CHARS } else { BODY_CHARS };
         let list: Vec<Value> = messages
             .iter()
@@ -726,11 +728,7 @@ impl Host for AppHost {
 
     async fn list_folders(&self, account: AccountId) -> Result<Value> {
         let folders = self.s().read(move |store| store.folders(account)).await?;
-        Ok(json!({"folders": folders.iter().map(|f| json!({
-            "id": Id::Folder(f.id.0).to_string(),
-            "name": f.name,
-            "role": f.role.map(|r| format!("{r:?}").to_lowercase()),
-        })).collect::<Vec<_>>()}))
+        Ok(folder_list(&folders))
     }
 
     async fn find_people(
@@ -865,16 +863,14 @@ impl Host for AppHost {
         let engine = &self.s().engine;
         let id = ThreadId(thread);
         let undo = match action {
-            Organize::Read => commands::set_unread(engine, id, false).await?,
-            Organize::Unread => commands::set_unread(engine, id, true).await?,
-            Organize::Star => commands::set_starred(engine, id, true).await?,
-            Organize::Unstar => commands::set_starred(engine, id, false).await?,
+            Organize::Read => commands::mark_thread(engine, id, ThreadMark::Read).await?,
+            Organize::Unread => commands::mark_thread(engine, id, ThreadMark::Unread).await?,
+            Organize::Star => commands::mark_thread(engine, id, ThreadMark::Star).await?,
+            Organize::Unstar => commands::mark_thread(engine, id, ThreadMark::Unstar).await?,
             Organize::Archive => commands::archive(engine, id).await?,
             Organize::Unarchive => commands::unarchive(engine, id).await?,
             Organize::Move { to, from } => {
-                let remove = from.filter(|f| *f != to).map(FolderId);
-                commands::move_to(engine, id, vec![FolderId(to)], remove.into_iter().collect())
-                    .await?
+                commands::move_thread(engine, id, FolderId(to), from.map(FolderId)).await?
             }
             Organize::AddFolder(f) => {
                 commands::move_to(engine, id, vec![FolderId(f)], vec![]).await?
@@ -1555,9 +1551,46 @@ fn apply(state: &mut Value, input: &DraftInput) {
     }
 }
 
+/// The folders of an account for an agent. The name is the path, which `in:` finds again.
+fn folder_list(folders: &[Folder]) -> Value {
+    let paths = Paths::new(folders);
+    json!({"folders": folders.iter().map(|f| json!({
+        "id": Id::Folder(f.id.0).to_string(),
+        "name": paths.of(f),
+        "role": f.role.map(|r| format!("{r:?}").to_lowercase()),
+    })).collect::<Vec<_>>()})
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hyperbox_core::contract::source::FolderRights;
+
+    #[test]
+    fn a_folder_goes_to_an_agent_with_its_path() {
+        let folder = |id, name: &str, parent| Folder {
+            id: FolderId(id),
+            account: AccountId(1),
+            remote_id: format!("Label_{id}"),
+            name: name.into(),
+            role: None,
+            parent,
+            holds_mail: true,
+            hidden: false,
+            order: None,
+            rights: FolderRights::all(),
+        };
+        assert_eq!(
+            folder_list(&[
+                folder(1, "Work", None),
+                folder(2, "Clients", Some(FolderId(1))),
+            ]),
+            json!({"folders": [
+                {"id": "fld_1", "name": "Work", "role": null},
+                {"id": "fld_2", "name": "Work/Clients", "role": null},
+            ]})
+        );
+    }
 
     /// A new MCP tool must be in the usage data's closed list, or its calls go with no name.
     #[test]
@@ -1606,9 +1639,13 @@ mod tests {
     fn undo_steps_read_back() {
         let steps = vec![
             Step::Mail(Undo::Flags {
-                messages: vec![(3, true, false)],
+                messages: vec![(3, None, Some(false))],
             }),
             Step::Mail(Undo::Unarchive { thread: 4 }),
+            Step::Mail(Undo::Moved {
+                to: 5,
+                messages: vec![(6, vec![1, 2], vec![5])],
+            }),
             Step::EventDelete {
                 calendar: 1,
                 uid: "abc".into(),
@@ -1618,7 +1655,17 @@ mod tests {
         let back: Vec<Step> = serde_json::from_value(json).unwrap();
         assert!(matches!(back[0], Step::Mail(Undo::Archive { thread: 9 })));
         let back: Vec<Step> = serde_json::from_value(serde_json::json!(steps)).unwrap();
-        assert_eq!(back.len(), 3);
+        assert_eq!(back.len(), 4);
+        // An older version saved both marks of each message.
+        let old = json!([{ "kind": "mail", "op": "flags", "messages": [[3, true, false]] }]);
+        let old: Vec<Step> = serde_json::from_value(old).unwrap();
+        assert!(
+            matches!(&old[0], Step::Mail(Undo::Flags { messages }) if *messages == [(3, Some(true), Some(false))])
+        );
+        let Step::Mail(Undo::Moved { to: 5, messages }) = &back[2] else {
+            panic!("{:?}", back[2]);
+        };
+        assert_eq!(*messages, [(6, vec![1, 2], vec![5])]);
         let settings = vec![
             Step::Settings {
                 values: vec![("appearance".into(), "density".into(), json!("compact"))],

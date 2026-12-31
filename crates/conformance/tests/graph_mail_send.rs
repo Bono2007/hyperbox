@@ -16,8 +16,8 @@ use hyperbox_core::contract::model::{
 };
 use hyperbox_core::contract::session::Session;
 use hyperbox_core::contract::source::{
-    Action, Applied, Change, Changes, MailCapabilities, MailSource, MailSubmission, RemoteFolder,
-    SentCopy, SyncCursor,
+    Action, Applied, Change, Changes, MailCapabilities, MailSource, MailSubmission, Priority,
+    RemoteFolder, SentCopy, SyncCursor,
 };
 use hyperbox_core::contract::{Blocked, BoxFuture, Error, Result};
 use hyperbox_graph::{Graph, GraphMail, MailboxLimit};
@@ -225,6 +225,13 @@ impl MailSource for Appends {
     }
     fn apply<'a>(&'a self, action: &'a Action) -> BoxFuture<'a, Result<Applied>> {
         self.inner.apply(action)
+    }
+    fn apply_all<'a>(
+        &'a self,
+        actions: &'a [Action],
+        priority: Priority,
+    ) -> BoxFuture<'a, Vec<Result<Applied>>> {
+        self.inner.apply_all(actions, priority)
     }
     fn append<'a>(&'a self, f: &'a str, raw: &'a [u8], flags: Flags) -> BoxFuture<'a, Result<()>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
