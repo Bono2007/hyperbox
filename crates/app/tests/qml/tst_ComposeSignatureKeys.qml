@@ -6,8 +6,8 @@ import "../../../ui/tests/support"
 
 // Run by crates/app/tests/qml.rs. The signature block goes with the keys, on the mail engine with
 // real clicks and keys. In a new message a click on the block selects it and leaves the focus in the
-// text: a letter and a paste go into the text and the block stays, Delete removes the block alone, and
-// the toast's Undo puts it back. With the keyboard focus, Delete and the bar's Remove take it away too,
+// text: a letter, a paste and an input method's text go into the text and the block stays, Delete
+// removes the block alone, and the toast's Undo puts it back. With the keyboard focus, Delete and the bar's Remove take it away too,
 // and the next key is the text's. Select all selects the text and the block: Backspace then removes
 // both, also with no text, but not after another key or a click. Backspace in the text alone never
 // removes it. In a reply the same keys do the same, and the open thread stays.
@@ -21,6 +21,7 @@ Item {
     readonly property var reply: compose.replyEditor
     readonly property var gmail: JSON.parse(MailService.accountsJson).find(a => a.address === "sam@example.com") ?? null
     property int updates: 0
+    property int blockClicks: 0
     property real opened: -1
     property int threads: 0
 
@@ -38,6 +39,10 @@ Item {
     }
     function shows(host) { return !!host.signatureItem && host.signatureItem.preview.ready && host.signatureItem.height > 16 }
     TestEvent { id: events }
+    Connections {
+        target: test.sheet?.signatureItem ?? null
+        function onClicked() { test.blockClicks += 1 }
+    }
 
     Connections {
         target: MailService
@@ -98,7 +103,15 @@ Item {
                   sheet.bodyEditor.remove(6, 9)
                   click(sheet.signatureItem)
               } },
-            { what: "a third click selects it", until: () => sheet.signatureItem.selected,
+            { what: "a third click selects it for an accent", until: () => sheet.signatureItem.selected,
+              then: () => {
+                  WheelInput.inputText("´", "")
+                  WheelInput.inputText("", "é")
+                  check(text(sheet.bodyEditor) === "See yoé" && sheet.signatureItem !== null, "an accent goes into the text: " + text(sheet.bodyEditor))
+                  sheet.bodyEditor.remove(6, 7)
+                  click(sheet.signatureItem)
+              } },
+            { what: "a fourth click selects it", until: () => sheet.signatureItem.selected,
               then: () => key(Qt.Key_Delete) },
             { what: "Delete removes the block", until: () => !sheet.signatureItem && toast.visible,
               then: () => {
@@ -121,7 +134,11 @@ Item {
             { what: "Undo puts it back for the bar", until: () => shows(sheet),
               then: () => sheet.signatureItem.forceActiveFocus(Qt.TabFocusReason) },
             { what: "the bar shows", until: () => sheet.signatureItem.barShown && sheet.signatureItem.removeButton.visible,
-              then: () => click(sheet.signatureItem.removeButton) },
+              then: () => {
+                  test.blockClicks = 0
+                  click(sheet.signatureItem.removeButton)
+                  check(test.blockClicks === 0, "a click on the bar is no click on the block")
+              } },
             { what: "the bar's Remove removes it", until: () => !sheet.signatureItem && toast.visible,
               then: () => {
                   check(sheet.bodyEditor.activeFocus, "the text gets the focus after the bar")
