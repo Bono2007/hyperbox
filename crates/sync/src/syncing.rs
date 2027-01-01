@@ -33,6 +33,15 @@ const DAY: i64 = 24 * 60 * 60;
 /// Messages deleted per store call at the end of a full sync.
 pub(crate) const SWEEP_CHUNK: usize = 500;
 
+/// Who asks for a page of the open folder.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asks {
+    /// A person opens the folder or scrolls in it.
+    Person,
+    /// The server told that its mail changed.
+    Server,
+}
+
 impl hyperbox_core::contract::source::StoredMessages for Worker {
     fn existing<'a>(
         &'a self,
@@ -504,11 +513,15 @@ impl Worker {
         self.emit(Event::Older { account, outcome });
     }
 
-    /// One foreground window. Save headers before publishing the new IMAP identity map.
+    /// One foreground window. Save headers before publishing the new IMAP identity map. Only a
+    /// person's page interrupts the page of a sync. A large move makes the server tell a change of
+    /// the open folder every second: if each of them did that, no page would end, and new mail
+    /// would wait for the end of the move.
     pub(crate) async fn foreground_page(
         &self,
         folder: &str,
         from: Option<&SyncCursor>,
+        asks: Asks,
     ) -> Result<Option<SyncCursor>> {
         let mut selection = self.signals.folder_changes();
         let opening = selection.borrow_and_update().clone();
@@ -522,7 +535,9 @@ impl Worker {
             biased;
             guard = &mut acquire => guard,
             () = std::future::ready(()) => {
-                self.signals.foreground_waiting.notify_one();
+                if asks == Asks::Person {
+                    self.signals.foreground_waiting.notify_one();
+                }
                 tokio::select! {
                     _ = selection.changed() => return Ok(None),
                     guard = acquire => guard,

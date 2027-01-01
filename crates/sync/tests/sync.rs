@@ -720,6 +720,58 @@ async fn a_watch_that_waits_for_the_account_does_not_stop_the_page_behind_it() {
     assert!(pass.is_ok(), "the next command of the account");
 }
 
+/// A large move out of the open folder: the server tells a change of that folder each second, and a
+/// page of the sync takes longer than that. The page still ends, so new mail comes during the move.
+/// A person who opens another folder does not wait for the page.
+#[tokio::test(start_paused = true)]
+async fn changes_of_the_open_folder_do_not_stop_the_page_of_a_sync() {
+    use std::sync::Arc;
+    let fake = Fake::new(gmail_folders());
+    let inbox_push = Arc::new(tokio::sync::Notify::new());
+    let open_push = Arc::new(tokio::sync::Notify::new());
+    fake.script().folder_push = [
+        ("INBOX".to_owned(), inbox_push.clone()),
+        ("SENT".to_owned(), open_push.clone()),
+    ]
+    .into();
+    fake.script().push_many = true;
+    let t = setup(imap_account(), fake.clone()).await;
+    t.start();
+    run_for(1).await;
+    let open = async |folder: &str| {
+        t.engine.select_folder(t.account, Some(folder.into()));
+        let page = t.engine.folder_page(t.account, folder.into(), None);
+        page.await.unwrap();
+    };
+    open("SENT").await;
+    run_for(5).await;
+    assert_eq!(fake.script().watched.last().unwrap(), &["INBOX", "SENT"]);
+
+    fake.script().sync_delay = Some(Duration::from_secs(5));
+    fake.page(vec![inbox(1)], "c1", false);
+    let reads = fake.script().folder_reads.len();
+    inbox_push.notify_one();
+    for _ in 0..12 {
+        open_push.notify_one();
+        run_for(1).await;
+    }
+    assert_eq!(
+        stored(&t.engine, t.account).await,
+        ["m1: INBOX"],
+        "new mail"
+    );
+    let pages = fake.script().folder_reads.len() - reads;
+    assert!(pages > 0, "the open folder is refreshed");
+
+    fake.script().sync_delay = Some(Duration::from_secs(600));
+    run_for(20).await;
+    inbox_push.notify_one();
+    run_for(5).await;
+    let asked = tokio::time::Instant::now();
+    open("INBOX").await;
+    assert!(asked.elapsed() < Duration::from_secs(1), "the person waits");
+}
+
 /// IDLE on one connection only: the Inbox alone is watched, whatever folder is open.
 #[tokio::test(start_paused = true)]
 async fn without_many_the_inbox_alone_is_watched() {

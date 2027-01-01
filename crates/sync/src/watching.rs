@@ -3,6 +3,7 @@
 //! change in another watched folder (the Inbox) starts a sync round.
 use crate::account::Worker;
 use crate::clock::Backoff;
+use crate::syncing::Asks;
 use crate::{AccountState, Event};
 use hyperbox_core::contract::model::FolderRole;
 use hyperbox_core::contract::source::{CALENDAR_PUSH, PushKind};
@@ -162,7 +163,7 @@ impl Worker {
                     std::mem::take(&mut *pending.lock().unwrap_or_else(PoisonError::into_inner));
                 let open = watched.open.as_deref();
                 if let Some(open) = open.filter(|open| folders.contains(*open)) {
-                    let _ = self.foreground_page(open, None).await;
+                    let _ = self.foreground_page(open, None, Asks::Server).await;
                 }
                 if folders.iter().any(|folder| Some(folder.as_str()) != open) {
                     // Not a person's refresh: the source keeps its status pre-check.

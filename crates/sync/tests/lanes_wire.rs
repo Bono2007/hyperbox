@@ -68,6 +68,7 @@ type Mail = BTreeMap<String, (String, bool)>;
 const INBOX: &str = "Inbox";
 const TRAVEL: &str = "Travel";
 const TRASH: &str = "Trash";
+const DONE: &str = "Done";
 
 impl Server {
     /// Another device reads every email: as many changes as emails for the next sync.
@@ -354,6 +355,7 @@ async fn emails_here(t: &Setup) -> Vec<Here> {
                         (Some(FolderRole::Inbox), _) => INBOX,
                         (Some(FolderRole::Trash), _) => TRASH,
                         (None, "Travel" | "Projects" | "Label_1") => TRAVEL,
+                        (None, DONE) => DONE,
                         other => panic!("{other:?}"),
                     }
                 };
@@ -388,6 +390,7 @@ async fn folder(t: &Setup, name: &str) -> FolderId {
     let is = |f: &&hyperbox_core::contract::model::Folder| match name {
         INBOX => f.role == Some(FolderRole::Inbox),
         TRASH => f.role == Some(FolderRole::Trash),
+        DONE => f.name == DONE,
         _ => matches!(f.name.as_str(), TRAVEL | "Projects" | "Label_1"),
     };
     folders.iter().find(is).unwrap().id
@@ -581,6 +584,72 @@ async fn imap_reads_do_not_wait_for_a_move() {
     for server in IMAP_SERVERS {
         reads_do_not_wait_for_a_move(Kind::Imap(4, server), emails(500)).await;
     }
+}
+
+/// A large folder moves to another one, and new emails come to the Inbox: one second after the
+/// start, then four seconds after the one before came. The server watches the Inbox and the large
+/// folder, which is open. The numbers are for a person; `sync.rs` has the test of the rule.
+async fn new_mail_comes_at_any_moment_of_a_move(emails: usize) {
+    const INBOX_TOO: &[&str] = &["UIDPLUS", "MOVE", "CONDSTORE", "QRESYNC", "ENABLE", "IDLE"];
+    let world = synced(Kind::Imap(8, INBOX_TOO), 50).await;
+    let Server::Imap(server, _) = &world.server else {
+        unreachable!()
+    };
+    {
+        let mut server = server.lock();
+        server.add_mailbox(DONE, &[], 104);
+        let day = jiff::Zoned::now().strftime("%d-%b-%Y 00:00:00 +0000");
+        for n in 0..emails {
+            let raw = message(&format!("t{n}@example.com"), &format!("Mail t{n}"));
+            server.append(TRAVEL, &raw, &day.to_string(), &[]);
+        }
+    }
+    world.t.engine.wake(world.t.account);
+    until("the large folder", async || {
+        is_idle(&world.t) && stored(&world.t).await.len() == emails + 50
+    })
+    .await;
+    // The person looks at the folder, so the server tells each change there too.
+    let engine = &world.t.engine;
+    engine.select_folder(world.t.account, Some(TRAVEL.into()));
+    let page = engine.folder_page(world.t.account, TRAVEL.into(), None);
+    page.await.unwrap();
+    sleep(Duration::from_secs(3)).await;
+    world.server.slow(Duration::from_millis(80));
+    let to = folder(&world.t, DONE).await;
+    world.change_all(TRAVEL, FolderChange::Move(to)).await;
+    let started = Instant::now();
+    let moves = async {
+        until("end of the move", async || world.waiting() == 0).await;
+        started.elapsed()
+    };
+    let arrivals = async {
+        let mut came = Vec::new();
+        sleep(Duration::from_secs(1)).await;
+        while came.is_empty() || world.waiting() > 0 {
+            let n = came.len();
+            let new = world.server.deliver(&format!("new{n}"));
+            let here = new.clone();
+            let account = world.t.account;
+            let is_here = async || {
+                let id = here.clone();
+                let ids = (world.t.engine).read(move |s| s.existing_remote_ids(account, &[id]));
+                !ids.await.unwrap().is_empty()
+            };
+            came.push((until("new email", is_here).await, world.waiting()));
+            sleep(Duration::from_secs(4)).await;
+        }
+        came
+    };
+    let (moved, came) = tokio::join!(moves, arrivals);
+    println!("{emails} moves in {moved:?}; the new emails and the moves left: {came:?}");
+    world.server.slow(Duration::ZERO);
+    world.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn imap_new_mail_comes_at_any_moment_of_a_move() {
+    new_mail_comes_at_any_moment_of_a_move(emails(500)).await;
 }
 
 /// The states that say that something does not work.

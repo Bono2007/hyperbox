@@ -989,7 +989,9 @@ impl Engine {
             .get(&account)
             .map(|r| r.worker.clone())
             .ok_or_else(|| Error::Invalid("The account does not sync.".into()))?;
-        worker.foreground_page(&folder, from.as_ref()).await
+        worker
+            .foreground_page(&folder, from.as_ref(), syncing::Asks::Person)
+            .await
     }
 
     /// Asks the Account's loop for one page of mail older than its sync window (contract v8),
