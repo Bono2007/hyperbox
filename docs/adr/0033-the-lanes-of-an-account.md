@@ -54,7 +54,7 @@ A read can begin before a change and end after it. Each place that saves an answ
 | A folder list and a move of a folder | The moves that ended go on top of the list (`DoneMoves`), then the ones that wait. Two minutes count from the request of the list, not from its answer. Only one task at a time sends the moves (`move_turn`), and a rename waits for them. A folder that gets a new id with its move is read again. Over IMAP the move takes both locks. |
 | A folder list and a delete of a folder | In Trash: as a move, with the name too. A deleted label (Gmail): the lists and the pages lose it until the app closes, and the ids of labels that came back with Undo are corrected (`label_deletes.rs`). One task at a time sends the deletes and the moves (`move_turn`). |
 | "Delete forever" of a folder in Trash | The lists that the person says yes to: both locks. Then the emails and the folders go in the lane of the changes. A list from before the end of the delete loses the folders (`whole_folder/removing.rs`). |
-| The list of a whole folder | Both locks. |
+| The list of a whole folder, also of one that the person selected | Both locks. The list waits for the group of changes that runs, and not for the rest of them. New mail waits for the list. The jobs then go in the lane of the changes. |
 | The progress of a large change | One lane at a time, from the read of the numbers to the last event (`progress.rs`). |
 | A blocked account, or a refused sign-in | Both lanes wait. The jobs stay in the queue. |
 | The account is removed, or the app closes | The requests are dropped and both locks are taken, so no save comes later. |

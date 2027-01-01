@@ -520,7 +520,7 @@ impl Worker {
     pub(crate) async fn folder_contents(&self, folder: FolderId) -> Result<FolderContents> {
         // An email that a job deletes between the list and the store is in neither.
         let _reads = self.foreground_gate().await?;
-        let changes = self.changes_too().await;
+        let changes = self.changes_soon().await;
         Ok(self.tree(folder, &changes).await?.contents())
     }
 
@@ -528,7 +528,7 @@ impl Worker {
     pub(crate) async fn delete_folder_forever(&self, contents: &FolderContents) -> Result<()> {
         let account = self.account;
         let _reads = self.foreground_gate().await?;
-        let changes = self.changes_too().await;
+        let changes = self.changes_soon().await;
         let mut tree = self.tree(contents.folder, &changes).await?;
         let Seen { folders, emails } = &*contents.seen;
         if tree.folders.iter().any(|f| !folders.contains(&f.remote_id)) {

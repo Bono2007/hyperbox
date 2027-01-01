@@ -52,7 +52,7 @@ impl Worker {
         }
         let _reads = self.signals.reads.lock().await;
         self.sure_of_paths().await?;
-        let _changes = self.changes_too().await;
+        let _changes = self.changes_soon().await;
         self.send_folder_moves().await
     }
 
