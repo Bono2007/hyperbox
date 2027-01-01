@@ -767,7 +767,19 @@ impl Worker {
             .call(move |s| Ok((current_cursor(s, account)?, s.queue.asked()?)))
             .await?;
         let ask = || self.source.search(&asked, limit, current.as_ref(), self);
-        let (page, changes) = self.read_beside_changes(ask).await?;
+        let (mut page, changes) = self.read_beside_changes(ask).await?;
+        if changes.is_some() {
+            // A move gave a match a new id, and the server says at which place the match is now.
+            let ids = page.remote_ids.clone();
+            let moved = move |s: &mut State| {
+                let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+                let finished = s.queue.finished(account, &ids, since, false)?;
+                Ok(!finished.gone().is_empty())
+            };
+            if self.db.call(moved).await? {
+                page = ask().await?;
+            }
+        }
         let parsed = if page.messages.is_empty() {
             ParsedPage::default()
         } else {

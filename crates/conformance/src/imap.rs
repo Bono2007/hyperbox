@@ -79,6 +79,8 @@ pub struct Server {
     pub pause_after: usize,
     /// Each command waits this long before the server does it, on its own connection only.
     pub delay: std::time::Duration,
+    /// The time that a `UID MOVE` and a `UID COPY` need on top of `delay`.
+    pub move_delay: std::time::Duration,
     /// The server refuses the sign-in of each connection above this number.
     pub most_signed_in: Option<usize>,
     pub connections: usize,
@@ -401,6 +403,7 @@ impl FakeImap {
             pause: None,
             pause_after: 0,
             delay: std::time::Duration::ZERO,
+            move_delay: std::time::Duration::ZERO,
             most_signed_in: None,
             before: None,
             offer_starttls: true,
@@ -598,7 +601,17 @@ where
         if let Some((_, release)) = pause {
             let _ = release.await;
         }
-        let delay = server.lock().unwrap().delay;
+        let delay = {
+            let server = server.lock().unwrap();
+            let upper = logged.to_uppercase();
+            match ["UID MOVE", "UID COPY"]
+                .iter()
+                .any(|c| upper.starts_with(c))
+            {
+                true => server.delay + server.move_delay,
+                false => server.delay,
+            }
+        };
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }

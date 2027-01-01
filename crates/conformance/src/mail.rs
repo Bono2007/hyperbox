@@ -208,6 +208,8 @@ pub struct Script {
     pub older_pages: VecDeque<Result<Changes>>,
     pub older_cursors: Vec<Option<SyncCursor>>,
     pub search_page: Vec<RemoteSummary>,
+    /// The way back of the answer to a search.
+    pub search_delay: Option<Duration>,
     /// The query of each `search` call, in order.
     pub searches: Vec<Query>,
     pub search_headers: Vec<String>,
@@ -822,7 +824,7 @@ impl MailSource for Fake {
         stored: &'a dyn hyperbox_core::contract::source::StoredMessages,
     ) -> BoxFuture<'a, Result<SearchPage>> {
         Box::pin(async move {
-            let (mut messages, more) = {
+            let (mut messages, more, delay) = {
                 let mut script = self.call("search")?;
                 script.searches.push(query.clone());
                 (
@@ -833,8 +835,12 @@ impl MailSource for Fake {
                         .cloned()
                         .collect::<Vec<_>>(),
                     script.search_page.len() > limit,
+                    script.search_delay,
                 )
             };
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
             let remote_ids = messages
                 .iter()
                 .map(|m| m.remote_id.clone())

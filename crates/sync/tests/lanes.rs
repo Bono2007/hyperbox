@@ -10,9 +10,9 @@ use hyperbox_conformance::mail::*;
 use hyperbox_conformance::store::file_store;
 use hyperbox_core::contract::Error;
 use hyperbox_core::contract::model::{Account, Flags};
-use hyperbox_core::contract::query::Query;
+use hyperbox_core::contract::query::{Query, parse_search};
 use hyperbox_core::contract::session::Session;
-use hyperbox_core::contract::source::{Changes, SyncCursor};
+use hyperbox_core::contract::source::{Change, Changes, SyncCursor};
 use hyperbox_sync::{AccountState, DEFAULT_POLL, DEFAULT_UNDO_WINDOW, Engine};
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -185,6 +185,40 @@ async fn a_page_that_crossed_a_move_without_a_new_id_is_asked_for_again() {
         assert_eq!(stored, t.fake.listing(), "{ids:?}");
         assert_eq!(stored.len(), 10);
     }
+}
+
+/// An email moves while the server looks for it, and the answer has the id that it had before. The
+/// search still finds it.
+#[tokio::test(start_paused = true)]
+async fn a_search_finds_an_email_that_moves_meanwhile() {
+    let (t, _) = started(imap_account()).await;
+    t.fake.script().ids = Ids::Copyuid;
+    let found = |n: u32, id: &str| {
+        let Change::Summary(mut hit) = t.fake.summary(n, 0) else {
+            unreachable!()
+        };
+        hit.remote_id = id.into();
+        hit
+    };
+    t.fake.script().search_page = vec![found(1, "m1"), found(2, "m2")];
+    t.fake.script().search_delay = Some(Duration::from_secs(5));
+    let query = parse_search("Subject").unwrap();
+    let (thread, _) = t.find(1).await;
+    let (other, _) = t.find(2).await;
+    let search = t.engine.search_remote(t.account, &query, 10);
+    let moves = async {
+        run_for(1).await;
+        t.engine.archive(thread).await.unwrap();
+        run_for(1).await;
+        let listing = t.fake.listing();
+        let new = listing.iter().find(|m| !m.contains("INBOX")).unwrap();
+        let id = new.split_once(':').unwrap().0;
+        assert_ne!(id, "m1");
+        t.fake.script().search_page[0] = found(1, id);
+    };
+    let (found, ()) = tokio::join!(search, moves);
+    assert_eq!(found.unwrap().0, [other, thread]);
+    assert_eq!(t.fake.calls("search").len(), 2);
 }
 
 /// One page that needs an hour: a click goes to the server meanwhile, and the page, which is from
