@@ -26,14 +26,14 @@ use std::sync::Arc;
 
 use hyperbox_core::contract::model::FolderRole;
 use hyperbox_core::contract::source::{FolderRights, RemoteFolder};
-use hyperbox_core::{contract, new_folder};
+use hyperbox_core::{bins, contract, new_folder};
 use hyperbox_net::{Answer, Lane};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
 use super::GraphMail;
 use super::folder_changes::{Followed, Told};
-use crate::api::{self, Request};
+use crate::api::{self, Body, Request};
 use crate::error::{self, Asked, Result};
 
 /// Folders of one mailbox before Graph is called broken (a link loop, a cycle).
@@ -410,6 +410,50 @@ impl GraphMail {
         new_folder::trash_once(id, list, send).await
     }
 
+    /// Graph deletes a folder with the mail in it, and has no form that refuses then. So a message
+    /// that comes in between the look and the delete, which follow each other at once, is lost.
+    pub(super) async fn delete_empty(&self, id: &str) -> contract::Result<()> {
+        let list = || async { self.list_folders().await.map_err(|e| self.contract(e)) };
+        let send = || async {
+            let sent = self.send_delete(id).await;
+            // The next list reads every folder again: the last one has this folder.
+            self.folders.lock().unwrap().followed = None;
+            match sent {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(new_folder::not_empty()),
+                Err(e) => Err(self.contract(e)),
+            }
+        };
+        new_folder::delete_once(id, list, send).await
+    }
+
+    /// `false`: something is in the folder, and it stays.
+    async fn send_delete(&self, id: &str) -> Result<bool> {
+        let mut url = self.api.url(&["me", "mailFolders", id]);
+        url.query_pairs_mut()
+            .append_pair("$select", "id,totalItemCount,childFolderCount");
+        let look = Request::get(url, Asked::Write);
+        let delete = |body: &[u8]| {
+            let folder: Value = serde_json::from_slice(body).map_err(|_| error::unreadable())?;
+            // A count that is missing is a question, never "none".
+            let empty = |count: &str| folder[count].as_u64() == Some(0);
+            let empty = empty("totalItemCount") && empty("childFolderCount");
+            let url = self.api.url(&["me", "mailFolders", id, "permanentDelete"]);
+            Ok(empty.then(|| Request {
+                body: Some(Body::Empty),
+                ..Request::write(Method::POST, url, None)
+            }))
+        };
+        let (seen, deleted) = self.api.look_then(&look, delete).await?;
+        let answer = match &deleted {
+            Some(answer) if answer.status.is_success() => return Ok(true),
+            None if seen.is_success() => return Ok(false),
+            Some(answer) => answer,
+            None => &seen,
+        };
+        Err(self.api.failure(answer, Asked::Write).await)
+    }
+
     async fn new_place(&self) -> Result<Option<Followed>> {
         {
             let mut memory = self.folders.lock().unwrap();
@@ -627,6 +671,12 @@ impl GraphMail {
         Ok(with(FolderRole::Trash)
             .chain(with(FolderRole::Spam))
             .collect())
+    }
+
+    /// If the last list has a folder inside Deleted Items. Asks Graph nothing.
+    pub(super) fn has_folder_in_trash(&self) -> bool {
+        let last = self.folders.lock().unwrap().last.clone();
+        last.is_some_and(|last| !bins::Bins::of(&last.folders).in_trash.is_empty())
     }
 
     /// The id of Deleted Items, if a request has read it.

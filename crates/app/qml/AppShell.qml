@@ -1094,6 +1094,13 @@ AppFrame {
         sidebarState: sidebarState
         toasts: folderToasts
     }
+    readonly property alias folderRemoving: folderRemoving
+    FolderRemoving {
+        id: folderRemoving
+        shell: root
+        sidebarState: sidebarState
+        changes: largeChanges
+    }
     // The panel with the folders that is on screen now, or null.
     readonly property Item folderPanel: overlay.visible ? sidebarOver.item
         : docked && sidebarExpanded || compact && page === 0 ? sidebar : null
@@ -1380,6 +1387,10 @@ AppFrame {
                 const tip = command.folders.length ? "" : FolderCommands.readOnlyText
                 return { label: qsTr("Delete %1").arg(row.label), icon, command, kbd: Keymap.hint("folders.delete"), off: tip !== "", tip, run }
             }
+            if (command.id === "deleteForever") {
+                const tip = sidebarState.offline(scope) ? sidebarState.removeOfflineText : ""
+                return { label: qsTr("Delete %1 forever…").arg(row.label), icon, command, kbd: Keymap.hint("folders.delete"), off: tip !== "", tip, run }
+            }
             if (command.id !== "create") return { label, icon, command, kbd: Keymap.hint("folders.hide"), run }
             const tip = sidebarState.offline(scope) ? sidebarState.offlineText : ""
             return { label: qsTr("New folder inside %1…").arg(row.label), icon, command, off: tip !== "", tip, run }
@@ -1415,6 +1426,7 @@ AppFrame {
         if (command.id === "rename") return folderRenaming.start(account, row)
         if (command.id === "move") return folderMoving.choose(account, row)
         if (command.id === "delete") return folderDeleting.start(account, row.id)
+        if (command.id === "deleteForever") return folderRemoving.open(account, row, via)
         const hidden = command.id === "hide"
         hideFolders(account, row, command.folders, hidden)
         folderToasts.hidden(account, row, command.folders, hidden)

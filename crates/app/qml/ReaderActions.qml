@@ -80,8 +80,8 @@ Item {
         if (!c.canArchive) return qsTr("This account has no Archive folder. Choose one in Settings › Accounts.")
         return ""
     }
-    // The Trash and Spam folders of a thread that "Delete forever" empties of its messages: those of
-    // the open mailbox. A search finds the thread, not a folder, so there each message has to be in
+    // The folders of a thread that "Delete forever" empties of its messages (Trash, Spam, or one in
+    // Trash: menu_actions.rs says which): those of the open mailbox. A search finds the thread, not a folder, so there each message has to be in
     // one of them and nowhere else.
     function binsOf(c) {
         const bins = c.bins ?? []
@@ -104,7 +104,7 @@ Item {
     // What the bar's Delete does with the checked threads. A search has to ask about each of them.
     readonly property bool checkedForever: shell.threads.searching && shell.folderId < 0
         ? selected.length > 0 && selected.every(id => searchBins[id] === true)
-        : shell.folderId < 0 && ["trash", "spam"].includes(shell.mailbox)
+        : shell.folderId < 0 ? ["trash", "spam"].includes(shell.mailbox) : shell.folderRow?.inTrash === true
     property var searchBins: ({})
     readonly property var askedBins: shell.threads.searching && shell.folderId < 0 && !windowed ? selected : []
     onAskedBinsChanged: {
@@ -509,7 +509,7 @@ Item {
             const from = named([...new Set(threads.map(c => c.provider))])
             // Messages of these threads in other folders stay.
             const parted = !actions.shell.threads.searching && bins.some(list => list.some(b => b.others))
-            const place = bins[0][0].role === "spam" ? qsTr("Spam") : qsTr("Trash")
+            const place = bins[0][0].role === "spam" ? qsTr("Spam") : bins[0][0].role === "trash" ? qsTr("Trash") : bins[0][0].name
             body = !parted ? (one ? qsTr("It will be removed from %1 and cannot be restored.") : qsTr("They will be removed from %1 and cannot be restored.")).arg(from)
                 : (one ? qsTr("This thread also has messages in other folders. Only its messages in %1 will be removed from %2, and they cannot be restored.")
                        : qsTr("Some of these threads also have messages in other folders. Only the messages in %1 will be removed from %2, and they cannot be restored.")).arg(place).arg(from)

@@ -1,4 +1,5 @@
 //! A Folder that goes to Trash (`Mailbox/set update` of `parentId`): one request, and the same id.
+//! An empty one goes for good with `Mailbox/set destroy`.
 
 use hyperbox_conformance::jmap::{FakeJmap, mailbox};
 use hyperbox_core::contract::source::{MailSource, RemoteFolder};
@@ -97,4 +98,43 @@ async fn a_lost_answer_looks_at_the_folder() {
     fake.state().cut_mailbox_set = true;
     assert_eq!(trash(&fake, "work").await.unwrap().name, "Work 2");
     assert_eq!(requests(&fake), 1);
+}
+
+#[tokio::test]
+async fn an_empty_folder_goes_for_good() {
+    let fake = fake().await;
+    client(&fake).delete_folder("june").await.unwrap();
+    let left = client(&fake).folders().await.unwrap();
+    assert!(left.iter().all(|f| f.remote_id != "june"));
+    assert_eq!(left.len(), 5);
+    assert_eq!(requests(&fake), 1);
+    // Another device was first.
+    client(&fake).delete_folder("june").await.unwrap();
+    assert_eq!(requests(&fake), 1);
+}
+
+#[tokio::test]
+async fn a_folder_with_mail_or_a_folder_inside_stays() {
+    let fake = fake().await;
+    fake.state().emails = vec![json!({ "id": "new", "mailboxIds": { "june": true } })];
+    for id in ["june", "2026", "inbox", "trash", "closed"] {
+        let refused = client(&fake).delete_folder(id).await;
+        assert!(
+            matches!(refused, Err(Error::Rejected(_))),
+            "{id}: {refused:?}"
+        );
+    }
+    // Only the server knows about the mail.
+    assert_eq!(requests(&fake), 1);
+    assert_eq!(fake.state().mailboxes.len(), 6);
+    assert_eq!(fake.state().emails.len(), 1);
+}
+
+#[tokio::test]
+async fn a_delete_with_a_lost_answer_is_done() {
+    let fake = fake().await;
+    fake.state().cut_mailbox_set = true;
+    client(&fake).delete_folder("june").await.unwrap();
+    assert_eq!(requests(&fake), 1);
+    assert_eq!(fake.state().mailboxes.len(), 5);
 }

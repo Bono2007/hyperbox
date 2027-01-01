@@ -2,7 +2,7 @@
 //! menu in the sidebar and the command palette show what [`commands`] gives, in its order, and
 //! nothing for a Folder without a command.
 
-use hyperbox_core::contract::model::{Folder, FolderId};
+use hyperbox_core::contract::model::{Account, Folder, FolderId, MailBackend};
 use serde::Serialize;
 
 use crate::mailbox::{self, Parent, Row};
@@ -10,8 +10,8 @@ use crate::mailbox::{self, Parent, Row};
 /// A command on a Folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Command {
-    /// `create`, `rename`, `move`, `hide`, `show`, `delete` or `empty`; `FolderCommands.qml` has the
-    /// words and the icon.
+    /// `create`, `rename`, `move`, `hide`, `show`, `delete`, `deleteForever` or `empty`;
+    /// `FolderCommands.qml` has the words and the icon.
     pub id: &'static str,
     /// The Folders that the command changes, or the one that a new Folder goes in. The undo of the
     /// command changes the same ones. Empty when the person may only read the Folder: the menu then
@@ -117,6 +117,33 @@ fn delete(rows: &[Row], at: usize, deletes: bool) -> Option<Command> {
     (rights.delete || read_only).then(|| Command {
         id: "delete",
         folders: rights.delete.then_some(folder.id).into_iter().collect(),
+    })
+}
+
+/// Whether Hyperbox can delete a Folder for good for this Account.
+pub fn deletes_forever(account: &Account) -> bool {
+    // The IMAP client has no delete yet, and Gmail has no Folder in Trash. The demo, a Gmail
+    // account, can have one.
+    let client = matches!(
+        account.mail.backend,
+        MailBackend::Graph | MailBackend::Jmap { .. }
+    );
+    client || account.settings["demo"] == true
+}
+
+/// Deletes an own Folder inside Trash for good, with its mail and the Folders in it: not where one
+/// of them has to stay. `can`: [`deletes_forever`].
+pub fn delete_forever(rows: &[Row], at: usize, can: bool) -> Option<Command> {
+    let folder = rows[at].folder?;
+    let top = rows[..=at].iter().rfind(|r| r.depth == 0)?;
+    let mut branch = std::iter::once(&rows[at]).chain(mailbox::inside(rows, at));
+    let goes = |r: &Row| {
+        r.folder
+            .is_some_and(|f| f.role.is_none() && f.rights.delete)
+    };
+    (can && top.key == "trash" && branch.all(goes)).then(|| Command {
+        id: "deleteForever",
+        folders: vec![folder.id],
     })
 }
 
@@ -366,6 +393,52 @@ mod tests {
         let mut found = whole(&[1, 2, 3, 4]);
         found[0].1.clear();
         assert_eq!(of(&all, true), found);
+    }
+
+    #[test]
+    fn a_folder_in_trash_can_go_for_good_with_all_that_is_in_it() {
+        let special = |id, name, role| Folder {
+            role: Some(role),
+            ..folder(id, None, name)
+        };
+        let mut all = folders(&[], &[]);
+        all.push(special(7, "INBOX", FolderRole::Inbox));
+        all.push(special(8, "Trash", FolderRole::Trash));
+        all.push(special(9, "Spam", FolderRole::Spam));
+        all.push(folder(10, Some(8), "Old"));
+        all.push(folder(11, Some(10), "June"));
+        all.push(folder(12, Some(8), "More"));
+        all.push(folder(13, Some(9), "In spam"));
+        let of = |all: &[Folder], can| -> Vec<i64> {
+            let rows = mailbox::rows(all);
+            let commands = (0..rows.len()).filter_map(|at| delete_forever(&rows, at, can));
+            let mut ids: Vec<i64> = commands.map(|c| c.folders[0].0).collect();
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(of(&all, true), [10, 11, 12]);
+        assert!(of(&all, false).is_empty());
+        // June has to stay, and Old with it.
+        all[9].rights.delete = false;
+        assert_eq!(of(&all, true), [12]);
+    }
+
+    #[test]
+    fn hyperbox_deletes_a_folder_for_good_where_the_client_can() {
+        let account = |backend| {
+            let mut account =
+                crate::service::google_account("me@example.com".into(), "Work".into(), 1);
+            if let Some(backend) = backend {
+                account.mail.backend = backend;
+            }
+            account
+        };
+        assert!(deletes_forever(&account(Some(MailBackend::Graph))));
+        assert!(!deletes_forever(&account(Some(MailBackend::GmailRest))));
+        assert!(!deletes_forever(&account(None)), "IMAP");
+        let mut demo = account(Some(MailBackend::GmailRest));
+        demo.settings = serde_json::json!({ "demo": true });
+        assert!(deletes_forever(&demo));
     }
 
     #[test]

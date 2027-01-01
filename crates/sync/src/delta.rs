@@ -3,8 +3,11 @@
 
 use std::collections::HashMap;
 
+use hyperbox_core::bins::Bins;
 use hyperbox_core::contract::model::{FlagChanges, Flags, Folder, FolderId, FolderRole};
 use hyperbox_core::contract::source::Action;
+
+use crate::new_folders::as_remote;
 
 /// `flags` with `changes` done.
 pub fn with_changes(mut flags: Flags, changes: FlagChanges) -> Flags {
@@ -67,8 +70,14 @@ pub struct Places {
     trash: Option<FolderId>,
     /// The Folders are labels (Gmail), and the trash takes only these from a Message.
     labels: Option<Vec<FolderId>>,
-    /// The trash, then Spam: a permanent delete works only there.
-    bins: Vec<FolderId>,
+    /// A permanent delete works only there.
+    bins: Bins,
+}
+
+/// The Folders of an Account that [`crate::Engine::delete_forever`] takes Messages out of, by remote
+/// id.
+pub fn bins(folders: &[Folder]) -> Bins {
+    Bins::of(&as_remote(folders))
 }
 
 impl Places {
@@ -85,9 +94,7 @@ impl Places {
                 .collect(),
             trash: with(FolderRole::Trash).next(),
             labels: labels.then(|| with(FolderRole::Inbox).collect()),
-            bins: with(FolderRole::Trash)
-                .chain(with(FolderRole::Spam))
-                .collect(),
+            bins: bins(folders),
         }
     }
 
@@ -104,15 +111,34 @@ impl Places {
         folders
     }
 
-    /// The remote id of the trash when `folders` has it, else of Spam.
-    pub fn bin_of(&self, folders: &[FolderId]) -> Option<&str> {
-        let bin = self.bins.iter().find(|bin| folders.contains(bin))?;
-        self.name(*bin)
+    /// Whether a permanent delete works in this Folder.
+    pub fn is_bin(&self, folder: &Folder) -> bool {
+        self.bins.is_special(&folder.remote_id) || self.bins.is_in_trash(&folder.remote_id)
     }
 
-    /// `folders` without the trash and Spam.
+    /// The Folders of `folders` that a permanent delete takes the Message out of, the trash first.
+    fn leaves(&self, folders: &[FolderId]) -> Vec<&str> {
+        let bins = self.bins.special.iter().chain(&self.bins.in_trash);
+        let there = bins.filter(|bin| self.ids.get(*bin).is_some_and(|id| folders.contains(id)));
+        self.bins.leaves(there.map(String::as_str))
+    }
+
+    /// Whether a permanent delete takes a Message in `folders` out of this one.
+    pub fn deletes_from(&self, folders: &[FolderId], from: &Folder) -> bool {
+        self.leaves(folders).contains(&&*from.remote_id)
+    }
+
+    /// The remote id of the Folder where a permanent delete finds the Message.
+    pub fn bin_of(&self, folders: &[FolderId]) -> Option<&str> {
+        self.leaves(folders).first().copied()
+    }
+
+    /// `folders` after a permanent delete.
     pub fn outside_bins(&self, mut folders: Vec<FolderId>) -> Vec<FolderId> {
-        folders.retain(|f| !self.bins.contains(f));
+        let leaves: Vec<FolderId> = (self.leaves(&folders).iter())
+            .filter_map(|bin| self.ids.get(*bin).copied())
+            .collect();
+        folders.retain(|f| !leaves.contains(f));
         folders
     }
 }

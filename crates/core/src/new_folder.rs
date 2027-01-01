@@ -1,7 +1,8 @@
 //! The part of [`create_folder`](crate::contract::source::MailSource::create_folder),
 //! [`rename_folder`](crate::contract::source::MailSource::rename_folder),
-//! [`move_folder`](crate::contract::source::MailSource::move_folder) and
-//! [`trash_folder`](crate::contract::source::MailSource::trash_folder) that is the same for each
+//! [`move_folder`](crate::contract::source::MailSource::move_folder),
+//! [`trash_folder`](crate::contract::source::MailSource::trash_folder) and
+//! [`delete_folder`](crate::contract::source::MailSource::delete_folder) that is the same for each
 //! provider: never a second Folder with the name, also when the answer of the server is lost.
 
 use crate::contract::model::FolderRole;
@@ -341,6 +342,46 @@ where
         }
         other => other,
     })
+}
+
+/// [`delete_folder`](crate::contract::source::MailSource::delete_folder): checks the list, sends,
+/// and looks again when the answer is an error. `send` looks for mail in the Folder right before
+/// its request, and refuses with [`not_empty`].
+pub async fn delete_once<L, Listed, Sent>(
+    id: &str,
+    list: L,
+    send: impl FnOnce() -> Sent,
+) -> Result<()>
+where
+    L: Fn() -> Listed,
+    Listed: Future<Output = Result<Vec<RemoteFolder>>>,
+    Sent: Future<Output = Result<()>>,
+{
+    let before = list().await?;
+    if before.iter().all(|f| f.remote_id != id) {
+        return Ok(());
+    }
+    deletable(&before, id)?;
+    if before.iter().any(|f| f.parent.as_deref() == Some(id)) {
+        return Err(not_empty());
+    }
+    let refusal = match send().await {
+        Ok(()) => return Ok(()),
+        Err(e @ Error::Auth(_)) => return Err(e),
+        Err(e) => e,
+    };
+    // The server can have done it and then lost the connection.
+    match (list().await, refusal) {
+        (Ok(now), _) if now.iter().all(|f| f.remote_id != id) => Ok(()),
+        (Ok(_), Error::NotFound(message)) => Err(Error::Rejected(message)),
+        (Err(unread), Error::NotFound(_)) => Err(unread),
+        (_, refusal) => Err(refusal),
+    }
+}
+
+/// The refusal of a Folder with mail or a Folder in it.
+pub fn not_empty() -> Error {
+    Error::Rejected("This folder is not empty.".into())
 }
 
 /// A name with the character that the server puts between the levels of a path.
@@ -725,5 +766,60 @@ mod tests {
         let mut folders = tree();
         folders[0].parent = Some("2".into());
         assert!(!is_inside(&folders, "2", "3"));
+    }
+
+    /// Deletes the folder `id` of a server where "Old" (`6`) with "June" (`7`) and "Empty" (`8`)
+    /// are in Trash. Also if the server got the request.
+    fn delete(id: &str, done: bool, answer: Result<()>) -> (Result<()>, bool) {
+        let server = RefCell::new(
+            [
+                tree(),
+                vec![
+                    RemoteFolder::new("t", "Trash", Some(FolderRole::Trash)),
+                    inside("6", "Old", "t"),
+                    inside("7", "June", "6"),
+                    inside("8", "Empty", "t"),
+                ],
+            ]
+            .concat(),
+        );
+        let asked = RefCell::new(false);
+        let result = now(delete_once(
+            id,
+            async || Ok(server.borrow().clone()),
+            async || {
+                *asked.borrow_mut() = true;
+                if done {
+                    server.borrow_mut().retain(|f| f.remote_id != id);
+                }
+                answer
+            },
+        ));
+        (result, asked.into_inner())
+    }
+
+    #[test]
+    fn only_a_folder_with_none_inside_goes_for_good() {
+        for id in ["5", "7", "8"] {
+            assert_eq!(delete(id, true, Ok(())), (Ok(()), true));
+        }
+        for id in ["6", "1", "t"] {
+            let (result, asked) = delete(id, true, Ok(()));
+            assert!(matches!(result, Err(Error::Rejected(_))), "{id}");
+            assert!(!asked, "{id}");
+        }
+        // Another device was first.
+        assert_eq!(delete("gone", true, Ok(())), (Ok(()), false));
+    }
+
+    #[test]
+    fn a_lost_answer_to_a_delete_for_good_looks_at_the_list() {
+        let lost = || Err(Error::Offline("cut off".into()));
+        let missing = || Err(Error::NotFound("404".into()));
+        assert_eq!(delete("8", true, lost()).0, Ok(()));
+        assert_eq!(delete("8", true, missing()).0, Ok(()));
+        assert_eq!(delete("8", false, lost()).0, lost());
+        let (result, _) = delete("8", false, missing());
+        assert!(matches!(result, Err(Error::Rejected(_))));
     }
 }

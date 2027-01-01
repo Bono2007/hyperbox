@@ -385,7 +385,7 @@ fn rename_invitations(tx: &Connection, account: AccountId, messages: &[Pair]) ->
 }
 
 /// The jobs, the finished changes, the emails that a permanent delete keeps, and the lists of
-/// Folders of a move to another backend.
+/// Folders of a move to another backend and of a delete for good.
 fn rename_in_json(
     tx: &Connection,
     account: AccountId,
@@ -436,6 +436,7 @@ fn rename_in_json(
     )?;
     let list = |list: &mut Vec<String>| list.iter_mut().for_each(folder);
     edit(tx, account, "move_plan", "old", "folders", list)?;
+    edit(tx, account, "folder_removals", "id", "folders", list)?;
     let labels = |labels: &mut Vec<Label>| {
         for Label { folder: label, .. } in labels {
             folder(&mut label.remote_id);

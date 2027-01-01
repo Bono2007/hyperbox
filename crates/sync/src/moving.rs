@@ -330,6 +330,7 @@ fn work(s: &State, account: AccountId) -> Result<Option<&'static str>> {
             || has("SELECT EXISTS(SELECT 1 FROM folder_renames WHERE account = ?)")?
             || has("SELECT EXISTS(SELECT 1 FROM folder_moves WHERE account = ?)")?
             || has("SELECT EXISTS(SELECT 1 FROM label_deletes WHERE account = ?)")?
+            || has("SELECT EXISTS(SELECT 1 FROM folder_removals WHERE account = ?)")?
         {
             Some("a folder change")
         } else {
@@ -450,6 +451,7 @@ fn finish(s: &mut State, account: AccountId) -> Result<()> {
         "folder_moves",
         "label_deletes",
         "label_delete_emails",
+        "folder_removals",
     ] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE account = ?"),

@@ -704,6 +704,7 @@ impl Worker {
             self.send_folder_moves().await?;
         }
         self.send_label_deletes().await?;
+        self.send_folder_removals().await?;
         self.flush_queue(batch).await
     }
 
@@ -784,7 +785,9 @@ impl Worker {
                 let folders = s.queue.next_hidden_change_due(account)?;
                 let places = crate::folder_moves::next_due(s, account)?;
                 let labels = crate::label_deletes::next_due(s, account)?;
-                Ok([jobs, folders, places, labels].into_iter().flatten().min())
+                let removals = crate::whole_folder::removing::next_due(&s.queue, account)?;
+                let due = [jobs, folders, places, labels, removals];
+                Ok(due.into_iter().flatten().min())
             })
             .await
     }

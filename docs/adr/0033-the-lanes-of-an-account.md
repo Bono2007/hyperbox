@@ -27,7 +27,7 @@ A move over IMAP gives an email a new id, and a source that compares folders kee
 
 ### Both locks
 Nothing else of the account runs during these:
-- **The count of the emails that a delete of a whole folder takes.**
+- **The count of the emails that a delete of a whole folder takes**, and what is in a folder in Trash that the person deletes forever.
 - **A change of a whole folder and its Undo**, from the list until the jobs are in the queue. A job that ends between the list and the plan is in neither of them.
 - **The copy of a draft.** The server gives it a new id, and a page with that id must not come before the id is saved.
 - **A rename or a move of a folder whose id is its path** (IMAP, `path_renames.rs`, `folder_moves/by_path.rs`), and a new folder there, from the request until the new ids are saved. When nobody knows the paths of the server (a stop, a lost answer), also the look at them, before the next read or change.
@@ -48,11 +48,12 @@ A read can begin before a change and end after it. Each place that saves an answ
 | A cursor that expired | The full sync starts under `reads`. The queue stays as it is. |
 | Folders that are gone (`departed`) | A message goes only when it is in no folder here and no job waits for it. |
 | Old mail in Trash and Spam (`leftovers`) | Only for IMAP. The answer of the server is saved as a page is, between two groups of changes. |
-| A page of the search, an older page, an opened folder | The same save as a page of the sync, with the last change before the request. |
+| A page of the search, an older page, an opened folder | The same save as a page of the sync, with the last change before the request. When a move gave a match of the search a new id meanwhile, the search asks once more, with no change beside it. |
 | A folder list and a hidden folder | The hides that ended since the request go on top of the list (`DoneHides`), then the ones that wait. |
 | A folder list and a rename of a folder | Where the folder keeps its id (ADR 0006), a rename needs no lock. Over IMAP it takes both. A rename that waits is tried once in each round of the Read lane, before the list, and the store keeps the names until it ends (`renames.rs`). |
 | A folder list and a move of a folder | The moves that ended go on top of the list (`DoneMoves`), then the ones that wait. Two minutes count from the request of the list, not from its answer. Only one task at a time sends the moves (`move_turn`), and a rename waits for them. A folder that gets a new id with its move is read again. Over IMAP the move takes both locks. |
 | A folder list and a delete of a folder | In Trash: as a move, with the name too. A deleted label (Gmail): the lists and the pages lose it until the app closes, and the ids of labels that came back with Undo are corrected (`label_deletes.rs`). One task at a time sends the deletes and the moves (`move_turn`). |
+| "Delete forever" of a folder in Trash | The lists that the person says yes to: both locks. Then the emails and the folders go in the lane of the changes. A list from before the end of the delete loses the folders (`whole_folder/removing.rs`). |
 | The list of a whole folder | Both locks. |
 | The progress of a large change | One lane at a time, from the read of the numbers to the last event (`progress.rs`). |
 | A blocked account, or a refused sign-in | Both lanes wait. The jobs stay in the queue. |

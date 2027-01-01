@@ -532,6 +532,17 @@ impl MailSource for DemoSource {
         })
     }
 
+    fn delete_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<()>> {
+        let send = move || async move {
+            if !self.folder_ids(folder, false).await?.is_empty() {
+                return Err(new_folder::not_empty());
+            }
+            self.record().deleted.insert(folder.to_owned());
+            Ok(())
+        };
+        Box::pin(new_folder::delete_once(folder, || self.folders(), send))
+    }
+
     /// A first sync serves the mail newest first, `limit` Messages a call. The demo mail never
     /// changes, so after the last page a sync has no changes.
     fn sync<'a>(

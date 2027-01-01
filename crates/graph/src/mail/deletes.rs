@@ -4,12 +4,13 @@
 //! Graph has no request that names the folders of many messages, and a look at each one costs as
 //! much as its delete. So one page of the ids in Deleted Items or Junk Email is the look for the
 //! [`BATCH`] deletes that follow it at once. Each of them names that folder in its path, as a
-//! single delete does.
+//! single delete does. In an account with a folder inside Deleted Items, a look at one message
+//! first says which folder to read: the deletes of a whole folder come together.
 //!
 //! A message that no page shows, or whose delete Graph refuses, goes alone with its own
 //! look ([`GraphMail::delete_forever`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use futures_util::{StreamExt, stream};
 use hyperbox_core::contract::source::{Action, Applied};
@@ -21,12 +22,15 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::GraphMail;
-use super::apply::removal;
+use super::apply::{Place, removal};
+use super::bins::Bins;
 use crate::api::{BATCH, IMMUTABLE_ID, Request};
 use crate::error::{self, Asked, Error, Result};
 
 /// Fewer messages go alone: that costs about as much.
 const FEW: usize = 4;
+/// The most messages that a look asks for their folder: the rest goes alone.
+const FOLDERS: usize = 8;
 /// Single deletes on their way at the same time: what a mailbox may have.
 const TOGETHER: usize = 4;
 /// The ids of a page that looks for messages, the most that Graph gives.
@@ -126,15 +130,20 @@ impl GraphMail {
                 _ => keep(results, at, self.apply_action(action).await)?,
             }
         }
+        if deletes.is_empty() {
+            return Ok(());
+        }
+        let bins = self.bins().await?;
         if deletes.len() >= FEW {
-            self.delete_in_batches(&deletes, lane, results).await?;
+            self.delete_in_batches(&deletes, &bins, lane, results)
+                .await?;
         }
         let open: Vec<(usize, &str)> = (deletes.into_iter())
             .filter(|(at, _)| results[*at].is_none())
             .collect();
         // Made before the stream: a closure of the stream that borrows gives no `Send` future.
         let requests: Vec<_> = (open.iter())
-            .map(|(_, id)| self.delete_forever(id, lane))
+            .map(|(_, id)| self.delete_forever(id, &bins, lane))
             .collect();
         let mut answers = stream::iter(requests).buffered(TOGETHER);
         for (at, _) in &open {
@@ -146,45 +155,91 @@ impl GraphMail {
         Ok(())
     }
 
-    /// Deletes the messages that the pages of Deleted Items and Junk Email show. One without a
-    /// clear answer gets no result.
+    /// Deletes the messages that the pages of their folders show. One without a clear answer gets
+    /// no result.
     async fn delete_in_batches(
         &self,
         deletes: &[(usize, &str)],
+        bins: &Bins,
         lane: Lane,
         results: &mut Results,
     ) -> Result<()> {
         let mut open: HashMap<&str, usize> = deletes.iter().map(|(at, id)| (*id, *at)).collect();
         // A page without a hit is a request that single deletes do not need.
         let mut empty_pages = 0;
-        for bin in self.trash_and_spam().await? {
-            let (mut skip, mut top) = (0, PAGE);
-            while !open.is_empty() && empty_pages < open.len() {
-                let Some(round) = self.delete_page(&bin, skip, top, &open, lane).await? else {
-                    break;
-                };
-                for (_, id, _) in &round.parts {
-                    open.remove(id.as_str());
-                }
-                let left = self.read_parts(&round.parts, results).await?;
-                if left == 0 && !round.parts.is_empty() {
-                    // Graph takes none of them this way.
+        if !self.has_folder_in_trash() {
+            for bin in &bins.special {
+                let pages = self.delete_on_pages(bin, &mut open, &mut empty_pages, lane, results);
+                if !pages.await? {
                     return Ok(());
                 }
-                if round.hits > BATCH {
-                    // The same place again: the deleted ones are not there any more.
-                    top = DENSE_PAGE;
-                    continue;
+            }
+            return Ok(());
+        }
+        let mut read = HashSet::new();
+        let mut looks = 0;
+        for (_, id) in deletes {
+            if !open.contains_key(id) {
+                continue;
+            }
+            if looks == FOLDERS || open.len() < FEW {
+                break;
+            }
+            looks += 1;
+            let answer = self.api.send(&self.look_at(id, lane)).await?;
+            if !answer.is_success() {
+                match self.api.failure(&answer, Asked::Write).await {
+                    Error::Rejected(_) | Error::NotFound(_) => continue,
+                    error => return Err(error),
                 }
-                if round.last {
-                    break;
-                }
-                empty_pages += usize::from(round.hits == 0);
-                top = PAGE;
-                skip += round.ids - left;
+            }
+            let folder = Place::read(&answer.body)?.parent_folder_id;
+            if !self.is_bin(bins, &folder).await? || !read.insert(folder.clone()) {
+                continue;
+            }
+            let pages = self.delete_on_pages(&folder, &mut open, &mut empty_pages, lane, results);
+            if !pages.await? {
+                break;
             }
         }
         Ok(())
+    }
+
+    /// Reads the pages of `bin` and deletes what is in `open`. `false`: Graph takes none of them
+    /// this way.
+    async fn delete_on_pages(
+        &self,
+        bin: &str,
+        open: &mut HashMap<&str, usize>,
+        empty_pages: &mut usize,
+        lane: Lane,
+        results: &mut Results,
+    ) -> Result<bool> {
+        let (mut skip, mut top) = (0, PAGE);
+        while !open.is_empty() && *empty_pages < open.len() {
+            let Some(round) = self.delete_page(bin, skip, top, open, lane).await? else {
+                break;
+            };
+            for (_, id, _) in &round.parts {
+                open.remove(id.as_str());
+            }
+            let left = self.read_parts(&round.parts, results).await?;
+            if left == 0 && !round.parts.is_empty() {
+                return Ok(false);
+            }
+            if round.hits > BATCH {
+                // The same place again: the deleted ones are not there any more.
+                top = DENSE_PAGE;
+                continue;
+            }
+            if round.last {
+                break;
+            }
+            *empty_pages += usize::from(round.hits == 0);
+            top = PAGE;
+            skip += round.ids - left;
+        }
+        Ok(true)
     }
 
     /// Reads one page of `bin` and deletes the first [`BATCH`] messages of `open` on it. `None`:

@@ -728,7 +728,9 @@ impl Host for AppHost {
     }
 
     async fn list_folders(&self, account: AccountId) -> Result<Value> {
-        let folders = self.s().read(move |store| store.folders(account)).await?;
+        let mut folders = self.s().read(move |store| store.folders(account)).await?;
+        let deleted = self.s().engine.folders_being_deleted(vec![account]).await?;
+        folders.retain(|f| !deleted.contains(&f.id));
         Ok(folder_list(&folders))
     }
 

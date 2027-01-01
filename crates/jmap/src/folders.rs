@@ -9,6 +9,7 @@
 
 use std::collections::HashSet;
 
+use hyperbox_core::bins::Bins;
 use hyperbox_core::contract::model::FolderRole;
 use hyperbox_core::contract::source::{FolderRights, RemoteFolder};
 use hyperbox_core::contract::{Error, Result};
@@ -56,13 +57,9 @@ struct Mailbox {
     my_rights: Value,
 }
 
-/// The ids of the folders that Hyperbox shows as Trash and Spam.
-pub(crate) async fn trash_and_spam(api: &Api, lane: Lane) -> Result<Vec<String>> {
-    let folders = folders(api, lane).await?.into_iter();
-    Ok(folders
-        .filter(|f| matches!(f.role, Some(FolderRole::Trash | FolderRole::Spam)))
-        .map(|f| f.remote_id)
-        .collect())
+/// The folders whose mail can be deleted for good.
+pub(crate) async fn bins(api: &Api, lane: Lane) -> Result<Bins> {
+    Ok(Bins::of(&folders(api, lane).await?))
 }
 
 pub(crate) async fn folders(api: &Api, lane: Lane) -> Result<Vec<RemoteFolder>> {
@@ -153,6 +150,39 @@ pub(crate) async fn trash(api: &Api, id: &str) -> Result<RemoteFolder> {
         let answer = update(api, &[id], &change).await?.remove(0);
         answer.map_err(new_folder::refused_place)?;
         Ok(id.to_owned())
+    })
+    .await
+}
+
+/// Deletes a mailbox without mail and without one inside. The server looks at both in the same
+/// step (`mailboxHasEmail`, `mailboxHasChild`), so an email that comes in meanwhile is safe.
+pub(crate) async fn delete(api: &Api, id: &str) -> Result<()> {
+    const SET: &str = "Mailbox/set";
+    let list = || folders(api, Lane::Now);
+    new_folder::delete_once(id, list, || async move {
+        let session = api.session_in(Lane::Now).await?;
+        let call = Call {
+            name: SET,
+            args: json!({
+                "accountId": session.account,
+                "destroy": [id],
+                "onDestroyRemoveEmails": false,
+            }),
+        };
+        let answer = api.set(call, Lane::Now).await?;
+        let answer = answer.ok_or_else(error::call_too_large)?;
+        let destroyed = answer["destroyed"].as_array();
+        if destroyed.is_some_and(|ids| ids.iter().any(|one| one == id)) {
+            return Ok(());
+        }
+        Err(match answer["notDestroyed"].get(id) {
+            Some(refusal) => match refusal["type"].as_str() {
+                Some("notFound") => gone(),
+                Some("mailboxHasEmail" | "mailboxHasChild") => new_folder::not_empty(),
+                _ => error::from_set(SET, refusal),
+            },
+            None => error::unreadable(),
+        })
     })
     .await
 }

@@ -342,6 +342,27 @@ impl MailState {
         message.left.push((message.folder.clone(), version));
         message.version = version;
     }
+
+    /// Deletes a folder with everything in it for good.
+    pub fn remove_folder(&mut self, folder: &str) {
+        self.version += 1;
+        let version = self.version;
+        self.folders.retain(|f| f.id != folder);
+        for message in self.messages.values_mut() {
+            if message.folder == folder && !message.deleted {
+                message.deleted = true;
+                message.left.push((folder.into(), version));
+                message.version = version;
+            }
+        }
+        let inside = |f: &&FakeFolder| f.parent.as_deref() == Some(folder);
+        let inside: Vec<String> = (self.folders.iter().filter(inside))
+            .map(|f| f.id.clone())
+            .collect();
+        for folder in inside {
+            self.remove_folder(&folder);
+        }
+    }
 }
 
 pub struct FakeGraphMail {
@@ -478,17 +499,7 @@ impl FakeGraphMail {
 
     /// Deletes a folder and its messages for good (as when Deleted Items is emptied).
     pub fn delete_folder(&self, folder: &str) {
-        let mut state = self.state();
-        state.version += 1;
-        let version = state.version;
-        state.folders.retain(|f| f.id != folder);
-        for message in state.messages.values_mut() {
-            if message.folder == folder && !message.deleted {
-                message.deleted = true;
-                message.left.push((folder.into(), version));
-                message.version = version;
-            }
-        }
+        self.state().remove_folder(folder);
     }
 
     /// Another client (Outlook) edits the draft `id` in place: same id and headers, a new
@@ -781,7 +792,12 @@ fn answer(
                 f.id == *name || f.well_known.is_some_and(|w| w.eq_ignore_ascii_case(name))
             });
             match folder {
-                Some(f) => ok(json!({ "id": f.id })),
+                Some(f) => {
+                    let inside = |m: &&FakeMessage| !m.deleted && m.folder == f.id;
+                    let mut row = folder_row(state, f);
+                    row["totalItemCount"] = state.messages.values().filter(inside).count().into();
+                    ok(selected(row, &query))
+                }
                 None => error(404, "ErrorItemNotFound"),
             }
         }

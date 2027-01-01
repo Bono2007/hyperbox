@@ -37,6 +37,7 @@ mod codes;
 mod db;
 mod deletes;
 mod delta;
+pub use delta::bins;
 mod departed;
 mod draft_mirror;
 mod drafts;
@@ -86,6 +87,7 @@ mod sent_elsewhere;
 mod syncing;
 mod watching;
 mod whole_folder;
+pub use whole_folder::removing::FolderContents;
 pub use whole_folder::{FolderChange, FolderChangeId, FolderChanged};
 
 use std::collections::{HashMap, HashSet};
@@ -113,6 +115,7 @@ use bodies::{Fetched, InFlight};
 use clock::Clock;
 use db::Db;
 use queue::{NewOutbox, Queue};
+use whole_folder::removing::check_not_deleted;
 
 /// How often an Account asks its server for changes, unless [`Engine::wake`] asks sooner.
 pub const DEFAULT_POLL: Duration = Duration::from_secs(60);
@@ -389,6 +392,15 @@ pub enum Event {
         account: AccountId,
         folder: FolderId,
         name: String,
+    },
+    /// The Folder with this `name` is shown again after [`Engine::delete_folder_forever`], with what
+    /// is left in it: the server refused, an email or a Folder came into it, or another device took
+    /// it out of Trash. `refused`: it was the server.
+    FolderStays {
+        account: AccountId,
+        folder: FolderId,
+        name: String,
+        refused: bool,
     },
     /// The server refused for good to take the Folder with this `name` out of Trash and into
     /// `parent` (`None`: the top level), so it stays there. `taken`: a Folder in `parent` has the
@@ -1277,10 +1289,11 @@ impl Engine {
         self.change_thread(Change::Trash(thread)).await.map(drop)
     }
 
-    /// Deletes these Messages for good, with no Undo: the ones that are in the trash or Spam now.
+    /// Deletes these Messages for good, with no Undo: the ones that are in the trash, in a Folder
+    /// inside it or in Spam now.
     /// Returns how many. When it stops part-way with an error, the Messages before are deleted.
     ///
-    /// Each one leaves the server only while it is still in the trash or Spam there. The ones
+    /// Each one leaves the server only while it is still in such a Folder there. The ones
     /// that the server does not delete come back, with one [`Event::DeleteRefused`] for all.
     pub async fn delete_forever(&self, messages: Vec<MessageId>) -> Result<usize> {
         let deleted = self
@@ -1322,6 +1335,49 @@ impl Engine {
     /// says it, so the ones that are not on this computer count. Changes nothing.
     pub async fn count_deletable(&self, account: AccountId, folder: FolderId) -> Result<usize> {
         self.worker(account)?.count_deletable(folder).await
+    }
+
+    /// What is in a Folder inside Trash now, on the server, with the Folders inside it. An error
+    /// says that it cannot go for good, or that the server gives no answer (offline). Changes
+    /// nothing.
+    pub async fn folder_contents(
+        &self,
+        account: AccountId,
+        folder: FolderId,
+    ) -> Result<FolderContents> {
+        self.worker(account)?.folder_contents(folder).await
+    }
+
+    /// Deletes a Folder inside Trash for good with these `contents`, with no Undo. It leaves
+    /// [`Self::folders_being_deleted`] when the server has done it, also after a restart. What came
+    /// into it after `contents` stays, and the Folder with it: [`Event::FolderStays`]. After an
+    /// error (offline) nothing changed.
+    pub async fn delete_folder_forever(
+        &self,
+        account: AccountId,
+        contents: &FolderContents,
+    ) -> Result<()> {
+        self.worker(account)?
+            .delete_folder_forever(contents)
+            .await?;
+        self.changed(account);
+        Ok(())
+    }
+
+    /// The Folders that [`Self::delete_folder_forever`] removes now. The store still has them, and
+    /// nothing shows them.
+    pub async fn folders_being_deleted(
+        &self,
+        accounts: Vec<AccountId>,
+    ) -> Result<HashSet<FolderId>> {
+        let read = move |s: &db::State| {
+            let mut folders = HashSet::new();
+            for account in accounts {
+                folders.extend(whole_folder::removing::being_deleted(s, account)?);
+            }
+            Ok(folders)
+        };
+        self.inner.db.read_both(read).await
     }
 
     /// Undoes [`Engine::change_folder`]: each email gets back what it had, and one that something
@@ -1981,7 +2037,10 @@ impl Engine {
         let old = self
             .inner
             .db
-            .call(move |s| folder_moves::start(s, account, folder, parent))
+            .call(move |s| {
+                check_not_deleted(s, account, folder)?;
+                folder_moves::start(s, account, folder, parent)
+            })
             .await?;
         if old != parent {
             self.changed(account);
@@ -2000,6 +2059,7 @@ impl Engine {
     ) -> Result<DeletedFolder> {
         let now = self.inner.clock.now_ms();
         let deleted = self.inner.db.call(move |s| {
+            check_not_deleted(s, account, folder)?;
             if label_deletes::has_labels(s, account)? {
                 label_deletes::delete(s, account, folder, now)
             } else {
@@ -2019,9 +2079,12 @@ impl Engine {
         deleted: &DeletedFolder,
     ) -> Result<Vec<(FolderId, FolderId)>> {
         let deleted = deleted.clone();
-        let ids = self.inner.db.call(move |s| match deleted.labels {
-            Some(id) => label_deletes::restore(s, account, id),
-            None => folder_moves::restore(s, account, &deleted).map(|()| Vec::new()),
+        let ids = self.inner.db.call(move |s| {
+            check_not_deleted(s, account, deleted.folder)?;
+            match deleted.labels {
+                Some(id) => label_deletes::restore(s, account, id),
+                None => folder_moves::restore(s, account, &deleted).map(|()| Vec::new()),
+            }
         });
         let ids = ids.await?;
         self.changed(account);

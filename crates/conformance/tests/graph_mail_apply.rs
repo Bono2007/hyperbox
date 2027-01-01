@@ -406,9 +406,11 @@ fn kept(fake: &FakeGraphMail) -> Vec<String> {
 #[tokio::test]
 async fn only_a_message_in_deleted_items_or_junk_email_goes_for_good() {
     let fake = FakeGraphMail::start().await;
-    fake.state()
-        .folders
-        .push(FakeFolder::new("f-below", "Old", Some(TRASH)));
+    fake.state().folders.extend([
+        FakeFolder::new("f-below", "Old", Some(TRASH)),
+        FakeFolder::new("f-deep", "June", Some("f-below")),
+        FakeFolder::new("f-ads", "Ads", Some(JUNK)),
+    ]);
     for (id, folder) in [
         ("t1", TRASH),
         ("t2", TRASH),
@@ -416,6 +418,8 @@ async fn only_a_message_in_deleted_items_or_junk_email_goes_for_good() {
         ("i1", INBOX),
         ("p1", PROJECTS),
         ("b1", "f-below"),
+        ("d1", "f-deep"),
+        ("j2", "f-ads"),
     ] {
         fake.deliver(folder, id, "Hello", "2026-11-20T09:00:00Z");
     }
@@ -426,12 +430,15 @@ async fn only_a_message_in_deleted_items_or_junk_email_goes_for_good() {
         ("j1", Applied::Gone),
         ("i1", Applied::Unchanged),
         ("p1", Applied::Unchanged),
-        ("b1", Applied::Unchanged),
+        // A folder inside Deleted Items counts too, on each level.
+        ("b1", Applied::Gone),
+        ("d1", Applied::Gone),
+        ("j2", Applied::Unchanged),
     ] {
         assert_eq!(mail.apply(&delete(id)).await.unwrap(), applied, "{id}");
     }
 
-    assert_eq!(kept(&fake), ["b1", "i1", "p1", "t2"]);
+    assert_eq!(kept(&fake), ["i1", "j2", "p1", "t2"]);
     assert_eq!(
         requests(&fake),
         [
@@ -441,9 +448,42 @@ async fn only_a_message_in_deleted_items_or_junk_email_goes_for_good() {
             removal(JUNK, "j1"),
             look("i1"),
             look("p1"),
+            // The folders that the list names, and then a new look right before the delete.
             look("b1"),
+            look("b1"),
+            removal("f-below", "b1"),
+            look("d1"),
+            look("d1"),
+            removal("f-deep", "d1"),
+            look("j2"),
         ]
     );
+}
+
+/// Another device takes the folder out of Deleted Items.
+#[tokio::test]
+async fn a_message_of_a_folder_that_left_deleted_items_stays() {
+    let fake = FakeGraphMail::start().await;
+    let below = FakeFolder::new("f-below", "Old", Some(TRASH));
+    fake.state().folders.push(below);
+    for n in 0..30 {
+        fake.deliver(
+            "f-below",
+            &format!("m{n:03}"),
+            "Hello",
+            "2026-11-20T09:00:00Z",
+        );
+    }
+    let mail = source(&fake);
+    mail.folders().await.unwrap();
+    for folder in &mut fake.state().folders {
+        if folder.id == "f-below" {
+            folder.parent = None;
+        }
+    }
+    let results = mail.apply_all(&deletes(0..30), Priority::Bulk).await;
+    assert_eq!(results, vec![Ok(Applied::Unchanged); 30]);
+    assert_eq!(kept(&fake).len(), 30);
 }
 
 /// The worst moment: another device takes the message out of the folder after the look.
@@ -609,6 +649,25 @@ async fn many_deletes_go_in_batches() {
     assert_eq!(kept(&fake).len(), 20);
     // 54 in Deleted Items and 6 in Junk Email: a page right before each batch, none alone.
     assert_eq!(sent(&fake), (4, 4, 0));
+}
+
+#[tokio::test]
+async fn a_folder_inside_deleted_items_goes_in_batches() {
+    let fake = bins(80).await;
+    let below = FakeFolder::new("f-below", "Old", Some(TRASH));
+    fake.state().folders.push(below);
+    for n in 0..60 {
+        let folder = if n < 20 { INBOX } else { "f-below" };
+        fake.move_to(&format!("m{n:03}"), folder);
+    }
+    let mail = source(&fake);
+    mail.folders().await.unwrap();
+    fake.take_seen();
+    let results = mail.apply_all(&deletes(20..60), Priority::Bulk).await;
+    assert_eq!(results, vec![Ok(Applied::Gone); 40]);
+    assert_eq!(kept(&fake).len(), 40);
+    // One look for the folder, and a page right before each batch.
+    assert_eq!(sent(&fake), (2, 2, 1));
 }
 
 /// Each answer is the one that the message gets alone.

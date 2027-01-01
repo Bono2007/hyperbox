@@ -56,6 +56,14 @@ impl Db {
         self.run(None, false, move |s| f(s.store.as_ref())).await
     }
 
+    /// [`Db::read`] with the queue, as far as its jobs are published.
+    pub async fn read_both<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&State) -> Result<R> + Send + 'static,
+    ) -> Result<R> {
+        self.run(None, false, move |s| f(s)).await
+    }
+
     /// Publishes the jobs of a large change in slices, so that a short call gets the lock between
     /// them. A call that needs the queue publishes the rest first ([`Queue::recover_edit`]).
     pub async fn publish_edits(&self) -> Result<()> {

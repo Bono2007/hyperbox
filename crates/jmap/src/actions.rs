@@ -20,6 +20,7 @@
 
 use std::collections::HashSet;
 
+use hyperbox_core::bins::Bins;
 use hyperbox_core::contract::model::{FlagChanges, Flags};
 use hyperbox_core::contract::source::{Action, Applied};
 use hyperbox_core::contract::{Error, Result};
@@ -201,9 +202,9 @@ fn read(answer: &Value, part: &[Update<'_>], results: &mut Results) {
     }
 }
 
-/// Destroys the Emails that are only in the Trash or in Spam. One that is also in another mailbox
-/// only leaves these two, and one that is in neither stays. Each id comes with the place of its
-/// result.
+/// Destroys the Emails that are only in the Trash, in Spam or in one mailbox inside the Trash
+/// ([`Bins::leaves`]). One that is also in another mailbox only leaves these, and one that is in
+/// none of them stays. Each id comes with the place of its result.
 ///
 /// The change names the state of the look (`ifInState`). When any mail of the account changed after
 /// it, the server refuses the whole change, and Hyperbox looks again. So an Email that leaves the
@@ -219,7 +220,7 @@ async fn delete_forever(
     if deletes.is_empty() {
         return Ok(());
     }
-    let bins = match or_stop(folders::trash_and_spam(api, lane).await)? {
+    let bins = match or_stop(folders::bins(api, lane).await)? {
         Ok(bins) => bins,
         Err(error) => {
             for (at, _) in deletes {
@@ -257,7 +258,7 @@ async fn delete_forever(
 async fn delete_part(
     api: &Api,
     account: &str,
-    bins: &[String],
+    bins: &Bins,
     part: &[(usize, &str)],
     lane: Lane,
     results: &mut Results,
@@ -275,8 +276,9 @@ async fn delete_part(
                 results[at] = Some(Ok(Applied::Gone));
                 continue;
             };
+            let leaves = bins.leaves(mailboxes.iter().map(String::as_str));
             let (leaves, stays): (Vec<_>, Vec<_>) =
-                (mailboxes.iter().cloned()).partition(|m| bins.contains(m));
+                (mailboxes.iter().cloned()).partition(|m| leaves.contains(&&**m));
             if leaves.is_empty() {
                 results[at] = Some(Ok(Applied::Unchanged));
                 continue;

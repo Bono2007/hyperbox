@@ -26,11 +26,21 @@ QtObject {
     property var openAccounts: ({})
     readonly property var sidebarAccounts: nav.accounts.map(a => Object.assign({}, a, mailStatus.health(a), {
         open: openAccounts[a.id] === true, new: lookedAt.includes(a.id) ? 0 : a.new ?? 0,
-        createOff: offline(a.id) ? offlineText : "", renameOff: offline(a.id) ? renameOfflineText : "", rows: withNaming(a.id, withMaking(a)) }))
+        createOff: offline(a.id) ? offlineText : "", renameOff: offline(a.id) ? renameOfflineText : "",
+        removeOff: offline(a.id) ? removeOfflineText : "", rows: withNaming(a.id, withMaking(withoutRemoved(a))) }))
     readonly property string offlineText: qsTr("Connect to the internet to create a folder.")
     readonly property string renameOfflineText: qsTr("Connect to the internet to rename a folder.")
+    readonly property string removeOfflineText: qsTr("Connect to the internet to delete a folder forever.")
     property var offlineAccounts: mailStatus.syncStates.filter(s => s.state === "offline").map(s => s.id)
     function offline(account) { return offlineAccounts.includes(account) }
+
+    // The folders in Trash that go for good, before `nav` is without them: { account, folder, keys },
+    // with the keys of the rows that go.
+    property var removed: []
+    function withoutRemoved(account) {
+        const keys = [].concat(...removed.filter(r => r.account === account.id).map(r => r.keys))
+        return keys.length ? Object.assign({}, account, { rows: account.rows.filter(row => !keys.includes(rowKey(row))) }) : account
+    }
 
     // The new folders that wait for the server with no dialog open: { account, parent (the key of a
     // row, or ""), name, id }. Each one has a row until the folder itself is in `nav`.

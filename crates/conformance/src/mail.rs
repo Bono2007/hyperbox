@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use hyperbox_core::bins::Bins;
 use hyperbox_core::contract::model::{Flags, FolderRole, Timestamp};
 use hyperbox_core::contract::query::Query;
 use hyperbox_core::contract::source::{
@@ -18,6 +19,12 @@ use hyperbox_core::new_folder;
 use tokio::time::Instant;
 
 use crate::lanes::History;
+
+/// What another device does before the next call of this name ([`Script::before`]).
+pub struct Before {
+    pub call: &'static str,
+    pub change: Box<dyn FnOnce(&mut Script) + Send>,
+}
 
 /// How the server names a Message after a move or trash. With `Copyuid` and `Unknown` the ids
 /// are mailbox UIDs: a move or trash of a gone id is `Applied::Unknown`, as `hyperbox-imap`
@@ -142,6 +149,12 @@ pub struct Script {
     pub cut_trash: Vec<String>,
     /// Every `trash_folder` that the server got.
     pub trashed: Vec<String>,
+    /// As `move_answers`, for `delete_folder`.
+    pub removal_answers: VecDeque<Result<()>>,
+    /// Every `delete_folder` that the server got.
+    pub removals: Vec<String>,
+    /// Runs once, before the server does a call of this name: the change of another device.
+    pub before: Option<Before>,
     /// This many `folders` lists do not have the made Folders yet.
     pub late_lists: usize,
     /// The next `apply` acts, then answers `Offline` (the answer was lost).
@@ -435,6 +448,9 @@ impl Fake {
     fn call(&self, name: &'static str) -> Result<MutexGuard<'_, Script>> {
         let mut s = self.script();
         s.calls.push((name, Instant::now()));
+        if let Some(before) = s.before.take_if(|before| before.call == name) {
+            (before.change)(&mut s);
+        }
         match &s.down {
             Some(e) => Err(e.clone()),
             None => Ok(s),
@@ -510,6 +526,20 @@ impl Script {
         }
         found.parent = Some(trash);
         Ok(Some(found.clone()))
+    }
+
+    fn remove_folder(&mut self, folder: &str) -> Result<()> {
+        if self.folders.iter().all(|f| f.remote_id != folder) {
+            return Ok(());
+        }
+        new_folder::deletable(&self.folders, folder)?;
+        let child = |f: &RemoteFolder| f.parent.as_deref() == Some(folder);
+        let holds = |m: &Remote| m.folders.iter().any(|f| f == folder);
+        if self.folders.iter().any(child) || self.server.values().any(holds) {
+            return Err(new_folder::not_empty());
+        }
+        self.folders.retain(|f| f.remote_id != folder);
+        Ok(())
     }
 
     fn note_history(&mut self) {
@@ -602,7 +632,7 @@ impl Script {
         m.folders.iter().any(|f| self.is_bin(f))
     }
 
-    /// `Action::Delete`: only what is in the trash or in Spam now.
+    /// `Action::Delete`: only what is in the trash, in Spam or in one Folder inside the trash now.
     fn delete(&mut self, id: &str) -> Applied {
         let Some(mut m) = self.server.get(id).cloned() else {
             return match self.ids {
@@ -610,10 +640,13 @@ impl Script {
                 Ids::Stable | Ids::Silent => Applied::Gone,
             };
         };
-        if !self.is_deleted(&m) {
+        let bins = Bins::of(&self.folders);
+        let leaves = bins.leaves(m.folders.iter().map(String::as_str));
+        if leaves.is_empty() {
             return Applied::Unchanged;
         }
-        m.folders.retain(|f| !self.is_bin(f));
+        let leaves: Vec<String> = leaves.into_iter().map(str::to_owned).collect();
+        m.folders.retain(|f| !leaves.contains(f));
         if self.labels || m.folders.is_empty() {
             self.server.remove(id);
             return Applied::Gone;
@@ -1126,6 +1159,23 @@ impl MailSource for Fake {
                 more: at + limit < mail.len(),
                 unopened: Vec::new(),
             })
+        })
+    }
+
+    fn delete_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let delay = self.call("delete_folder")?.apply_delay;
+            if let Some(d) = delay {
+                tokio::time::sleep(d).await;
+            }
+            let mut s = self.script();
+            s.removals.push(folder.to_owned());
+            s.removal_answers.pop_front().unwrap_or(Ok(()))?;
+            s.remove_folder(folder)?;
+            if std::mem::take(&mut s.lose_next_answer) {
+                return Err(Error::Offline("connection lost".into()));
+            }
+            Ok(())
         })
     }
 

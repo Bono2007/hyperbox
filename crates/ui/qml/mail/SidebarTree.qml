@@ -759,6 +759,8 @@ Item {
     function workOf(line) { return line?.row ? sidebar.folderWork[line.account + ":" + (line.row.folder ? line.row.id : line.row.key)] ?? null : null }
     // Why the account cannot rename a folder now, "" when it can.
     function renameOff(account) { return sidebar.accounts.find(a => a.id === account)?.renameOff ?? "" }
+    // Why the account cannot delete a folder in Trash for good now, "" when it can.
+    function removeOff(account) { return sidebar.accounts.find(a => a.id === account)?.removeOff ?? "" }
     // The items for a line, with { kind: "line" } between two groups of them.
     function itemsOf(id) {
         const line = at(id)
@@ -781,6 +783,8 @@ Item {
             if (command.id === "move") return { kind: "item", label, icon, later: true, run }
             if (command.id === "delete")
                 return { kind: "item", label, icon, danger: true, kbd: Keymap.hint("folders.delete"), reason: command.folders.length ? "" : FolderCommands.readOnlyText, later: true, run }
+            if (command.id === "deleteForever")
+                return { kind: "item", label, icon, danger: true, kbd: Keymap.hint("folders.delete"), reason: removeOff(line.account), later: true, run }
             if (command.id === "empty") return { kind: "item", label, icon, danger: true, reason: workOf(line)?.off ?? "", later: true, run }
             return command.id === "rename"
                 ? { kind: "item", label, icon, kbd: Keymap.hint("folders.rename"), reason: renameOff(line.account), later: true, run }
@@ -1030,7 +1034,7 @@ Item {
     }
 
     function deleteFolder(id) {
-        const line = at(id), command = line?.kind === "row" && id !== fieldId && !line.naming ? line.row.menu?.find(c => c.id === "delete") : null
+        const line = at(id), command = line?.kind === "row" && id !== fieldId && !line.naming ? line.row.menu?.find(c => c.id === "delete" || c.id === "deleteForever") : null
         endFind()
         if (command) folderCommand(line.account, line.row, command)
     }

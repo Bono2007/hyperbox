@@ -221,7 +221,9 @@ pub enum Action {
     /// To the trash; the server decides when it is gone.
     Trash { remote_id: String },
     /// Gone for good, with no Undo (contract v23). Only while the Message is in the trash or in
-    /// Spam on the server: the source looks just before it deletes.
+    /// Spam on the server: the source looks just before it deletes. A Message of a Folder inside
+    /// the trash goes out of that Folder (contract v34), but not when it is in the trash itself or
+    /// in Spam too: it then leaves only these. In two Folders inside the trash, it stays.
     Delete { remote_id: String },
 }
 
@@ -654,6 +656,24 @@ pub trait MailSource: Send + Sync {
     /// the server is lost, the source looks at the Folder before it gives the error. The default is
     /// `Rejected`.
     fn trash_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<Option<RemoteFolder>>> {
+        let _ = folder;
+        Box::pin(async {
+            Err(super::Error::Rejected(
+                "This account cannot delete a folder.".into(),
+            ))
+        })
+    }
+
+    /// Deletes `folder` (a `RemoteFolder::remote_id`) for good (contract v34): a Folder with no
+    /// Message and no Folder in it. `rights.delete` of the Folder says where it is possible. The
+    /// caller decides which Folder may go: a source does not look if it is in the trash.
+    ///
+    /// It never deletes a Message: the source looks just before the request, and a Folder that is
+    /// not empty is [`Error::Rejected`](super::Error::Rejected), as is every other Folder that
+    /// stays. A Folder that the server does not have any more is no error, so a caller that does
+    /// not know the end of an earlier call calls again. When the answer of the server is lost, the
+    /// source looks at the Folder before it gives the error. The default is `Rejected`.
+    fn delete_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<()>> {
         let _ = folder;
         Box::pin(async {
             Err(super::Error::Rejected(

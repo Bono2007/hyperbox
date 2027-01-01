@@ -207,6 +207,45 @@ pub mod qobject {
             reason: QString,
             undos: QString,
         );
+        /// What the server has in a Folder inside Trash, with the Folders in it. The answer is
+        /// `folderContents` with the same `ask`. Hyperbox keeps what the last answer counted.
+        #[qinvokable]
+        #[cxx_name = "askFolderContents"]
+        fn ask_folder_contents(self: &MailService, ask: i32, account: f64, folder: f64);
+        /// The numbers, `folders` with the Folder itself, or -1 with why not
+        /// (`large_changes::why_not`).
+        #[qsignal]
+        #[cxx_name = "folderContents"]
+        fn folder_contents(
+            self: Pin<&mut MailService>,
+            ask: i32,
+            folders: f64,
+            emails: f64,
+            kind: QString,
+            reason: QString,
+        );
+        /// Deletes for good what `folderContents` counted for this `ask`, and nothing else.
+        /// `largeChangesJson` shows how far the server is with the emails.
+        #[qinvokable]
+        #[cxx_name = "deleteFolderForever"]
+        fn delete_folder_forever(self: &MailService, ask: i32);
+        /// The Folder is out of the list, or `kind` and `reason` say why nothing changed. `undos` as
+        /// in `folderEmptied`.
+        #[qsignal]
+        #[cxx_name = "folderDeletedForever"]
+        fn folder_deleted_forever(
+            self: Pin<&mut MailService>,
+            ask: i32,
+            kind: QString,
+            reason: QString,
+            undos: QString,
+        );
+        /// A Folder is in the list again after `deleteFolderForever`, with what is left in it: JSON
+        /// `{ account, folder, name, provider, refused }`. `refused`: the server did not delete it.
+        /// Else something came into it, or it left Trash.
+        #[qsignal]
+        #[cxx_name = "folderStays"]
+        fn folder_stays(self: Pin<&mut MailService>, folder: QString);
         /// Marks every email of the folders as read, also the ones that are not on this computer.
         /// `folders`: `[[account, folder], …]` as JSON. They do not wait for each other, and there
         /// is one answer. `largeChangesJson` shows how far the servers are.
@@ -607,7 +646,7 @@ use hyperbox_core::contract::model::{
 use hyperbox_core::contract::store::Store;
 use hyperbox_core::contract::{Error, Result};
 use hyperbox_core::new_folder;
-use hyperbox_sync::{AccountState, Event, FolderChange, OutboxState};
+use hyperbox_sync::{AccountState, Event, FolderChange, FolderContents, OutboxState};
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
@@ -623,12 +662,21 @@ pub struct MailServiceRust {
     menu_requests: HashMap<ThreadId, u64>,
     /// The number of the last question for a selection. The work for an older one stops.
     selection_menu: Arc<AtomicI32>,
+    /// The last question of `askFolderContents`.
+    contents: Arc<Mutex<Question>>,
     accounts_json: QString,
     now_ms: f64,
     status: QString,
     offline_json: QString,
     account_states_json: QString,
     large_changes_json: QString,
+}
+
+#[derive(Default)]
+struct Question {
+    ask: i32,
+    /// What the server answered.
+    found: Option<(AccountId, FolderContents)>,
 }
 
 impl Default for MailServiceRust {
@@ -640,6 +688,7 @@ impl Default for MailServiceRust {
             menu_sequence: 0,
             menu_requests: HashMap::new(),
             selection_menu: Arc::default(),
+            contents: Arc::default(),
             accounts_json: QString::from(accounts_text(s).as_str()),
             now_ms: s.now.map_or(0.0, |t| t as f64 * 1000.0),
             status: QString::from(status),
@@ -854,6 +903,21 @@ impl cxx_qt::Initialize for qobject::MailService {
                             service.folder_delete_refused(QString::from(text.as_str()))
                         })
                     }
+                    Some(Event::FolderStays {
+                        account,
+                        folder,
+                        name,
+                        refused,
+                    }) => {
+                        let provider = s.account(account);
+                        let provider = provider.as_ref().map_or("", menu_actions::provider);
+                        let text = json!({
+                            "account": account, "folder": folder, "name": name,
+                            "provider": provider, "refused": refused,
+                        })
+                        .to_string();
+                        qt.queue(move |service| service.folder_stays(QString::from(text.as_str())))
+                    }
                     Some(Event::FolderStaysInTrash {
                         account,
                         folder,
@@ -929,6 +993,15 @@ impl cxx_qt::Initialize for qobject::MailService {
 /// The ids of Threads, from the JSON of QML.
 fn thread_ids(json: &str) -> Result<Vec<ThreadId>> {
     serde_json::from_str(json).map_err(|e| Error::Invalid(format!("threads: {e}")))
+}
+
+/// What the menus need to know about the Folders of each Account.
+async fn known_folders(s: &Service) -> Result<menu_actions::Known> {
+    let accounts = s.accounts().iter().map(|a| a.id).collect();
+    Ok(menu_actions::Known {
+        unopened: s.engine.unopened(),
+        deleted: s.engine.folders_being_deleted(accounts).await?,
+    })
 }
 
 /// Takes the facts of many Threads (`threads`: their ids as JSON) into what `new` makes, in
@@ -1253,6 +1326,71 @@ impl qobject::MailService {
         });
     }
 
+    fn ask_folder_contents(&self, ask: i32, account: f64, folder: f64) {
+        let (account, folder) = (AccountId(account as i64), FolderId(folder as i64));
+        let (qt, question) = (self.qt_thread(), Arc::clone(&self.contents));
+        *question.lock().unwrap() = Question { ask, found: None };
+        service().spawn(async move {
+            let found = service().engine.folder_contents(account, folder).await;
+            let (folders, emails, kind, reason) = match found {
+                Ok(contents) => {
+                    let numbers = (contents.folders as f64, contents.emails as f64);
+                    let mut last = question.lock().unwrap();
+                    if last.ask == ask {
+                        last.found = Some((account, contents));
+                    }
+                    (numbers.0, numbers.1, "", String::new())
+                }
+                Err(e) => {
+                    log::info!("the emails of a folder were not counted: {e}");
+                    let (kind, reason) = large_changes::why_not(e);
+                    (-1.0, -1.0, kind, reason)
+                }
+            };
+            let (kind, reason) = (QString::from(kind), QString::from(&reason));
+            let _ = qt.queue(move |service| {
+                service.folder_contents(ask, folders, emails, kind, reason);
+            });
+        });
+    }
+
+    fn delete_folder_forever(&self, ask: i32) {
+        let counted = {
+            let mut last = self.contents.lock().unwrap();
+            last.found.take().filter(|_| last.ask == ask)
+        };
+        let qt = self.qt_thread();
+        service().spawn_change(async move {
+            let s = service();
+            let deleted = match counted {
+                Some((account, contents)) => {
+                    s.engine.delete_folder_forever(account, &contents).await
+                }
+                None => Err(Error::Invalid("The folder was not counted.".into())),
+            };
+            let undos = match &deleted {
+                Ok(()) => s.undo_log.forget_gone(&s.engine).await,
+                Err(_) => Ok(Vec::new()),
+            };
+            let undos = undos.unwrap_or_else(|e| {
+                log::warn!("the undo of mail that is gone: {e}");
+                Vec::new()
+            });
+            let (kind, reason) = match deleted {
+                Ok(()) => ("", String::new()),
+                Err(e) => {
+                    log::info!("a folder was not deleted forever: {e}");
+                    large_changes::why_not(e)
+                }
+            };
+            let (kind, reason) = (QString::from(kind), QString::from(&reason));
+            let undos = QString::from(&json!(undos).to_string());
+            let _ = qt.queue(move |service| {
+                service.folder_deleted_forever(ask, kind, reason, undos);
+            });
+        });
+    }
+
     fn read_folders(&self, ask: i32, folders: &QString) {
         let folders: Vec<(AccountId, FolderId)> =
             serde_json::from_str(&folders.to_string()).unwrap_or_default();
@@ -1310,12 +1448,11 @@ impl qobject::MailService {
         let qt = self.qt_thread();
         service().spawn(async move {
             let wanted = || latest.load(Ordering::Relaxed) == number;
-            let read = read_threads(
-                &threads,
-                |accounts| menu_actions::Selection::new(accounts, service().engine.unopened()),
-                |all, store, id| all.add(store, id),
-                wanted,
-            );
+            let read = async {
+                let known = known_folders(service()).await?;
+                let new = |accounts| menu_actions::Selection::new(accounts, known);
+                read_threads(&threads, new, |all, store, id| all.add(store, id), wanted).await
+            };
             let (facts, rows, error) = match read.await {
                 Ok(None) => return,
                 Ok(Some(all)) => {
@@ -1370,10 +1507,12 @@ impl qobject::MailService {
         let s = service();
         let qt = self.qt_thread();
         s.spawn(async move {
-            let (accounts, unopened) = (s.accounts(), s.engine.unopened());
-            let result = s
-                .read(move |store| menu_actions::context(store, id, &accounts, &unopened))
-                .await;
+            let result = async {
+                let (accounts, known) = (s.accounts(), known_folders(s).await?);
+                s.read(move |store| menu_actions::context(store, id, &accounts, &known))
+                    .await
+            }
+            .await;
             let _ = qt.queue(move |mut service| {
                 if service.menu_requests.get(&id) != Some(&sequence) {
                     return;

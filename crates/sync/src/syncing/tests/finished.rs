@@ -826,7 +826,7 @@ fn an_older_queue_file_keeps_its_changes_and_notes_the_next_ones() {
     hold(&mut w, "Archive");
     w.change(star("m2", true));
     let conn = &w.s.queue.conn;
-    conn.execute_batch("DROP TABLE label_deletes; DROP TABLE label_delete_emails; DROP TABLE folder_moves; DROP TABLE folder_renames; DROP INDEX actions_by_change; ALTER TABLE actions DROP COLUMN change; DROP TABLE hidden_changes; DROP TABLE folder_changes; DROP TABLE folder_change_items; DROP TABLE finished; PRAGMA user_version = 19;")
+    conn.execute_batch("DROP TABLE folder_removals; DROP TABLE label_deletes; DROP TABLE label_delete_emails; DROP TABLE folder_moves; DROP TABLE folder_renames; DROP INDEX actions_by_change; ALTER TABLE actions DROP COLUMN change; DROP TABLE hidden_changes; DROP TABLE folder_changes; DROP TABLE folder_change_items; DROP TABLE finished; PRAGMA user_version = 19;")
         .unwrap();
     let old = "UPDATE actions SET job = replace(job, ',\"found\":false', '')";
     conn.execute(old, []).unwrap();
@@ -863,7 +863,7 @@ fn a_queue_file_without_the_hidden_folders_keeps_what_waits() {
     let before = jobs(&w);
     assert_eq!(before.len(), 2);
     let conn = &w.s.queue.conn;
-    conn.execute_batch("DROP TABLE label_deletes; DROP TABLE label_delete_emails; DROP TABLE folder_moves; DROP TABLE folder_renames; DROP INDEX actions_by_change; ALTER TABLE actions DROP COLUMN change; DROP TABLE hidden_changes; PRAGMA user_version = 21;")
+    conn.execute_batch("DROP TABLE folder_removals; DROP TABLE label_deletes; DROP TABLE label_delete_emails; DROP TABLE folder_moves; DROP TABLE folder_renames; DROP INDEX actions_by_change; ALTER TABLE actions DROP COLUMN change; DROP TABLE hidden_changes; PRAGMA user_version = 21;")
         .unwrap();
     w.restart();
     assert_eq!(jobs(&w), before);

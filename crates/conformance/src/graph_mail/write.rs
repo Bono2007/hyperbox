@@ -16,6 +16,7 @@
 //!   `PATCH /me/mailFolders/{id}` with `displayName` (the same 409);
 //!   `POST /me/mailFolders/{id}/move` with `destinationId` (200 with the folder; an id or a
 //!   well-known name, so `msgfolderroot` is the top level; the same 409);
+//!   `POST /me/mailFolders/{id}/permanentDelete` (204: gone with everything in it);
 //!   `POST /me/mailFolders/{id}/messages` with MIME makes a draft there (201,
 //!   413 over [`MAX_SEND_REQUEST`]); `POST /me/messages/{id}/attachments` (a `fileAttachment`,
 //!   413 over the limit); `POST /me/messages/{id}/attachments/createUploadSession` (201, an
@@ -89,6 +90,7 @@ pub(super) fn answer(state: &mut MailState, request: &Request, segments: &[&str]
                 "permanentDelete",
             ],
         ) => remove(state, id, Some(folder)),
+        ("POST", ["v1.0", "me", "mailFolders", id, "permanentDelete"]) => remove_folder(state, id),
         ("POST", ["v1.0", "me", "messages", id, "copy"]) => copy_message(state, id, &body),
         _ => return None,
     };
@@ -187,6 +189,18 @@ fn move_folder(state: &mut MailState, id: &str, body: &Value) -> Reply {
         state.give_id(id, &new);
     }
     (200, Vec::new(), json!({ "id": new, "displayName": name }))
+}
+
+/// `permanentDelete` of a folder: everything in it goes too, as Exchange does.
+fn remove_folder(state: &mut MailState, id: &str) -> Reply {
+    let Some(folder) = state.folders.iter().find(|f| f.id == id) else {
+        return error(404, "ErrorItemNotFound");
+    };
+    if folder.well_known.is_some() {
+        return error(403, "ErrorDeleteDistinguishedFolder");
+    }
+    state.remove_folder(id);
+    (204, Vec::new(), Value::Null)
 }
 
 /// A draft from MIME in `folder`.

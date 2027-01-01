@@ -1,4 +1,4 @@
-//! A Folder of `GraphMail` that goes to Deleted Items on the fake Graph mail service.
+//! A Folder of `GraphMail` that goes to Deleted Items, or for good, on the fake Graph mail service.
 
 use hyperbox_conformance::gmail::FakeToken;
 use hyperbox_conformance::graph_mail::{FakeFolder, FakeGraphMail, Seen, TOKEN, personal_folders};
@@ -117,4 +117,59 @@ async fn a_lost_answer_looks_at_the_folder() {
     let done = world.trash("f-work").await.unwrap();
     assert_eq!(done.remote_id, "f-work-moved");
     assert_eq!(world.requests(), (1, 0));
+}
+
+/// The deletes for good that the fake saw.
+fn deletes(world: &World) -> usize {
+    let state = world.fake.state();
+    let deletes = state.seen.iter();
+    deletes
+        .filter(|s| s.path.ends_with("/permanentDelete"))
+        .count()
+}
+
+#[tokio::test]
+async fn an_empty_folder_goes_for_good_from_the_inside_out() {
+    let world = world().await;
+    let full = world.mail.delete_folder("f-work").await;
+    assert!(matches!(full, Err(Error::Rejected(_))), "{full:?}");
+    assert_eq!(deletes(&world), 0);
+    for id in ["f-plans", "f-work-2026", "f-work"] {
+        world.mail.delete_folder(id).await.unwrap();
+        // Another device can be first.
+        world.mail.delete_folder(id).await.unwrap();
+    }
+    assert_eq!(deletes(&world), 3);
+    let listed = world.mail.folders().await.unwrap();
+    assert!(listed.iter().all(|f| !f.remote_id.starts_with("f-work")));
+    let special = world.mail.delete_folder(&world.trash).await;
+    assert!(matches!(special, Err(Error::Rejected(_))), "{special:?}");
+}
+
+#[tokio::test]
+async fn a_folder_with_something_in_it_stays() {
+    let world = world().await;
+    world
+        .fake
+        .deliver("f-plans", "m1", "Hello", "2026-11-20T09:00:00Z");
+    let full = world.mail.delete_folder("f-plans").await;
+    assert!(matches!(full, Err(Error::Rejected(_))), "{full:?}");
+    world.fake.delete("m1");
+    // A folder that the list does not show.
+    let hidden = FakeFolder {
+        hidden: true,
+        ..FakeFolder::new("f-hidden", "Hidden", Some("f-plans"))
+    };
+    world.fake.state().folders.push(hidden);
+    let full = world.mail.delete_folder("f-plans").await;
+    assert!(matches!(full, Err(Error::Rejected(_))), "{full:?}");
+    assert_eq!(deletes(&world), 0);
+}
+
+#[tokio::test]
+async fn a_lost_answer_to_a_delete_for_good_looks_at_the_list() {
+    let world = world().await;
+    world.fake.state().lost_writes = 1;
+    world.mail.delete_folder("f-plans").await.unwrap();
+    assert_eq!(deletes(&world), 1);
 }

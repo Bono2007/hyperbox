@@ -613,6 +613,10 @@ impl MailSource for Staged {
         self.demo.trash_folder(folder)
     }
 
+    fn delete_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<()>> {
+        self.demo.delete_folder(folder)
+    }
+
     fn sync<'a>(
         &'a self,
         since: Option<&'a SyncCursor>,

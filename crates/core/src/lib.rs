@@ -2,6 +2,7 @@
 
 pub mod answer_log;
 pub mod archive;
+pub mod bins;
 pub mod contract;
 pub mod debug_fetch;
 pub mod demo;

@@ -1,14 +1,15 @@
 //! `Action::Delete`: Messages leave Trash and Spam for good, many of them in one call.
 //!
 //! Nothing brings them back, so each step looks before it removes. Only the person's own Trash and
-//! Spam lose mail, never a folder of a team or of another person. The last look and the removal
-//! happen while the mailbox stays open: a UID names the same message all that time, and a message
-//! that another app takes out meanwhile has a new UID elsewhere.
+//! Spam and the folders inside that Trash lose mail, never a folder of a team or of another person.
+//! The last look and the removal happen while the mailbox stays open: a UID names the same message
+//! all that time, and a message that another app takes out meanwhile has a new UID elsewhere.
 //!
 //! One command is for many Messages, but each one keeps its own answer.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use hyperbox_core::bins::Bins;
 use hyperbox_core::contract::model::FolderRole;
 use hyperbox_core::contract::source::Applied;
 use hyperbox_core::contract::{Error, Result};
@@ -46,7 +47,8 @@ struct Home<'a> {
 
 /// Removes every copy of each Message in Trash and Spam: one result for each id, in the same order.
 /// `Gone` when the id named one of these copies; `Unchanged` when it names a copy in another
-/// folder, which stays.
+/// folder, which stays. A Message without a copy in the two goes out of the folder inside Trash
+/// that its id names, and only out of that one.
 ///
 /// After an error of the account or of the connection, a Message without an end gets this error:
 /// the queue sends it again.
@@ -70,11 +72,14 @@ async fn run(session: &mut Session, remote_ids: &[&str], results: &mut Results) 
     }
     let folders = session.list().await?;
     let namespaces = session.namespaces().await?;
-    let (own, shared): (Vec<_>, Vec<_>) = folders
+    let (own, others): (Vec<_>, Vec<_>) = folders.into_iter().partition(|f| namespaces.own(f));
+    let shared: Vec<_> = others
         .iter()
         .filter(|f| matches!(f.role, Some(FolderRole::Trash | FolderRole::Spam)))
-        .partition(|f| namespaces.own(f));
-    let bins: Vec<&str> = own.iter().map(|f| f.remote_id.as_str()).collect();
+        .collect();
+    let Bins { special, in_trash } = Bins::of(&own);
+    let bins: Vec<&str> = special.iter().map(String::as_str).collect();
+    let is_in_trash = |path: &str| in_trash.iter().any(|f| f == path);
 
     let mut labeled = Vec::new();
     let mut homes: Vec<Home> = Vec::new();
@@ -111,14 +116,19 @@ async fn run(session: &mut Session, remote_ids: &[&str], results: &mut Results) 
     }
 
     for home in &mut homes {
-        let looked = home.look(session, bins.contains(&home.path), results).await;
+        let in_bin = bins.contains(&home.path) || is_in_trash(home.path);
+        let looked = home.look(session, in_bin, results).await;
         home.keep(session, looked, results)?;
     }
     for bin in &bins {
         empty_of_copies(session, bin, &mut homes, results).await?;
     }
     for home in &mut homes {
-        if bins.contains(&home.path) {
+        let in_trash = is_in_trash(home.path);
+        if in_trash {
+            home.leave_trash_first(results);
+        }
+        if in_trash || bins.contains(&home.path) {
             // The copies that the ids name go last: after a failure an id still names its Message.
             let removed = home.remove(session, results).await;
             home.keep(session, removed, results)?;
@@ -186,7 +196,14 @@ impl Home<'_> {
         Ok(())
     }
 
-    /// Removes the copies in this mailbox, which is Trash or Spam.
+    /// This mailbox is inside Trash. A Message that was in Trash or Spam too left only these.
+    fn leave_trash_first(&self, results: &mut Results) {
+        for mail in self.mails.iter().filter(|mail| mail.deleted) {
+            results[mail.at].get_or_insert(Ok(Applied::Unchanged));
+        }
+    }
+
+    /// Removes the copies in this mailbox, which is a bin or inside Trash.
     async fn remove(&mut self, session: &mut Session, results: &mut Results) -> Result<()> {
         self.mails.retain(|mail| results[mail.at].is_none());
         if self.mails.is_empty() {

@@ -11,6 +11,7 @@
 //! with `Rejected`. Server copies of drafts go through `mirror_draft` (`drafts.rs`).
 
 mod apply;
+mod bins;
 mod body;
 mod deletes;
 mod drafts;
@@ -166,6 +167,10 @@ impl MailSource for GraphMail {
         folder: &'a str,
     ) -> BoxFuture<'a, contract::Result<Option<RemoteFolder>>> {
         Box::pin(async move { self.trash(folder).await.map(Some) })
+    }
+
+    fn delete_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, contract::Result<()>> {
+        Box::pin(self.delete_empty(folder))
     }
 
     fn sync<'a>(

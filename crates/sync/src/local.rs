@@ -869,6 +869,7 @@ fn apply(s: &mut State, plan: Plan) -> Result<Changed> {
 }
 
 /// An Account and its Folders.
+#[derive(Clone)]
 pub(crate) struct Mailbox {
     pub account: Account,
     pub folders: Vec<Folder>,

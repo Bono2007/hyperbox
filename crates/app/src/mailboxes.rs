@@ -15,7 +15,7 @@
 //! `id` is -1. `parent` is the row that a row is inside of: the `key` of a mailbox or the `id` of a
 //! Folder, "" at the top level. `path` has the names from the top level to the row. A `hidden`
 //! Folder is not in the list of its provider: the row stays here, and the sidebar puts it behind a
-//! line. `reads`, `menu` and `empties` are what `folder_menu` gives for the row. A Folder that only
+//! line. One inside Trash is `inTrash`: its mail goes for good with "Delete forever". `reads`, `menu` and `empties` are what `folder_menu` gives for the row. A Folder that only
 //! has Folders inside has no `holdsMail`, one that the last sync could not open is `unopened` (also
 //! on its mailbox), and a `category` is one of Gmail's. A row's `count` is -1 when the row shows no count
 //! (`mailbox::Counted::None`), and its `unread` is the number behind "Mark all as read", 0 without
@@ -172,6 +172,8 @@ struct Can {
     hides: HashSet<AccountId>,
     /// The Accounts that take a new Folder at the top level.
     creates: HashSet<AccountId>,
+    /// The Folders that Hyperbox deletes for good now: nothing shows them.
+    deleted: HashSet<FolderId>,
 }
 
 /// The sidebar's mailboxes and counts, from the store.
@@ -192,8 +194,10 @@ fn read(
     let avatar_dir = crate::service::started().map(|s| s.avatar_dir());
     let mut list = Vec::with_capacity(accounts.len());
     for account in accounts {
-        let folders = store.folders(account.id)?;
+        let mut folders = store.folders(account.id)?;
+        folders.retain(|f| !can.deleted.contains(&f.id));
         let paths = Paths::new(&folders);
+        let bins = hyperbox_sync::bins(&folders);
         let mut rows = Vec::new();
         let mut inbox = 0;
         let archive = mailbox::archive_folder(account, &folders);
@@ -202,6 +206,7 @@ fn read(
             account.mail.backend,
             MailBackend::GmailRest | MailBackend::Graph | MailBackend::Jmap { .. }
         ) && folders.iter().any(|f| f.role == Some(FolderRole::Trash));
+        let forever = folder_menu::deletes_forever(account);
         let shown = mailbox::rows(&folders);
         for (at, row) in shown.iter().enumerate() {
             let q = mailbox::row_query(row, account, &folders);
@@ -222,6 +227,15 @@ fn read(
                 Counted::Unread => count,
                 _ => i64::from(unread(&q)?),
             };
+            let mut menu = folder_menu::commands(
+                &shown,
+                at,
+                true,
+                row.folder.is_some_and(|f| moves(account, f)),
+                can.hides.contains(&account.id),
+                deletes,
+            );
+            menu.extend(folder_menu::delete_forever(&shown, at, forever));
             rows.push(json!({
                 "key": row.key,
                 "id": row.folder.map_or(-1, |f| f.id.0),
@@ -234,7 +248,8 @@ fn read(
                 "path": row.path,
                 "holdsMail": row.folder.is_none_or(|f| f.holds_mail),
                 "hidden": row.hidden,
-                "menu": folder_menu::commands(&shown, at, true, row.folder.is_some_and(|f| moves(account, f)), can.hides.contains(&account.id), deletes),
+                "menu": menu,
+                "inTrash": row.folder.is_some_and(|f| bins.is_in_trash(&f.remote_id)),
                 "place": folder_menu::place(&shown, at, &folders).map_or(-1, |id| id.0),
                 "unopened": mailbox::folder_of(row, &folders).is_some_and(|f| unopened.contains(&f.id)),
                 "empties": folder_menu::empty(row, &folders),
@@ -367,6 +382,10 @@ async fn load(s: &'static Service, marks: Marks) -> String {
         let can = Can {
             hides: of(&|id| s.engine.hides_folders(id)),
             creates: of(&|id| s.engine.creates_folders(id)),
+            deleted: s
+                .engine
+                .folders_being_deleted(accounts.iter().map(|a| a.id).collect())
+                .await?,
         };
         s.read(move |store| read(store, &accounts, &marks, local, &copies, &unopened, &can))
             .await
@@ -523,6 +542,64 @@ mod tests {
             assert_eq!(menu.iter().any(|c| c["id"] == "delete"), deletes);
             list.push(RemoteFolder::new("TRASH", "Trash", Some(FolderRole::Trash)));
         }
+    }
+
+    #[test]
+    fn a_folder_that_hyperbox_deletes_for_good_is_in_no_row() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let mut account = crate::service::gmail_api_account("me@example.com", "Work", 1);
+        account.mail.backend = MailBackend::Graph;
+        let account = store.add_account(&account).unwrap();
+        let inside = |id: &str, parent: &str| RemoteFolder {
+            parent: Some(parent.into()),
+            ..RemoteFolder::new(id, id, None)
+        };
+        let list = [
+            RemoteFolder::new("Trash", "Trash", Some(FolderRole::Trash)),
+            inside("Old", "Trash"),
+            inside("June", "Old"),
+            RemoteFolder::new("Travel", "Travel", None),
+        ];
+        let folders = store.set_folders(account, &list).unwrap();
+        let rows = |deleted: HashSet<FolderId>| {
+            let can = Can {
+                deleted,
+                ..Can::default()
+            };
+            let read = read(
+                &store,
+                &store.accounts().unwrap(),
+                &Marks::new(),
+                HashMap::new(),
+                &[],
+                &HashSet::new(),
+                &can,
+            );
+            read.unwrap()["accounts"][0]["rows"]
+                .as_array()
+                .unwrap()
+                .clone()
+        };
+        let row = |rows: &[Value], name: &str| rows.iter().find(|r| r["label"] == name).cloned();
+        let all = rows(HashSet::new());
+        let has = |name| {
+            let row = row(&all, name).unwrap();
+            let mut menu = row["menu"].as_array().unwrap().iter();
+            (
+                row["inTrash"] == true,
+                menu.any(|c| c["id"] == "deleteForever"),
+            )
+        };
+        assert_eq!((has("Old"), has("June")), ((true, true), (true, true)));
+        assert_eq!(
+            (has("Trash"), has("Travel")),
+            ((false, false), (false, false))
+        );
+
+        let old = folders[1..3].iter().map(|f| f.id).collect();
+        let left = rows(old);
+        assert_eq!((row(&left, "Old"), row(&left, "June")), (None, None));
+        assert!(row(&left, "Travel").is_some());
     }
 
     #[test]
@@ -729,6 +806,7 @@ mod tests {
             let can = Can {
                 hides: HashSet::new(),
                 creates: HashSet::new(),
+                deleted: HashSet::new(),
             };
             let read = read(
                 &store,
@@ -772,6 +850,7 @@ mod tests {
         let can = Can {
             hides: HashSet::from([accounts[0].id]),
             creates: HashSet::from([accounts[1].id]),
+            deleted: HashSet::new(),
         };
         let read = read(
             &store,

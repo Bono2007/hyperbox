@@ -836,7 +836,7 @@ impl Worker {
 
     /// The server's Folders into the store; returns remote id → local id.
     /// `turn`: the lock of the changes, when the caller has it.
-    async fn refresh_folders(
+    pub(crate) async fn refresh_folders(
         &self,
         turn: Option<&OwnedMutexGuard<()>>,
     ) -> Result<HashMap<String, FolderId>> {
@@ -854,6 +854,7 @@ impl Worker {
             .call(move |s| {
                 new.complete(now, &mut remote);
                 renames.apply(now, &mut remote);
+                crate::whole_folder::removing::take_out(&mut s.queue, account, now, &mut remote);
                 let before = s.store.folders(account)?;
                 crate::renames::keep_places(s, account, &before, &mut remote)?;
                 crate::folder_moves::keep_places(s, account, &moves, now, &mut remote)?;

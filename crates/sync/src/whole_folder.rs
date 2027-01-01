@@ -19,6 +19,8 @@
 //! as it is. That is one more list for each Undo and no request for each Message. An answer of the
 //! server at the end of each job cannot say it: it is older than the change of the other device.
 
+pub(crate) mod removing;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -74,7 +76,7 @@ pub enum FolderChange {
     /// The ones that are in the Inbox leave it.
     Archive,
     Trash,
-    /// For good, with no Undo. Only from the trash and Spam.
+    /// For good, with no Undo. Only from the trash, a Folder inside it, and Spam.
     DeleteForever,
 }
 
@@ -220,7 +222,7 @@ impl Rules {
                 return invalid("The mail is in Trash already.");
             }
             FolderChange::Trash => Act::Trash,
-            FolderChange::DeleteForever if !local::holds_deleted(&from) => {
+            FolderChange::DeleteForever if !mailbox.places().is_bin(&from) => {
                 return invalid("Hyperbox deletes mail for good only from Trash and Spam.");
             }
             FolderChange::DeleteForever => Act::Delete,
@@ -695,16 +697,21 @@ impl Worker {
         facts: Facts,
     ) -> Result<(Vec<MessageId>, Vec<(AccountId, String, Intent)>)> {
         let account = self.account;
-        let rule = Arc::clone(&rules);
-        let chosen = move |_, m: &MessageMeta| rule.takes(m).then_some(m.id);
+        let places = Arc::new(rules.mailbox.places());
+        let goes = |rules: &Arc<Rules>| {
+            let (rule, places) = (Arc::clone(rules), Arc::clone(&places));
+            move |m: &MessageMeta| rule.takes(m) && places.deletes_from(&m.folders, &rule.from)
+        };
+        let goes_out = goes(&rules);
+        let chosen = move |_, m: &MessageMeta| goes_out(m).then_some(m.id);
         let chosen = self.each_stored(stored, chosen).await?;
-        let rule = Arc::clone(&rules);
+        let goes_out = goes(&rules);
         let deletes = move |m: &MessageMeta, on_server| {
             let action = Action::Delete {
                 remote_id: m.remote_id.clone(),
             };
             let intent = || Intent::of_server(action, on_server);
-            (rule.takes(m)).then(|| (account, m.remote_id.clone(), intent()))
+            goes_out(m).then(|| (account, m.remote_id.clone(), intent()))
         };
         let others = self.each_absent(others, facts, rules, deletes).await?;
         Ok((chosen, others))

@@ -102,6 +102,7 @@ fn main() {
                     "qml/FolderReading.qml",
                     "qml/FolderRenaming.qml",
                     "qml/FolderDeleting.qml",
+                    "qml/FolderRemoving.qml",
                     "qml/FolderMoving.qml",
                     "qml/FolderPlaces.qml",
                     "qml/NewFolderDialog.qml",

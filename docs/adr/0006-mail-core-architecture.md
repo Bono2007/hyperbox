@@ -530,6 +530,24 @@ Limits:
 - A rename on another device downloads the folder again, as before.
 - When the server gives the renamed mailbox a new UIDVALIDITY, its mail downloads again. No email shows two times.
 
+## Contract v34 (2027-01-01, owner-approved)
+The person can delete a folder that is in Trash forever, with everything in it.
+- **`MailSource::delete_folder(folder)`** deletes one folder with no email and no folder in it. The default is `Rejected`. The right `delete` of the folder says where it is possible. A folder with a role is refused.
+- It never deletes an email. The source looks just before the request, and a folder that is not empty is `Rejected`. So the emails go first, as `Action::Delete`, and a new email keeps its folder.
+- A folder that the server does not have any more is a success.
+- The source does not look if the folder is in Trash: some servers allow no folder there, and an empty one can go from its own place. The engine makes this check just before each call.
+- **`Action::Delete` also takes an email out of a folder inside Trash** (`hyperbox_core::bins`). An email that is in Trash itself or in Spam too leaves only these: "Empty Trash" keeps the folders inside and their mail. An email in two folders inside Trash stays, because the action does not say which one the person deletes.
+- **Each source.** Outlook: `permanentDelete` of the folder, after a look at its emails and its folders. Microsoft Graph has no request that deletes a folder only when it is empty. So an email that arrives between the look and the delete goes with the folder: this is the one gap that is left. JMAP: `Mailbox/set` `destroy` with `onDestroyRemoveEmails: false`. The server itself refuses a folder with an email, so there is no gap. Gmail has no folder in Trash and keeps the default.
+
+**The engine job** (`crates/sync/src/whole_folder/removing.rs`, table `folder_removals`, queue version 28):
+- `Engine::folder_contents` asks the server for the folders and the emails, for the question. It keeps their ids. `Engine::delete_folder_forever` lists them again and deletes only what the question counted. Without an answer of the server there is no number, and without a number no delete. A new folder inside refuses the yes.
+- The yes writes one row, then the emails as one large change (`FolderChange::DeleteForever`), the inner folders first. An email that is also in a folder outside leaves only these folders (Fastmail).
+- While the row is there, `Engine::folders_being_deleted` names the folders, and the app shows none of them. The store keeps them until the server is done.
+- When each email has its answer, and no other change of the folders waits, the engine looks if all folders are empty. Then it deletes them from the inside out, and before each one the folder list of the server says if the folder is still in Trash.
+- An email or a folder that came meanwhile, a folder that left Trash, or a refusal ends the row: nothing more goes, the folders that are left show again, and `Event::FolderStays` tells the app. There is no Undo.
+- A restart goes on with the row. A folder that the server does not have any more is done, so a lost answer changes nothing.
+- What is left: an email that another device moves from this folder to another folder in Trash, between the list and its delete, is still deleted. Outlook and JMAP delete an email by its id, and the action names no folder.
+
 ## Optimistic edits and recovery (HB-118)
 
 - The mail store and the action queue are separate SQLite databases. Before a flag or folder edit becomes visible, the queue saves the intended local result and the server action. Once the mail store has saved that result, the queue merges the action with unsent jobs and clears the intent in one transaction. Repeating an interrupted local write is safe.

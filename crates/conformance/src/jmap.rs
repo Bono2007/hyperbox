@@ -111,7 +111,7 @@ pub struct JmapState {
     pub refuse_set: Option<String>,
     /// An `Email/set` with more objects is `requestTooLarge`, whatever the session says.
     pub max_set: Option<usize>,
-    /// `Mailbox/set` refuses to update these with this SetError type.
+    /// `Mailbox/set` refuses to update or destroy these with this SetError type.
     pub refused_mailboxes: HashMap<String, String>,
     /// `Mailbox/set` refuses to create with this SetError.
     pub refuse_mailbox: Option<Value>,
@@ -666,6 +666,34 @@ fn create_mailboxes(state: &mut JmapState, wanted: &Value) -> (Value, Value) {
     (made, refused)
 }
 
+/// RFC 8621 §2.5: a mailbox with a child stays, and one with mail too unless the client asks to
+/// remove the mail with it.
+fn destroy_mailboxes(state: &mut JmapState, args: &Value) -> (Value, Value) {
+    let (mut gone, mut refused) = (json!([]), json!({}));
+    for id in args["destroy"].as_array().into_iter().flatten() {
+        let id = id.as_str().unwrap_or_default();
+        let holds = |e: &Value| e["mailboxIds"].get(id).is_some();
+        let refusal = if let Some(kind) = state.refused_mailboxes.get(id) {
+            Some(kind.as_str())
+        } else if state.mailboxes.iter().all(|m| m["id"] != id) {
+            Some("notFound")
+        } else if state.mailboxes.iter().any(|m| m["parentId"] == id) {
+            Some("mailboxHasChild")
+        } else if args["onDestroyRemoveEmails"] != true && state.emails.iter().any(holds) {
+            Some("mailboxHasEmail")
+        } else {
+            None
+        };
+        if let Some(kind) = refusal {
+            refused[id] = json!({ "type": kind });
+            continue;
+        }
+        state.mailboxes.retain(|m| m["id"] != id);
+        gone.as_array_mut().expect("a list").push(id.into());
+    }
+    (gone, refused)
+}
+
 /// `created`: the ids of the objects this request made, by creation id (`#m` refers to `m`).
 fn method(
     state: &mut JmapState,
@@ -1003,6 +1031,7 @@ fn method(
                     }
                 }
             }
+            let (destroyed, not_destroyed) = destroy_mailboxes(state, args);
             Ok(json!({
                 "accountId": ACCOUNT,
                 "newState": "m2",
@@ -1010,6 +1039,8 @@ fn method(
                 "notCreated": not_created,
                 "updated": updated,
                 "notUpdated": not_updated,
+                "destroyed": destroyed,
+                "notDestroyed": not_destroyed,
             }))
         }
         "Email/set" => {

@@ -184,6 +184,10 @@ impl MailSource for Jmap {
         Box::pin(async move { folders::trash(&self.api, folder).await.map(Some) })
     }
 
+    fn delete_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(folders::delete(&self.api, folder))
+    }
+
     /// One stream for the account (`push.rs`): any change calls `changed` with the Inbox, the
     /// first of `folders`.
     fn watch<'a>(
