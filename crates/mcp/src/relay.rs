@@ -364,14 +364,122 @@ async fn connect_pipe(
     }
 }
 
+#[cfg(target_os = "linux")]
+const SESSION_ENV_KEYS: &[&str] = &[
+    "WAYLAND_DISPLAY",
+    "DISPLAY",
+    "XDG_SESSION_TYPE",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XAUTHORITY",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_DESKTOP",
+];
+
+#[cfg(target_os = "linux")]
+fn has_effective_env(cmd: &Command, key: &str) -> bool {
+    for (k, v) in cmd.get_envs() {
+        if k == key {
+            return v.is_some_and(|val| !val.is_empty());
+        }
+    }
+    std::env::var_os(key).is_some_and(|val| !val.is_empty())
+}
+
+#[cfg(target_os = "linux")]
+fn has_display_env(cmd: &Command) -> bool {
+    has_effective_env(cmd, "WAYLAND_DISPLAY")
+        || has_effective_env(cmd, "DISPLAY")
+        || has_effective_env(cmd, "QT_QPA_PLATFORM")
+}
+
+#[cfg(target_os = "linux")]
+fn parse_session_env(output: &str) -> Vec<(String, String)> {
+    let mut vars = Vec::new();
+    for line in output.lines() {
+        let Some((key, raw_value)) = line.split_once('=') else {
+            continue;
+        };
+        if !SESSION_ENV_KEYS.contains(&key) {
+            continue;
+        }
+        let value = raw_value
+            .strip_prefix('\'')
+            .and_then(|s| s.strip_suffix('\''))
+            .or_else(|| {
+                raw_value
+                    .strip_prefix('"')
+                    .and_then(|s| s.strip_suffix('"'))
+            })
+            .unwrap_or(raw_value);
+        if !value.is_empty() {
+            vars.push((key.to_owned(), value.to_owned()));
+        }
+    }
+    vars
+}
+
+#[cfg(target_os = "linux")]
+fn read_systemd_user_env() -> Option<Vec<(String, String)>> {
+    let output = Command::new("systemctl")
+        .args(["--user", "show-environment"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(parse_session_env(&String::from_utf8_lossy(&output.stdout)))
+}
+
+#[cfg(target_os = "linux")]
+fn ensure_display_env(
+    start: &mut Command,
+    read_session_env: impl FnOnce() -> Option<Vec<(String, String)>>,
+) -> Result<(), String> {
+    if has_display_env(start) {
+        return Ok(());
+    }
+    if let Some(vars) = read_session_env() {
+        for (key, value) in vars {
+            if !has_effective_env(start, &key) {
+                start.env(key, value);
+            }
+        }
+    }
+    if has_display_env(start) {
+        return Ok(());
+    }
+    Err(
+        "Hyperbox is not running, and no display is set (WAYLAND_DISPLAY or DISPLAY). \
+         Open Hyperbox, then start the agent again."
+            .into(),
+    )
+}
+
 #[cfg(unix)]
-fn connect(home: &Path, mut start: Command) -> Result<Stream, String> {
+fn connect(home: &Path, start: Command) -> Result<Stream, String> {
+    #[cfg(target_os = "linux")]
+    return connect_with(home, start, read_systemd_user_env);
+    #[cfg(not(target_os = "linux"))]
+    return connect_with(home, start);
+}
+
+#[cfg(unix)]
+fn connect_with(
+    home: &Path,
+    mut start: Command,
+    #[cfg(target_os = "linux")] read_session_env: impl FnOnce() -> Option<Vec<(String, String)>>,
+) -> Result<Stream, String> {
     std::fs::create_dir_all(home).map_err(|e| format!("the profile's folder: {e}"))?;
     let mut open = open(home)?;
     if let Some(stream) = open() {
         return Ok(stream);
     }
-    start
+    #[cfg(target_os = "linux")]
+    ensure_display_env(&mut start, read_session_env)?;
+    let mut child = start
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -381,6 +489,14 @@ fn connect(home: &Path, mut start: Command) -> Result<Stream, String> {
     loop {
         if let Some(stream) = open() {
             return Ok(stream);
+        }
+        if let Ok(Some(status)) = child.try_wait()
+            && !status.success()
+        {
+            return Err(
+                "Hyperbox exited before it was ready. Open Hyperbox, then start the agent again."
+                    .into(),
+            );
         }
         if Instant::now() > deadline {
             return Err(
@@ -649,5 +765,131 @@ mod tests {
         .await
         .expect("relay should exit when server closes pipe")
         .unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn parse_session_env_keeps_only_display_session_vars() {
+        let output = "\
+HOME=/home/example\n\
+SECRET_TOKEN=should-not-copy\n\
+WAYLAND_DISPLAY=wayland-1\n\
+DISPLAY=:0\n\
+XDG_SESSION_TYPE='wayland'\n\
+XDG_RUNTIME_DIR=/run/user/1000\n\
+DBUS_SESSION_BUS_ADDRESS=\"unix:path=/run/user/1000/bus\"\n\
+XAUTHORITY=\n\
+MALFORMED_LINE\n";
+        let vars = parse_session_env(output);
+        assert_eq!(
+            vars,
+            vec![
+                ("WAYLAND_DISPLAY".into(), "wayland-1".into()),
+                ("DISPLAY".into(), ":0".into()),
+                ("XDG_SESSION_TYPE".into(), "wayland".into()),
+                ("XDG_RUNTIME_DIR".into(), "/run/user/1000".into()),
+                (
+                    "DBUS_SESSION_BUS_ADDRESS".into(),
+                    "unix:path=/run/user/1000/bus".into()
+                ),
+            ]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ensure_display_env_imports_missing_vars_without_overwriting() {
+        let mut cmd = Command::new("true");
+        cmd.env_remove("WAYLAND_DISPLAY");
+        cmd.env_remove("DISPLAY");
+        cmd.env_remove("QT_QPA_PLATFORM");
+        cmd.env("XDG_RUNTIME_DIR", "/custom/runtime");
+
+        ensure_display_env(&mut cmd, || {
+            Some(vec![
+                ("WAYLAND_DISPLAY".into(), "wayland-1".into()),
+                ("XDG_RUNTIME_DIR".into(), "/run/user/1000".into()),
+                ("XDG_SESSION_TYPE".into(), "wayland".into()),
+            ])
+        })
+        .unwrap();
+
+        let envs: Vec<_> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_str()?.to_owned(), v?.to_str()?.to_owned())))
+            .collect();
+        assert!(envs.contains(&("WAYLAND_DISPLAY".into(), "wayland-1".into())));
+        assert!(envs.contains(&("XDG_SESSION_TYPE".into(), "wayland".into())));
+        assert!(envs.contains(&("XDG_RUNTIME_DIR".into(), "/custom/runtime".into())));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ensure_display_env_skips_session_query_when_display_or_platform_is_set() {
+        for (key, value) in [
+            ("WAYLAND_DISPLAY", "wayland-0"),
+            ("DISPLAY", ":1"),
+            ("QT_QPA_PLATFORM", "offscreen"),
+        ] {
+            let mut cmd = Command::new("true");
+            cmd.env_remove("WAYLAND_DISPLAY");
+            cmd.env_remove("DISPLAY");
+            cmd.env_remove("QT_QPA_PLATFORM");
+            cmd.env(key, value);
+
+            ensure_display_env(&mut cmd, || {
+                panic!("session env should not be queried when {key} is set");
+            })
+            .unwrap();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ensure_display_env_refuses_start_without_display() {
+        let mut cmd = Command::new("true");
+        cmd.env_remove("WAYLAND_DISPLAY");
+        cmd.env_remove("DISPLAY");
+        cmd.env_remove("QT_QPA_PLATFORM");
+
+        let err = ensure_display_env(&mut cmd, || {
+            Some(vec![("XDG_RUNTIME_DIR".into(), "/run/user/1000".into())])
+        })
+        .unwrap_err();
+        assert!(err.contains("WAYLAND_DISPLAY"), "{err}");
+        assert!(err.contains("DISPLAY"), "{err}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn connect_with_stops_without_spawning_when_no_display_is_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("spawned");
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", &format!("touch '{}'", marker.display())]);
+        cmd.env_remove("WAYLAND_DISPLAY");
+        cmd.env_remove("DISPLAY");
+        cmd.env_remove("QT_QPA_PLATFORM");
+
+        let err = connect_with(dir.path(), cmd, || None).unwrap_err();
+        assert!(err.contains("no display is set"), "{err}");
+        assert!(
+            !marker.exists(),
+            "background process must not be spawned without a display"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn connect_with_reports_early_nonzero_exit_instead_of_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "exit 134"]);
+        cmd.env("WAYLAND_DISPLAY", "wayland-1");
+
+        let started = Instant::now();
+        let err = connect_with(dir.path(), cmd, || None).unwrap_err();
+        assert!(err.contains("exited before it was ready"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }
