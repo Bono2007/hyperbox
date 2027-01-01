@@ -420,8 +420,39 @@ fn parse_session_env(output: &str) -> Vec<(String, String)> {
 }
 
 #[cfg(target_os = "linux")]
-fn read_systemd_user_env() -> Option<Vec<(String, String)>> {
-    let output = Command::new("systemctl")
+fn current_uid() -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/proc/self").ok().map(|meta| meta.uid())
+}
+
+#[cfg(target_os = "linux")]
+fn fallback_xdg_runtime_dir(runtime_base: &Path, uid: u32) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let candidate = runtime_base.join(uid.to_string());
+    let meta = std::fs::symlink_metadata(&candidate).ok()?;
+    if meta.is_dir() && meta.uid() == uid {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_systemd_user_env_from(
+    cmd: &mut Command,
+    has_xdg_runtime_dir: bool,
+    runtime_base: &Path,
+    uid: Option<u32>,
+) -> Option<Vec<(String, String)>> {
+    let inferred_runtime_dir = if !has_xdg_runtime_dir {
+        uid.and_then(|u| fallback_xdg_runtime_dir(runtime_base, u))
+    } else {
+        None
+    };
+    if let Some(dir) = &inferred_runtime_dir {
+        cmd.env("XDG_RUNTIME_DIR", dir);
+    }
+    let output = cmd
         .args(["--user", "show-environment"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -430,7 +461,27 @@ fn read_systemd_user_env() -> Option<Vec<(String, String)>> {
     if !output.status.success() {
         return None;
     }
-    Some(parse_session_env(&String::from_utf8_lossy(&output.stdout)))
+    let mut vars = parse_session_env(&String::from_utf8_lossy(&output.stdout));
+    if let Some(dir) = inferred_runtime_dir
+        && !vars.iter().any(|(k, _)| k == "XDG_RUNTIME_DIR")
+        && let Some(dir_str) = dir.to_str()
+    {
+        vars.push(("XDG_RUNTIME_DIR".into(), dir_str.to_owned()));
+    }
+    Some(vars)
+}
+
+#[cfg(target_os = "linux")]
+fn read_systemd_user_env() -> Option<Vec<(String, String)>> {
+    let has_xdg_runtime_dir =
+        std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|val| !val.is_empty());
+    let mut cmd = Command::new("systemctl");
+    read_systemd_user_env_from(
+        &mut cmd,
+        has_xdg_runtime_dir,
+        Path::new("/run/user"),
+        current_uid(),
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -891,5 +942,62 @@ MALFORMED_LINE\n";
         let err = connect_with(dir.path(), cmd, || None).unwrap_err();
         assert!(err.contains("exited before it was ready"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn read_systemd_user_env_sets_xdg_runtime_dir_when_unset() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let uid = current_uid().expect("current_uid on Linux");
+        let run_user = dir.path().join("run_user");
+        let expected_runtime_dir = run_user.join(uid.to_string());
+        std::fs::create_dir_all(&expected_runtime_dir).unwrap();
+
+        let captured = dir.path().join("captured_env");
+        let fake_systemctl = dir.path().join("systemctl");
+        std::fs::write(
+            &fake_systemctl,
+            format!(
+                "#!/bin/sh\n                 if [ -z \"$XDG_RUNTIME_DIR\" ] && [ -z \"$DBUS_SESSION_BUS_ADDRESS\" ]; then\n                   exit 1\n                 fi\n                 printf '%s|%s' \"$XDG_RUNTIME_DIR\" \"$DBUS_SESSION_BUS_ADDRESS\" > '{}'\n                 printf 'WAYLAND_DISPLAY=wayland-1\nDISPLAY=:0\n'\n",
+                captured.display()
+            ),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&fake_systemctl).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_systemctl, perms).unwrap();
+
+        // Simulate the minimal MCP host environment from #1086 (no XDG_RUNTIME_DIR or DBUS).
+        let mut cmd = Command::new(&fake_systemctl);
+        cmd.env_clear()
+            .env("HOME", dir.path())
+            .env("LOGNAME", "user")
+            .env("PATH", "/usr/bin:/bin")
+            .env("SHELL", "/bin/sh")
+            .env("USER", "user");
+
+        let vars = read_systemd_user_env_from(&mut cmd, false, &run_user, Some(uid))
+            .expect("fake systemctl should succeed with inferred XDG_RUNTIME_DIR");
+        assert_eq!(
+            std::fs::read_to_string(&captured).unwrap(),
+            format!("{}|", expected_runtime_dir.display())
+        );
+        assert!(vars.contains(&("WAYLAND_DISPLAY".into(), "wayland-1".into())));
+        assert!(vars.contains(&("DISPLAY".into(), ":0".into())));
+        assert!(vars.contains(&(
+            "XDG_RUNTIME_DIR".into(),
+            expected_runtime_dir.to_string_lossy().into_owned()
+        )));
+
+        // When /run/user/<uid> does not exist, systemctl fails and returns None.
+        let missing_base = dir.path().join("missing_run_user");
+        let mut cmd_missing = Command::new(&fake_systemctl);
+        cmd_missing.env_clear().env("PATH", "/usr/bin:/bin");
+        assert_eq!(
+            read_systemd_user_env_from(&mut cmd_missing, false, &missing_base, Some(uid)),
+            None
+        );
     }
 }
