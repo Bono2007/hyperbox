@@ -553,11 +553,11 @@ async fn a_change_during_a_move_goes_out_with_the_new_path() {
         }
         let from = app.log();
         app.put("Clients", Some("Clients2")).await;
-        while app.imap.lock().pause.is_some() {
+        while app.moves() > 0 && app.imap.lock().pause.is_some() {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
         if app.moves() == 0 {
-            // The last one can be of the next sync.
+            // The last one was of the next sync.
             continue;
         }
         held += 1;

@@ -535,6 +535,8 @@ async fn a_stop_between_the_two_files_ends_at_the_next_start() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_connection_after_the_rename_loses_nothing() {
     let app = App::new(2).await;
+    // A sync that still runs would take one of the answers.
+    app.quiet().await;
     let (folders, rows) = (app.folders().await, app.rows().await);
     let from = app.log();
     {
