@@ -919,6 +919,8 @@ async fn a_rename_in_the_middle_of_a_large_move_loses_no_email() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_waits_until_the_paths_of_the_server_are_known() {
     let app = App::new(2).await;
+    // A sync that still runs would take one of the answers.
+    app.quiet().await;
     {
         let mut s = app.imap.lock();
         s.cut_next("RENAME", 0);

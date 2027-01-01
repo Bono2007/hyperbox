@@ -542,6 +542,7 @@ async fn a_change_during_a_move_goes_out_with_the_new_path() {
     };
     assert!(!lists.is_empty());
     let after_it = lists.map(|n| ("LIST", n));
+    let mut held = 0;
     for (command, skip) in [("RENAME", 0)].into_iter().chain(after_it) {
         let app = App::new(3).await;
         let (release, hold) = tokio::sync::oneshot::channel();
@@ -555,6 +556,11 @@ async fn a_change_during_a_move_goes_out_with_the_new_path() {
         while app.imap.lock().pause.is_some() {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
+        if app.moves() == 0 {
+            // The last one can be of the next sync.
+            continue;
+        }
+        held += 1;
         let read = FlagChanges {
             seen: Some(true),
             ..Default::default()
@@ -589,4 +595,5 @@ async fn a_change_during_a_move_goes_out_with_the_new_path() {
         assert_eq!(flags, ["\\Seen"], "{command} {skip}");
         assert_eq!(app.places("Clients/Zen 2"), ["Trash"]);
     }
+    assert!(held >= 2, "the request and a list after it");
 }
