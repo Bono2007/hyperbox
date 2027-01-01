@@ -1,7 +1,7 @@
 //! One Account's mail loop. Each round sends the queued jobs, in slices (`slice`), then
 //! (when a sync is due) asks the source what the server offers (`connect`) and syncs, then loads
 //! a page of older mail when the app asked; a long sync stops between pages for one slice
-//! (`syncing.rs`). When the source lets changes and reads run together (`two_lanes`), the jobs
+//! (`syncing.rs`). When changes and reads can run together (`two_lanes`), the jobs
 //! are not part of this loop: they have their own task beside it (`change_lane.rs`). A round
 //! stops at the first error, and the error kind decides what happens next (contract `Error`).
 //! While the loop waits after a good round, it downloads the bodies of recent mail (`bodies.rs`).
@@ -81,8 +81,9 @@ pub struct Signals {
     /// local work. The first in the line is the next one, so whoever has more to do asks again and
     /// never keeps it.
     pub reads: Arc<tokio::sync::Mutex<()>>,
-    /// One slice of the queue at a time, when it does not wait for the reads. Whoever needs both
-    /// takes `reads` first.
+    /// One slice of the queue at a time, when it does not wait for the reads. Over IMAP also each
+    /// save of what the server answered (`Worker::read_beside_changes`). Whoever needs both takes
+    /// `reads` first.
     changes: Arc<tokio::sync::Mutex<()>>,
     /// Answers that wait for `changes` to be saved: the slice that runs ends after its group.
     saves: AtomicUsize,
@@ -564,12 +565,12 @@ impl Worker {
 
     /// Whether the changes of the queue and the reads of the server run together. Only here, and
     /// only from what the source can do:
-    /// - a change gives no Message a new id. Else a read between the server's move and the end of
-    ///   the job has an id that nothing links to the Message, and it shows two times.
-    /// - the server tells what changed from a log, so the next sync has each change that a read
-    ///   missed. A source that compares Folders gives a wrong answer for good.
+    /// - with a log of the changes (`DeltaKind::History`), when a move gives no Message a new id.
+    ///   The next sync then has each change that a read missed.
+    /// - a source that compares Folders (IMAP), when the Account may have a connection for the
+    ///   changes. There a page is saved between two groups of changes (`read_beside_changes`).
     ///
-    /// IMAP has neither. One lane until the source said it.
+    /// One lane until the source said it.
     pub(crate) fn two_lanes(&self) -> bool {
         let known = self.capabilities.borrow();
         known.as_ref().is_some_and(|c| match c.delta {
@@ -913,8 +914,7 @@ impl Worker {
             let asked = Instant::now();
             let results = self.ask_server(&group).await;
             let server = asked.elapsed();
-            let known =
-                |r: &Result<Applied>| matches!(r, Ok(Applied::Renamed(_) | Applied::Unchanged));
+            let known = |r: &Result<Applied>| r.as_ref().is_ok_and(|a| *a != Applied::Unknown);
             if results.len() < size || !results.iter().all(known) {
                 self.unknown_ids.fetch_add(1, Ordering::SeqCst);
             }

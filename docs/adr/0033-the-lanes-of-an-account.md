@@ -10,13 +10,20 @@ A person moves 50,000 emails. New mail, a folder that they open and the search m
   - **Outbox** (`crates/sync/src/outbox_lane.rs`): the emails to send.
   - **Read** (`account.rs`, `syncing.rs`): the folder list, the pages of a sync, older pages, an opened folder, the search. Also the copies of drafts on the server: see "Both locks".
   - **Changes** (`change_lane.rs`): the queue, the hidden folders and the moves of folders.
-- **Read and Changes run together only when the source can do it.** `Worker::two_lanes` is the one place that says so, from two capabilities and not from the name of a provider:
-  - `object_ids`: a move gives no message a new id. Else a read between the move and the end of its job has an id that nothing links to the message, and the app shows it two times.
-  - `DeltaKind::History`: the server tells from a log what changed, so the next sync has each change that a read missed. A source that compares folders keeps a wrong answer.
-- So the Gmail API, Outlook and JMAP have two lanes. **IMAP has one lane, also for Gmail**: there the round of ADR 0006 stays. An account has one lane until its source said what it can do.
+- **Read and Changes run together only when the source can do it.** `Worker::two_lanes` is the one place that says so, from what the source can do and not from the name of a provider:
+  - **A server with a log of its changes** (`DeltaKind::History`) whose moves give no new id (`object_ids`): the Gmail API, Outlook and JMAP. The next sync has each change that a read missed.
+  - **A source that compares folders** (IMAP, also for Gmail), when the account may have 4 connections or more (`MailSemantics::max_connections`): see "IMAP". With 3 or fewer (Microsoft) it has one lane, and the round of ADR 0006 stays.
+- An account has one lane until its source said what it can do.
 - **Two locks**: `Signals::reads` and `Signals::changes`. Work that needs both takes `reads` first. With one lane, a slice of the queue holds `reads`.
 - **Each lane has its own back-off.** What only the person can correct (the sign-in, a blocked account) stops both lanes. A good answer after a failure starts the other lane again. Only the Read lane asks for the keyring.
 - **The state of the account** is the worst of the two lanes, so a failed change shows while the sync works.
+
+### IMAP
+A move over IMAP gives an email a new id, and a source that compares folders keeps a wrong answer. So over IMAP the two lanes run together at the server, but not in the store:
+- **A connection for the changes** (`crates/imap/src/lib.rs`), inside the limit of the account. It takes a spare place of IDLE, else the place of the second reader, and never the last place of IDLE. Each connection has its own open mailbox, `UIDVALIDITY` and `MODSEQ`. When the server refuses one more connection, the changes and the sync share one and take turns, and the person sees no error. Hyperbox asks for the connection again after 5 minutes.
+- **An answer is saved between two groups of changes** (`Worker::read_beside_changes`). It is asked for while the changes go on. Then it waits for the group that runs, which ends the slice, and is saved under `Signals::changes`. So each move that the answer can show has ended, and the queue knows the new ids.
+- **A group without new ids asks once more.** Without `UIDPLUS`, or after a lost connection, nothing tells where an email went, and the first answer can have it in two folders. The second request runs under `Signals::changes`, so no change crosses it. It costs one more request and no wait for the rest of the changes.
+- So new mail waits for one group of changes at most (`pace.rs` keeps a group near one second), and the changes wait only for a save.
 
 ### Both locks
 Nothing else of the account runs during these:
@@ -30,14 +37,16 @@ A read can begin before a change and end after it. Each place that saves an answ
 
 | Place | What keeps it right |
 | --- | --- |
-| An answer from before the change | The ended changes go on top of it (`finished.rs`), then the jobs that wait. The next sync asks the server for each message that they covered. |
+| An answer from before the change | The ended changes go on top of it (`finished.rs`), then the jobs that wait. The next sync asks the server for each message that they covered. IMAP: an id that a move ended is not saved again. |
+| An IMAP answer from the middle of a move | It can have the email in the folder that it left and in the new one. The queue knows the new id before the save, so the email shows one time. Without a new id, the answer is asked for again with no change beside it. |
+| An email that the other IMAP connection took away | No error: the server leaves it out, and after `EXPUNGEISSUED` the request goes once more. |
 | A change that failed meanwhile | Its job is gone and the message is as the server had it. The message is asked for again. |
-| The cursor of a page | It is saved with the page. What the page misses is in the log after it. |
+| The cursor of a page | It is saved with the page. What the page misses is in the log after it. IMAP: the cursor has what the page saw of each folder, so the next sync finds the rest. A page that is asked for again starts from the same cursor (`Recent` in `crates/imap/src/moves.rs`). |
 | A full sync that starts during a page | The page is saved, its cursor is not: the full sync begins at its first page. |
 | The end of a full sync removes what no page named | Not a message with a job, or with a change that ended since the first page. A message with a job is asked for at the end: the server can say "not found" to the job, and no later sync names that message. |
 | A cursor that expired | The full sync starts under `reads`. The queue stays as it is. |
 | Folders that are gone (`departed`) | A message goes only when it is in no folder here and no job waits for it. |
-| Old mail in Trash and Spam (`leftovers`) | Only for IMAP: one lane. |
+| Old mail in Trash and Spam (`leftovers`) | Only for IMAP. The answer of the server is saved as a page is, between two groups of changes. |
 | A page of the search, an older page, an opened folder | The same save as a page of the sync, with the last change before the request. |
 | A folder list and a hidden folder | The hides that ended since the request go on top of the list (`DoneHides`), then the ones that wait. |
 | A folder list and a rename of a folder | The folder keeps its id (ADR 0006), so a rename needs no lock. A rename that waits is tried once in each round of the Read lane, before the list, and the store keeps the names until it ends (`renames.rs`). |
@@ -60,10 +69,12 @@ The sync after a large move reads the log of that move first, and new mail is be
 - **JMAP** gives at least 250 changes in one answer: most of them are only flags and mailboxes.
 
 ## Why not
-- **Two lanes for IMAP.** A move over IMAP gives new ids, and a connection has one selected folder.
+- **More than one connection for the changes over IMAP.** Most servers take few connections, and two moves at once into one mailbox are not faster.
+- **An IMAP answer saved during a group.** A new id comes only with the end of its group, and the app would show the email two times until then.
 - **More than one read at a time.** An older answer could then replace a newer one. Two lanes need only the order of a read and a change, which the clock of `finished` has.
 
 ## Checks
 - `crates/sync/tests/whole_folder/model.rs`: random changes, Undo, lost answers, refusals, restarts and expired cursors during a sync that never stops, for the three providers, against a model. `HB_LANE_SEEDS=0..500` runs more than the default.
-- `crates/sync/tests/lanes_wire.rs`: the real clients on fake servers. `HB_LANE_EMAILS=5000` runs a large one.
+- `crates/sync/tests/lanes_wire.rs`: the real clients on fake servers. `HB_LANE_EMAILS=5000` runs a large one. Over IMAP also random work of the person and of another device, with a stop in the middle (`HB_LANE_SEEDS=0..200`), and an account with few connections.
+- `crates/imap/tests/servers/change_connection.rs`: a move at each command of a sync, and a server that refuses the connection.
 - `crates/sync/tests/lanes.rs`: which source has two lanes, and a stop in the middle.

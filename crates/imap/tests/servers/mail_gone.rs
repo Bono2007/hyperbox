@@ -12,14 +12,14 @@ use super::unopened::{DAY_1, mail};
 use hyperbox_conformance::imap::{Gmail, Server};
 
 /// What the store holds after the changes: the folders of each remote id.
-#[derive(Default)]
-struct Stored {
-    messages: BTreeMap<String, Vec<String>>,
-    cursor: Option<SyncCursor>,
+#[derive(Debug, Default)]
+pub(crate) struct Stored {
+    pub(crate) messages: BTreeMap<String, Vec<String>>,
+    pub(crate) cursor: Option<SyncCursor>,
 }
 
 impl Stored {
-    fn apply(&mut self, changes: Vec<Change>) {
+    pub(crate) fn apply(&mut self, changes: Vec<Change>) {
         for change in changes {
             match change {
                 Change::Summary(m) => {
@@ -39,14 +39,14 @@ impl Stored {
     }
 
     /// One page of a sync: whether more follow.
-    async fn page(&mut self, source: &ImapSource, limit: usize) -> bool {
+    pub(crate) async fn page(&mut self, source: &ImapSource, limit: usize) -> bool {
         let page = source.sync(self.cursor.as_ref(), limit).await.unwrap();
         self.apply(page.changes);
         self.cursor = Some(page.cursor);
         page.more
     }
 
-    async fn sync(&mut self, source: &ImapSource, limit: usize) {
+    pub(crate) async fn sync(&mut self, source: &ImapSource, limit: usize) {
         for _ in 0..40 {
             if !self.page(source, limit).await {
                 return;
@@ -55,7 +55,7 @@ impl Stored {
         panic!("the sync does not end");
     }
 
-    fn count(&self, folder: &str) -> usize {
+    pub(crate) fn count(&self, folder: &str) -> usize {
         let folders = self.messages.values();
         folders.filter(|f| f.iter().any(|f| f == folder)).count()
     }

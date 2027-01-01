@@ -75,6 +75,8 @@ pub struct Server {
     pub before: Option<(String, Change)>,
     /// Hold one matching command on its socket until the test releases the reply.
     pub pause: Option<(String, tokio::sync::oneshot::Receiver<()>)>,
+    /// So many matching commands go on before the one that `pause` holds.
+    pub pause_after: usize,
     /// Each command waits this long before the server does it, on its own connection only.
     pub delay: std::time::Duration,
     /// The server refuses the sign-in of each connection above this number.
@@ -352,6 +354,7 @@ impl FakeImap {
             most_open: 0,
             sent: 0,
             pause: None,
+            pause_after: 0,
             delay: std::time::Duration::ZERO,
             most_signed_in: None,
             before: None,
@@ -533,7 +536,13 @@ where
                 .as_ref()
                 .is_some_and(|(prefix, _)| logged.starts_with(prefix))
             {
-                server.pause.take()
+                match server.pause_after.checked_sub(1) {
+                    Some(left) => {
+                        server.pause_after = left;
+                        None
+                    }
+                    None => server.pause.take(),
+                }
             } else {
                 None
             }

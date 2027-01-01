@@ -1,6 +1,7 @@
 //! `ImapSource` against fake IMAP and SMTP servers that the tests start in-process, over TLS
 //! with a test certificate. No network, no real accounts.
 
+mod change_connection;
 mod connect;
 mod create;
 mod delete_forever;

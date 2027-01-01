@@ -357,7 +357,7 @@ The rules of the permanent delete (contract v23) stay, and each email has its ow
 - **A server error** that one job of a group has is about its email: it counts, and the next job goes alone to show if the server works. An error that more jobs of the group have is one error of the server: it counts for no job, and the next group has half the size. So an email that breaks each group is alone after some tries, and only then its errors count.
 
 ### A large change and the sync take turns
-This is for an account with one lane (IMAP). The Gmail API, Outlook and JMAP have a lane for the changes: ADR 0033.
+This is for an account with one lane: IMAP with 3 connections or fewer. The others have a lane for the changes: ADR 0033.
 - **The round** (`crates/sync/src/account.rs`) is one slice of the queue (20 groups or 2 seconds), then the sync when it is due. When more jobs can go, the next round starts at once. A slice also goes between two pages of a sync, and after a folder page that interrupted it. So new mail comes at its normal interval, also when the queue never gets empty. One worker does both, so no job ends while a page is on its way. (With two lanes one can: `finished.rs`.)
 - **A server reports the changes of Hyperbox too.** While jobs wait, a report starts the next sync only when the jobs had as much time as the last sync took. A job that ends and needs a sync gets it when no more job can go, or at the next interval.
 - **A failure ends with the first page that works**, not with the last job. It stays while the jobs of the same round fail, so the state does not go to and fro.
