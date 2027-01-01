@@ -56,10 +56,10 @@ CREATE INDEX label_delete_emails_of ON label_delete_emails (account, remote_id);
 pub(crate) const RELEASE_ALL: &str = "UPDATE label_deletes SET next_at = 0;";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct Label {
-    folder: RemoteFolder,
+pub(crate) struct Label {
+    pub folder: RemoteFolder,
     /// The id that the store had for it. Below zero: another device made it after the delete.
-    id: FolderId,
+    pub id: FolderId,
 }
 
 #[derive(Clone, Debug)]

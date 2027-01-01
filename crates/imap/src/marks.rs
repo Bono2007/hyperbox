@@ -16,9 +16,10 @@ use hyperbox_core::groups::split;
 use tokio::sync::Mutex;
 
 use crate::actions::{not_found, open_mailbox};
-use crate::cursor::{Loc, State, parse_remote_id, remote_id_of};
+use crate::cursor::{Loc, State, moved_id, parse_remote_id, remote_id_of};
 use crate::gmail;
 use crate::moves::Recent;
+use crate::rename::by_path;
 use crate::session::{Mailbox, Session};
 use crate::uidset::{UidSet, chunks};
 
@@ -117,6 +118,29 @@ pub(crate) struct CopyMarks {
 impl CopyMarks {
     pub(crate) fn learn(&mut self, cursor: &SyncCursor) {
         self.unread = Some(cursor.clone());
+    }
+
+    /// The mailboxes have other paths.
+    pub(crate) fn repath(&mut self, folders: &[(String, String)]) {
+        self.read();
+        let moved = by_path(folders);
+        if let Some(known) = &mut self.known {
+            for mailbox in &mut known.mailboxes {
+                if let Some(new) = moved.get(mailbox.path.as_str()) {
+                    mailbox.path = (*new).to_owned();
+                }
+            }
+            for name in known.names.values_mut() {
+                if let Some(new) = moved_id(name, &moved) {
+                    *name = new;
+                }
+            }
+        }
+        let waiting = std::mem::take(&mut self.waiting).into_iter();
+        self.waiting = waiting
+            .map(|(id, flags)| (moved_id(&id, &moved).unwrap_or(id), flags))
+            .collect();
+        self.recent.repath(&moved);
     }
 
     pub(crate) fn read(&mut self) {

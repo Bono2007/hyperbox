@@ -181,8 +181,6 @@ fn read(
         let mut rows = Vec::new();
         let mut inbox = 0;
         let archive = mailbox::archive_folder(account, &folders);
-        // The IMAP client has no rename yet.
-        let renames = !matches!(account.mail.backend, MailBackend::Imap(_));
         // The other providers have no move of a folder yet. The demo, a Gmail account, shows it.
         let moves = matches!(
             account.mail.backend,
@@ -225,7 +223,7 @@ fn read(
                 "path": row.path,
                 "holdsMail": row.folder.is_none_or(|f| f.holds_mail),
                 "hidden": row.hidden,
-                "menu": folder_menu::commands(&shown, at, renames, moves, can.hides.contains(&account.id), deletes),
+                "menu": folder_menu::commands(&shown, at, true, moves, can.hides.contains(&account.id), deletes),
                 "place": folder_menu::place(&shown, at, &folders).map_or(-1, |id| id.0),
                 "unopened": mailbox::folder_of(row, &folders).is_some_and(|f| unopened.contains(&f.id)),
                 "empties": folder_menu::empty(row, &folders),

@@ -298,3 +298,42 @@ async fn a_page_that_is_asked_for_again_still_knows_the_moves_before_it() {
     assert_eq!(stored.messages.len(), 60, "{stored:?}");
     assert_eq!((stored.count("Archive"), stored.count("INBOX")), (60, 0));
 }
+
+/// A mailbox gets another path while the connection for the changes has it open, and a new mailbox
+/// takes the old path. The next change finds the email of the new one.
+#[tokio::test]
+async fn a_rename_closes_the_mailbox_of_the_changes() {
+    let world = World::new(QRESYNC).await;
+    {
+        let mut server = world.imap.lock();
+        server.add_mailbox("Work", &[], 300);
+        fill(&mut server, "Work", 2);
+        fill(&mut server, "INBOX", 1);
+    }
+    let from_work = |uidvalidity: u32| Action::Move {
+        remote_id: format!("Work/{uidvalidity}:1"),
+        add: vec!["Archive".into()],
+        remove: vec!["Work".into()],
+    };
+    let source = with_cap(&world, 4);
+    let (sync, release) = waiting_sync(&world.imap, &source, None, "UID FETCH").await;
+    source.apply(&from_work(300)).await.unwrap();
+    release.send(()).unwrap();
+    sync.await.unwrap().unwrap();
+
+    let renamed = source.rename_folder("Work", "Job").await.unwrap();
+    assert_eq!(renamed.remote_id, "Job");
+    {
+        let mut server = world.imap.lock();
+        server.add_mailbox("Work", &[], 301);
+        fill(&mut server, "Work", 1);
+    }
+    let moved = source.apply(&from_work(301)).await;
+    assert!(matches!(moved, Ok(Applied::Renamed(_))), "{moved:?}");
+    let mut server = world.imap.lock();
+    assert_eq!(server.uids("Work"), [] as [u32; 0]);
+    assert_eq!(
+        (server.uids("Job").len(), server.uids("Archive").len()),
+        (1, 2)
+    );
+}

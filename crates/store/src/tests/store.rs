@@ -4,6 +4,7 @@ use hyperbox_core::contract::Error;
 use hyperbox_core::contract::model::{Flags, FolderRole, MessageBody};
 use hyperbox_core::contract::query::{self, Query};
 use hyperbox_core::contract::source::SyncCursor;
+use hyperbox_core::contract::store::CachedSearch;
 
 use super::*;
 use crate::{messages, schema};
@@ -393,6 +394,116 @@ fn a_renamed_message_keeps_its_place() {
     f.store.rename_message(f.account, "old", "new").unwrap();
     assert_eq!(f.store.message(id).unwrap().1.remote_id, "new");
     assert!(not_found(f.store.rename_message(f.account, "old", "x")));
+}
+
+/// The ids of an Account, each with the row that has it.
+type Ids<T> = Vec<(String, T)>;
+
+fn ids(f: &Fixture) -> (Ids<FolderId>, Ids<MessageId>) {
+    let folders = f.store.folders(f.account).unwrap();
+    let folders = folders.into_iter().map(|f| (f.remote_id, f.id)).collect();
+    let mut messages = Vec::new();
+    for id in f.store.remote_ids(f.account).unwrap() {
+        let ids = f.store.threads_for_remote(f.account, &[id]).unwrap();
+        let (meta, _) = f.store.thread(ids[0]).unwrap().remove(0);
+        messages.push((meta.remote_id, meta.id));
+    }
+    messages.sort();
+    (folders, messages)
+}
+
+fn pairs(all: &[(&str, &str)]) -> Vec<(String, String)> {
+    let pair = |(old, new): &(&str, &str)| ((*old).to_owned(), (*new).to_owned());
+    all.iter().map(pair).collect()
+}
+
+#[test]
+fn many_ids_change_at_once_and_the_rows_stay() {
+    let mut f = fixture();
+    let mut add = |id: &str, folder| {
+        let mut meta = reply(f.account, id, &format!("{id}-parent"));
+        meta.folders = vec![folder];
+        f.store.upsert_message(&meta, &MessageBody::default())
+    };
+    let travel = add("Travel/1", f.travel).unwrap();
+    let other = add("Travel2/1", f.inbox).unwrap();
+    let folders = pairs(&[("Travel", "Trips"), ("Gone", "Nowhere")]);
+    let messages = pairs(&[("Travel/1", "Trips/1"), ("Travel/9", "Trips/9")]);
+    let query = Query::default();
+    let page = CachedSearch {
+        remote_ids: vec!["Travel/1".into()],
+        limit: 1,
+        more: false,
+        fetched_at: 1,
+    };
+    f.store.save_search(f.account, &query, &page).unwrap();
+    f.store
+        .set_cursor(f.account, &SyncCursor("a".into()))
+        .unwrap();
+
+    f.store
+        .rename_ids(f.account, &folders, &messages, None)
+        .unwrap();
+    assert_eq!(f.store.cursor(f.account).unwrap().unwrap().0, "a");
+    let (folders, messages) = ids(&f);
+    assert!(folders.contains(&("Trips".into(), f.travel)) && folders.len() == 3);
+    let wanted = [
+        ("Travel2/1".to_owned(), other),
+        ("Trips/1".to_owned(), travel),
+    ];
+    assert_eq!(messages, wanted);
+    assert_eq!(f.store.message(travel).unwrap().1.folders, [f.travel]);
+    assert!(f.store.cached_search(f.account, &query).unwrap().is_none());
+}
+
+/// Also when the caller does not know that a row has the new id.
+#[test]
+fn a_taken_id_goes_to_the_other_row() {
+    let mut f = fixture();
+    for id in ["a", "b"] {
+        let meta = reply(f.account, id, &format!("{id}-parent"));
+        f.store
+            .upsert_message(&meta, &MessageBody::default())
+            .unwrap();
+    }
+    let before = ids(&f);
+    let folders = pairs(&[("Travel", "Archive")]);
+    let messages = pairs(&[("a", "b"), ("b", "a")]);
+    let cursor = SyncCursor("new".into());
+    let mut rename = || {
+        f.store
+            .rename_ids(f.account, &folders, &messages, Some(&cursor))
+    };
+    rename().unwrap();
+    let (folders, messages) = ids(&f);
+    assert!(folders.contains(&("Archive".into(), f.travel)));
+    assert!(folders.contains(&("Travel".into(), f.archive)));
+    assert_eq!(messages[0].1, before.1[1].1);
+    assert_eq!(messages[1].1, before.1[0].1);
+    assert_eq!(f.store.cursor(f.account).unwrap(), Some(cursor.clone()));
+    // The second call takes it back.
+    let again = pairs(&[("Travel", "Archive")]);
+    let mails = pairs(&[("a", "b")]);
+    f.store.rename_ids(f.account, &again, &mails, None).unwrap();
+    assert_eq!(ids(&f), before);
+}
+
+#[test]
+fn a_cursor_that_is_not_saved_keeps_all_ids() {
+    let mut f = fixture();
+    let before = ids(&f);
+    f.store
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER stop BEFORE UPDATE OF cursor ON accounts
+             BEGIN SELECT RAISE(ABORT, 'full'); END;",
+        )
+        .unwrap();
+    let folders = pairs(&[("Travel", "Trips")]);
+    let cursor = SyncCursor("new".into());
+    let saved = f.store.rename_ids(f.account, &folders, &[], Some(&cursor));
+    assert!(saved.is_err());
+    assert_eq!(ids(&f), before);
 }
 
 #[test]

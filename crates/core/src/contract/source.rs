@@ -582,8 +582,12 @@ pub trait MailSource: Send + Sync {
     }
 
     /// Gives `folder` (a `RemoteFolder::remote_id`) the name `name` in the place where it is
-    /// (contract v30). `name` is one level, never a path. The `remote_id` stays the same.
-    /// `rights.rename` says where it is possible.
+    /// (contract v30). `name` is one level, never a path. `rights.rename` says where
+    /// it is possible.
+    ///
+    /// The `remote_id` stays the same where it is a constant id. Over IMAP it is the path, so the
+    /// answer has a new one, and the Folders inside and all their mail have new ids too
+    /// (contract v33).
     ///
     /// The answer is the Folder as the server has it now. Most providers rename in one request,
     /// so its name is the new one. Where the Folders inside change one after another (the labels

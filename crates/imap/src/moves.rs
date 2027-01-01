@@ -17,7 +17,7 @@ use hyperbox_mime::headers;
 mod removal;
 
 use crate::actions::{not_found, open_mailbox};
-use crate::cursor::{parse_remote_id, remote_id_of};
+use crate::cursor::{moved_id, parse_remote_id, remote_id_of};
 use crate::folders::is_no_mailbox;
 use crate::gmail;
 use crate::limits::SearchForm;
@@ -138,6 +138,35 @@ impl Recent {
             landed.extend([pair()]);
         }
         Arc::make_mut(&mut self.landed).extend([pair()]);
+    }
+
+    /// The mailboxes have other paths.
+    pub(crate) fn repath(&mut self, moved: &HashMap<&str, &str>) {
+        let new = |id: &String| moved_id(id, moved).unwrap_or_else(|| id.clone());
+        for ids in [
+            &mut self.fresh,
+            &mut self.alone,
+            &mut self.copied,
+            &mut self.beside.alone,
+            &mut self.beside.copied,
+        ] {
+            *ids = ids.iter().map(new).collect();
+        }
+        let landed = |known: &HashMap<String, String>| -> HashMap<String, String> {
+            known.iter().map(|(old, id)| (new(old), new(id))).collect()
+        };
+        self.landed = Arc::new(landed(&self.landed));
+        self.beside.landed = landed(&self.beside.landed);
+        // The cursor of that page has the new paths too, so no sync comes with the old one. What
+        // landed then only stays until the sync after the next one.
+        self.ended = self.ended.take().map(|(end, ids)| (end, landed(&ids)));
+        let cut = std::mem::take(&mut self.cut).into_iter();
+        self.cut = cut
+            .map(|(id, (email, to))| {
+                let to = moved.get(to.as_str()).map_or(to, |to| (*to).to_owned());
+                (new(&id), (email, to))
+            })
+            .collect();
     }
 
     /// The new ids of the copies that moved since the last complete sync, by the id before. Older
@@ -1598,4 +1627,40 @@ fn fail(parts: Vec<Vec<u32>>, error: &Error, done: &mut Done) {
     let uids = parts.into_iter().flatten();
     done.0
         .extend(uids.map(|uid| (uid, End::Failed(error.clone()))));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(cursor: &str) -> Changes {
+        Changes {
+            changes: Vec::new(),
+            cursor: SyncCursor(cursor.into()),
+            more: false,
+            unopened: Vec::new(),
+        }
+    }
+
+    /// Moves beside a page, before and after its end, and then a rename of their mailbox: the next
+    /// sync knows each of them under the new path.
+    #[test]
+    fn a_rename_reaches_what_moves_did_beside_a_page() {
+        let moved = HashMap::from([("Work", "Job")]);
+        let set = |id: &str| HashSet::from([id.to_owned()]);
+        let mut recent = Recent::default();
+        recent.sync_begins(None);
+        recent.is_now_alone("Work/7:1");
+        recent.got_copy("Work/7:2");
+        recent.copy_landed("INBOX/1:3", "Work/7:3");
+        recent.repath(&moved);
+        recent.synced(None, &page("one"));
+        assert_eq!(recent.alone, set("Job/7:1"));
+        assert_eq!(recent.copied, set("Job/7:2"));
+
+        recent.repath(&HashMap::from([("Job", "Old")]));
+        recent.sync_begins(Some(&SyncCursor("one".into())));
+        let landed = HashMap::from([("INBOX/1:3".to_owned(), "Old/7:3".to_owned())]);
+        assert_eq!(*recent.landed(), landed);
+    }
 }

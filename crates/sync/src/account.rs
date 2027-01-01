@@ -33,6 +33,7 @@ use crate::hidden_changes::DoneHides;
 use crate::jobs::{self, Job, Queued, Taken};
 use crate::new_folders::NewFolders;
 use crate::pace::Pace;
+use crate::paths::{FolderPaths, Pair};
 use crate::progress::Told;
 use crate::renames::Renames;
 use crate::{AccountState, Event, Service, SyncPhase};
@@ -132,6 +133,17 @@ impl Signals {
             true
         }) {
             self.kick();
+        }
+    }
+
+    /// The Folders got new ids: the open one stays open.
+    pub(crate) fn rename_folders(&self, folders: &[Pair]) {
+        for open in [&self.selected, &self.ready_folder] {
+            open.send_if_modified(|open| {
+                let Some((id, _)) = open else { return false };
+                let new = folders.iter().find(|(old, _)| old == id);
+                new.inspect(|(_, new)| id.clone_from(new)).is_some()
+            });
         }
     }
 
@@ -253,6 +265,10 @@ pub struct Worker {
     pub(crate) new_folders: NewFolders,
     pub(crate) done_hides: DoneHides,
     pub(crate) renames: Renames,
+    /// For a source whose Folder ids are paths (`path_renames.rs`).
+    pub(crate) paths: Option<Arc<dyn FolderPaths>>,
+    /// The server can have other paths than the store: nothing goes to it before a look.
+    pub(crate) paths_unsure: AtomicBool,
     /// Held while a rename of a Folder runs.
     pub(crate) rename_turn: tokio::sync::Mutex<()>,
     pub(crate) done_moves: DoneMoves,
@@ -605,17 +621,20 @@ impl Worker {
         }
         let before = self.unknown_ids.load(Ordering::SeqCst);
         let answer = ask().await?;
-        let changes = {
-            let _waits = Waits::new(&self.signals.saves);
-            self.changes_too().await
-        };
+        let changes = self.changes_soon().await;
         if self.unknown_ids.load(Ordering::SeqCst) == before {
             return Ok((answer, Some(changes)));
         }
         Ok((ask().await?, Some(changes)))
     }
 
-    /// The lock of the reads, for work that no change may run beside either.
+    /// [`Self::changes_too`] after the group that runs, and not after the whole slice.
+    pub(crate) async fn changes_soon(&self) -> OwnedMutexGuard<()> {
+        let _waits = Waits::new(&self.signals.saves);
+        self.changes_too().await
+    }
+
+    /// The lock of the changes, for work that holds the lock of the reads.
     pub(crate) async fn changes_too(&self) -> OwnedMutexGuard<()> {
         self.signals.changes.clone().lock_owned().await
     }
@@ -629,6 +648,7 @@ impl Worker {
             return Ok(false);
         }
         let _guard = self.signals.reads.lock().await;
+        self.sure_of_paths().await?;
         let more = self.slice_of_jobs(batch).await?;
         if more && batch.draft_failed {
             return Ok(more);
@@ -659,13 +679,14 @@ impl Worker {
             return Ok(());
         }
         let _reads = self.signals.reads.lock().await;
+        self.sure_of_paths().await?;
         let _changes = self.changes_too().await;
         self.flush_drafts().await
     }
 
     /// One slice of the lane of the changes.
     pub(crate) async fn slice_of_changes(&self, batch: &mut Batch) -> Result<bool> {
-        let _guard = self.changes_too().await;
+        let _guard = self.changes_on_sure_paths().await?;
         self.slice_of_jobs(batch).await
     }
 

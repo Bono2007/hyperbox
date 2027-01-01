@@ -670,6 +670,25 @@ impl Session {
         Ok(())
     }
 
+    /// Before a mailbox gets another path, here or on another connection: some servers refuse it for
+    /// an open mailbox, and an open path names another mailbox after it.
+    pub(crate) async fn leave_mailbox(&mut self) -> Result<()> {
+        if self.selected.is_some() {
+            self.examine("INBOX").await?;
+        }
+        self.statuses.clear();
+        Ok(())
+    }
+
+    /// Gives a mailbox another path (RFC 3501 6.3.5). The mailboxes inside it go with it.
+    pub(crate) async fn rename(&mut self, from: &str, to: &str) -> Result<()> {
+        self.leave_mailbox().await?;
+        let command = Command::new("RENAME").string(from).string(to);
+        self.run(command, |_| false).await?;
+        self.statuses.clear();
+        Ok(())
+    }
+
     /// The delimiter of the server; `None` when it has one level of mailboxes.
     pub(crate) async fn delimiter(&mut self) -> Result<Option<String>> {
         let list = Command::new("LIST").string("").string("");

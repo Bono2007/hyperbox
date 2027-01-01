@@ -58,6 +58,7 @@ mod namespace;
 mod net;
 mod pin;
 mod rekey;
+mod rename;
 mod rights;
 mod session;
 mod settings;
@@ -91,6 +92,7 @@ pub use hyperbox_mime::headers::from_address;
 pub use hyperbox_providers::{ImapLimits, Rate};
 pub use pin::{CertPin, Fingerprint, is_loopback};
 pub use rekey::{GmailId, Rekeyed, rekey, unnamed};
+pub use rename::{new_cursor, new_ids};
 pub use rustls;
 pub use settings::{Credentials, ImapSettings, PasswordSource, Sasl, Security, Server};
 pub use smtp::SmtpSubmission;
@@ -383,6 +385,18 @@ impl ImapSource {
         }
     }
 
+    /// Before a mailbox gets another path: the connection for the changes has none open then. One
+    /// that does not answer closes.
+    async fn change_connection_leaves(&self) {
+        let mut own = self.changes.lock().await;
+        if let Some(mut session) = own.session.take().filter(Session::usable)
+            && !self.went_quiet(&session)
+            && session.leave_mailbox().await.is_ok()
+        {
+            own.session = Some(session);
+        }
+    }
+
     async fn command_connection(&self, lane: Lane) -> Result<(ChangeGuard<'_>, Session)> {
         let mut commands = self.connection.lock().await;
         let session = self.connection_in(&mut commands, lane).await?;
@@ -495,6 +509,9 @@ impl ImapSource {
             for folder in &mut tree.mailboxes {
                 let path = format!("{}/", folders::path_of(&folder.remote_id));
                 folder.rights.add_folder &= path.starts_with(root);
+                // The places themselves ("Folders", "Labels") are of the server.
+                let level = path.trim_end_matches('/').contains('/');
+                folder.rights.rename &= level;
             }
         }
         Ok(tree.mailboxes)
@@ -958,6 +975,14 @@ impl MailSource for ImapSource {
         name: &'a str,
     ) -> BoxFuture<'a, Result<RemoteFolder>> {
         Box::pin(self.make_folder(parent, name))
+    }
+
+    fn rename_folder<'a>(
+        &'a self,
+        folder: &'a str,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<RemoteFolder>> {
+        Box::pin(self.give_name(folder, name))
     }
 
     fn body<'a>(&'a self, remote_id: &'a str) -> BoxFuture<'a, Result<Vec<u8>>> {

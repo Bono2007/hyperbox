@@ -25,8 +25,13 @@ impl FromIterator<String> for Subscriptions {
 }
 
 impl Subscriptions {
-    fn contains(&self, path: &str) -> bool {
+    pub(crate) fn contains(&self, path: &str) -> bool {
         self.0.contains(&key(path))
+    }
+
+    pub(crate) fn rename(&mut self, old: &str, new: &str) {
+        self.0.remove(&key(old));
+        self.0.insert(key(new));
     }
 
     /// A mailbox whose subscription says that the user chose what shows.

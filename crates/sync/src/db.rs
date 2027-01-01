@@ -102,6 +102,10 @@ impl Db {
         self.locked(hold, move |state, events| {
             let State { store, queue } = &mut *state;
             if queued || !queue.store_is_whole() {
+                // First: what the next two finish has the new ids.
+                for event in queue.recover_renames(store.as_mut())? {
+                    let _ = events.send(event);
+                }
                 let mut changed = queue.recover_edit(store.as_mut())?;
                 changed.extend(queue.recover_deletes(store.as_mut())?);
                 for account in changed {

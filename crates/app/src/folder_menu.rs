@@ -39,13 +39,15 @@ pub fn commands(
 }
 
 /// A new Folder inside this one. Not in a hidden one, where the new row would not show, and not in
-/// Trash or Spam.
+/// Trash or Spam. A Folder without mail at the top is hidden only while nothing inside it shows, and
+/// the new one does: `Folders` of Proton takes each new Folder.
 fn create(rows: &[Row], at: usize) -> Option<Command> {
     let row = &rows[at];
     let folder = row.folder.filter(|f| !mailbox::is_category(f))?;
     let top = rows[..=at].iter().rfind(|r| r.depth == 0);
     let thrown = top.is_some_and(|r| ["trash", "spam"].contains(&r.key));
-    (folder.rights.add_folder && !row.hidden && !thrown).then(|| Command {
+    let shows = !row.hidden || !folder.holds_mail && folder.parent.is_none();
+    (folder.rights.add_folder && shows && !thrown).then(|| Command {
         id: "create",
         folders: vec![folder.id],
     })
@@ -250,6 +252,19 @@ mod tests {
             .map(|c| (c.id, c.folders[0].0))
             .collect();
         assert_eq!(places, [("create", 1), ("create", 2), ("create", 3)]);
+    }
+
+    /// Each folder in Proton's "Folders" is hidden.
+    #[test]
+    fn a_new_folder_goes_in_a_top_folder_without_mail_that_shows_nothing() {
+        let all = folders(&[2, 3, 4], &[1]);
+        let rows = mailbox::rows(&all);
+        assert!(rows.iter().any(|r| r.label == "Work" && r.hidden));
+        let places: Vec<_> = (0..rows.len())
+            .filter_map(|at| create(&rows, at))
+            .map(|c| c.folders[0].0)
+            .collect();
+        assert_eq!(places, [5, 1]);
     }
 
     #[test]

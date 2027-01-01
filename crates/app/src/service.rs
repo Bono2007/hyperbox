@@ -57,6 +57,7 @@ mod graph_move;
 mod microsoft;
 mod opening;
 mod private;
+mod records;
 mod senders;
 mod sign_in;
 pub mod staged;
@@ -216,6 +217,7 @@ fn start_once() -> std::result::Result<&'static Service, OpenFailure> {
     let service = SERVICE.get_or_init(|| started);
     // These need the service's final place.
     service.save_first_certificates();
+    service.follow_records();
     if moves_run() {
         service.start_moves();
         service.watch_for_gmail();
@@ -401,6 +403,7 @@ impl Service {
         }
         let store = SqliteStore::open(&path)?;
         let engine = Engine::open(Box::new(store), queue, DEFAULT_UNDO_WINDOW).await?;
+        engine.set_folder_paths(backends.folder_paths());
         let saved = engine.read(|store| store.accounts()).await?;
         let mut accounts = HashMap::new();
         for account in saved {

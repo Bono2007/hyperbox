@@ -12,8 +12,8 @@ use hyperbox_core::contract::source::RemoteFolder;
 use hyperbox_core::contract::{Error, Result};
 use tokio::time::Instant;
 
-use crate::Event;
 use crate::account::Worker;
+use crate::{Event, IdPair};
 
 /// A list without the Folder after this time says that it is gone.
 const SETTLED: Duration = Duration::from_secs(2 * 60);
@@ -35,6 +35,17 @@ impl NewFolders {
                 && !list.iter().any(|f| f.remote_id == folder.remote_id)
         });
         list.extend(waiting.iter().map(|(_, folder)| folder.clone()));
+    }
+
+    /// The Folders got new ids.
+    pub fn rename(&self, folders: &[IdPair]) {
+        for (_, folder) in self.lock().iter_mut() {
+            for id in std::iter::once(&mut folder.remote_id).chain(&mut folder.parent) {
+                if let Some((_, new)) = folders.iter().find(|(old, _)| old == id) {
+                    id.clone_from(new);
+                }
+            }
+        }
     }
 }
 
@@ -82,6 +93,11 @@ impl Worker {
     ) -> Result<Folder> {
         let account = self.account;
         let name = clean_name(name)?;
+        // The path around it must not change before the new Folder is saved.
+        let _reads = match self.paths {
+            Some(_) => Some(self.foreground_gate().await?),
+            None => None,
+        };
         let above = match parent {
             None => None,
             Some(id) => Some(self.db.call(move |s| remote_id(s, account, id)).await?),

@@ -11,6 +11,7 @@ mod codec;
 mod contacts;
 mod files;
 mod folders;
+mod ids;
 mod messages;
 mod schema;
 mod search;
@@ -158,6 +159,14 @@ impl SqliteStore {
         }
         tx.commit().db()?;
         Ok(ids)
+    }
+}
+
+fn set_cursor(conn: &Connection, account: AccountId, cursor: &SyncCursor) -> Result<()> {
+    let sql = "UPDATE accounts SET cursor = ? WHERE id = ?";
+    match conn.execute(sql, params![cursor.0, account.0]).db()? {
+        0 => Err(account_not_found(account)),
+        _ => Ok(()),
     }
 }
 
@@ -526,6 +535,21 @@ impl Store for SqliteStore {
         tx.commit().db()
     }
 
+    fn rename_ids(
+        &mut self,
+        account: AccountId,
+        folders: &[(String, String)],
+        messages: &[(String, String)],
+        cursor: Option<&SyncCursor>,
+    ) -> Result<()> {
+        let tx = self.conn.transaction().db()?;
+        ids::rename(&tx, account, folders, messages)?;
+        if let Some(cursor) = cursor {
+            set_cursor(&tx, account, cursor)?;
+        }
+        tx.commit().db()
+    }
+
     fn search_ids(&self, q: &Query) -> Result<Vec<ThreadId>> {
         search::ids(&self.conn, q)
     }
@@ -757,17 +781,7 @@ impl Store for SqliteStore {
     }
 
     fn set_cursor(&mut self, account: AccountId, cursor: &SyncCursor) -> Result<()> {
-        let changed = self
-            .conn
-            .execute(
-                "UPDATE accounts SET cursor = ? WHERE id = ?",
-                params![cursor.0, account.0],
-            )
-            .db()?;
-        if changed == 0 {
-            return Err(account_not_found(account));
-        }
-        Ok(())
+        set_cursor(&self.conn, account, cursor)
     }
 
     fn cached_file(

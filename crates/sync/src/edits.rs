@@ -442,7 +442,7 @@ impl Queue {
 
     /// Whether the store has every local change: only jobs can wait in the journal.
     pub fn store_is_whole(&self) -> bool {
-        self.journal != Journal::Unwritten && !self.deletes_pending
+        self.journal != Journal::Unwritten && !self.deletes_pending && !self.renames_pending
     }
 
     /// Writes the whole journal into the store again, and finishes the moves of it.

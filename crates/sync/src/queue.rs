@@ -19,7 +19,7 @@ use crate::{OutboxId, OutboxItem, OutboxState};
 use hyperbox_core::contract::source::SyncCursor;
 
 /// The newest schema of the queue file that this build reads and writes.
-pub const VERSION: u32 = 26;
+pub const VERSION: u32 = 27;
 
 const SCHEMA: &str = "
 CREATE TABLE actions (
@@ -220,6 +220,8 @@ pub struct Queue {
     pub(crate) journal: Journal,
     /// Permanent deletes that the store does not show yet ([`Queue::recover_deletes`]).
     pub(crate) deletes_pending: bool,
+    /// New ids of a renamed Folder wait for the store (`paths.rs`).
+    pub(crate) renames_pending: bool,
     /// How the Outbox Messages of this run left the Outbox, in memory beside the rows: each
     /// outcome is recorded in the store call that drops its row, under the same lock.
     pub(crate) outcomes: Outcomes,
@@ -332,6 +334,9 @@ impl Queue {
                 tx.execute_batch(crate::folder_moves::SCHEMA_26).db()?;
                 tx.execute_batch(crate::label_deletes::SCHEMA).db()?;
             }
+            if version < 27 {
+                tx.execute_batch(crate::paths::SCHEMA).db()?;
+            }
             if tx
                 .prepare("PRAGMA foreign_key_check")
                 .db()?
@@ -374,6 +379,7 @@ impl Queue {
             conn,
             journal: Journal::Unwritten,
             deletes_pending: true,
+            renames_pending: true,
             outcomes: Outcomes::new(Clock::new()),
             taken: HashMap::new(),
             small: HashMap::new(),

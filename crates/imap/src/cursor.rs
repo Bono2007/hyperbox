@@ -327,6 +327,28 @@ impl State {
         self.folders.retain(|f| f.id != id);
     }
 
+    /// The mailboxes have other paths: `moved` has the new path of each old one.
+    pub(crate) fn repath(&mut self, moved: &HashMap<&str, &str>) {
+        let new = |path: &mut String| {
+            if let Some(new) = moved.get(path.as_str()) {
+                *path = (*new).to_owned();
+            }
+        };
+        let id = |id: &mut String| {
+            if let Some(new) = moved_id(id, moved) {
+                *id = new;
+            }
+        };
+        self.never_opened.iter_mut().for_each(new);
+        for delete in &mut self.pending_deletes {
+            id(&mut delete.remote_id);
+        }
+        for folder in &mut self.folders {
+            new(&mut folder.path);
+            folder.stored_ids.values_mut().for_each(id);
+        }
+    }
+
     pub(crate) fn flags(&self, loc: Loc) -> Option<Flags> {
         self.folder(loc.folder)?.known.get(&loc.uid).copied()
     }
@@ -993,6 +1015,12 @@ pub(crate) fn parse_remote_id(remote_id: &str) -> Option<(&str, u32, u32)> {
     Some((path, uidvalidity.parse().ok()?, uid.parse().ok()?))
 }
 
+/// The id of a Message after its mailbox got another path. `None`: it stays the same.
+pub(crate) fn moved_id(remote_id: &str, moved: &HashMap<&str, &str>) -> Option<String> {
+    let (path, uidvalidity, uid) = parse_remote_id(remote_id)?;
+    Some(remote_id_of(moved.get(path)?, uidvalidity, uid))
+}
+
 fn mask(flags: Flags) -> u8 {
     u8::from(flags.seen)
         | u8::from(flags.starred) << 1
@@ -1325,6 +1353,55 @@ mod tests {
         state.rename(alias);
         assert_eq!(state.remote_id(alias), "B/2:5");
         assert!(state.not_renamed(&HashSet::from([b])).is_empty());
+    }
+
+    #[test]
+    fn a_new_path_changes_each_name_and_keeps_the_marks() {
+        let mut state = State::default();
+        let (work, other) = (
+            state.add_folder("Work", 5, 9, 4),
+            state.add_folder("Work2", 6, 0, 2),
+        );
+        let (own, copy, gone) = (
+            Loc {
+                folder: work,
+                uid: 1,
+            },
+            Loc {
+                folder: other,
+                uid: 1,
+            },
+            Loc {
+                folder: work,
+                uid: 3,
+            },
+        );
+        state.add(own, Flags::default(), None);
+        state.add(copy, Flags::default(), Some(own));
+        // The store still knows the last one by a copy that is gone.
+        let heir = Loc {
+            folder: other,
+            uid: 2,
+        };
+        state.add(gone, Flags::default(), None);
+        state.add(heir, Flags::default(), Some(gone));
+        state.promote(gone, heir);
+        state.remove(gone);
+        state.remember_delete("Work/5:2".into(), own);
+        state.never_opened = vec!["Work/Closed".into()];
+
+        let paths = [("Work", "Home"), ("Work/Closed", "Home/Closed")];
+        state.repath(&HashMap::from(paths));
+        let state = State::decode(&state.encode()).unwrap();
+        assert_eq!(state.remote_id(own), "Home/5:1");
+        assert_eq!(state.canonical(copy), own);
+        assert_eq!(state.paths(own), ["Home", "Work2"]);
+        assert_eq!(state.remote_id(heir), "Home/5:3");
+        assert_eq!(state.place_id(heir), "Work2/6:2");
+        assert_eq!(state.pending_deletes[0].remote_id, "Home/5:2");
+        assert_eq!(state.never_opened, ["Home/Closed"]);
+        let home = state.by_path("Home").unwrap();
+        assert_eq!((home.uidvalidity, home.modseq, home.uidnext), (5, 9, 4));
     }
 
     #[test]

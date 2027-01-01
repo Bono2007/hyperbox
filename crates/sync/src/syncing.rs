@@ -9,6 +9,7 @@ use hyperbox_core::contract::model::{
 use hyperbox_core::contract::source::{Action, Change, Changes, SyncCursor};
 use hyperbox_core::contract::store::{Edit, Store};
 use hyperbox_core::contract::{Error, Result};
+use tokio::sync::OwnedMutexGuard;
 
 use crate::account::{Batch, Worker};
 use crate::{Event, OutboxId, SyncedCopy};
@@ -75,6 +76,7 @@ impl Worker {
     pub(crate) async fn sync(&self, batch: &mut Batch) -> Result<()> {
         let account = self.account;
         let setup = self.signals.reads.lock().await;
+        self.sure_of_paths().await?;
         let reconcile = self
             .db
             .call(move |s| s.queue.needs_reconciliation(account))
@@ -121,7 +123,7 @@ impl Worker {
         };
         self.set_phase(Some(crate::SyncPhase::Folders));
         self.renames.start_round(tokio::time::Instant::now());
-        let mut folders = self.refresh_folders().await?;
+        let mut folders = self.refresh_folders(None).await?;
         drop(setup);
         self.set_phase(Some(if full {
             crate::SyncPhase::Headers
@@ -141,6 +143,11 @@ impl Worker {
         let mut deferred = None;
         loop {
             let guard = self.signals.reads.lock().await;
+            self.sure_of_paths().await?;
+            if self.paths.is_some() {
+                // A rename between two pages.
+                folders = self.stored_folders().await?;
+            }
             // A foreground IMAP page may have learned new UID aliases between background pages.
             // The end of a change can have started a full sync (again).
             let (cursor, mut asked, in_full) = self
@@ -186,7 +193,7 @@ impl Worker {
                 });
             }
             if names_unknown_folders(&page.changes, &folders) {
-                folders = self.refresh_folders().await?;
+                folders = self.refresh_folders(changes.as_ref()).await?;
             }
             let unopened = folder_ids(&page.unopened, &folders);
             let map = folders.clone();
@@ -290,7 +297,7 @@ impl Worker {
             if changes.is_empty() {
                 continue;
             }
-            let map = self.folders_for(&changes).await?;
+            let map = self.folders_for(&changes, turn.as_ref()).await?;
             let now = self.clock.mail_now_ms();
             let mut steps = parse_page(account, changes, &map, Read::History, now);
             steps.unopened = unopened.to_vec();
@@ -524,6 +531,7 @@ impl Worker {
         };
         let account = self.account;
         self.reachable("Sign in to refresh this folder.")?;
+        self.sure_of_paths().await?;
         let (current, asked) = self
             .db
             .call(move |s| Ok((current_cursor(s, account)?, s.queue.asked()?)))
@@ -534,7 +542,7 @@ impl Worker {
             _ = selection.changed() => return Ok(None),
             page = self.read_beside_changes(ask) => page?,
         };
-        let folders = self.folders_for(&page.changes).await?;
+        let folders = self.folders_for(&page.changes, changes.as_ref()).await?;
         let unopened = folder_ids(&page.unopened, &folders);
         let read = if from.is_none() {
             Read::Head
@@ -646,6 +654,7 @@ impl Worker {
     /// older mail is on the server.
     async fn older_page(&self) -> Result<Option<bool>> {
         let _guard = self.signals.reads.lock().await;
+        self.sure_of_paths().await?;
         let account = self.account;
         let (syncing, from, asked) = self
             .db
@@ -668,8 +677,8 @@ impl Worker {
             }
             page => page,
         };
-        let (page, _changes) = self.read_beside_changes(ask).await?;
-        let folders = self.folders_for(&page.changes).await?;
+        let (page, changes) = self.read_beside_changes(ask).await?;
+        let folders = self.folders_for(&page.changes, changes.as_ref()).await?;
         let now = self.clock.mail_now_ms();
         let steps = tokio::task::spawn_blocking(move || {
             parse_page(account, page.changes, &folders, Read::History, now)
@@ -692,19 +701,23 @@ impl Worker {
         Ok(Some(more))
     }
 
-    /// The Folders from the store, or from the server when `changes` name one the store does
-    /// not have; remote id → local id.
-    async fn folders_for(&self, changes: &[Change]) -> Result<HashMap<String, FolderId>> {
+    /// Remote id → local id.
+    async fn stored_folders(&self) -> Result<HashMap<String, FolderId>> {
         let account = self.account;
-        let stored: HashMap<String, FolderId> = self
-            .db
-            .call(move |s| s.store.folders(account))
-            .await?
-            .into_iter()
-            .map(|f| (f.remote_id, f.id))
-            .collect();
+        let stored = self.db.call(move |s| s.store.folders(account)).await?;
+        Ok(stored.into_iter().map(|f| (f.remote_id, f.id)).collect())
+    }
+
+    /// The Folders from the store, or from the server when `changes` name one the store does
+    /// not have; remote id → local id. `turn`: the lock of the changes, when the caller has it.
+    async fn folders_for(
+        &self,
+        changes: &[Change],
+        turn: Option<&OwnedMutexGuard<()>>,
+    ) -> Result<HashMap<String, FolderId>> {
+        let stored = self.stored_folders().await?;
         if names_unknown_folders(changes, &stored) {
-            return self.refresh_folders().await;
+            return self.refresh_folders(turn).await;
         }
         Ok(stored)
     }
@@ -715,7 +728,7 @@ impl Worker {
         limit: usize,
     ) -> Result<(Vec<hyperbox_core::contract::model::ThreadId>, bool)> {
         let account = self.account;
-        let guard = self.foreground_gate().await;
+        let guard = self.foreground_gate().await?;
         // Check after acquiring the gate. Two readers opening the same search share
         // the first successful download, even when both saw a miss before queuing.
         let key = query.clone();
@@ -758,15 +771,15 @@ impl Worker {
         let parsed = if page.messages.is_empty() {
             ParsedPage::default()
         } else {
-            let changes = page
+            let mail = page
                 .messages
                 .into_iter()
                 .map(Change::Summary)
                 .collect::<Vec<_>>();
-            let folders = self.folders_for(&changes).await?;
+            let folders = self.folders_for(&mail, changes.as_ref()).await?;
             let now = self.clock.mail_now_ms();
             tokio::task::spawn_blocking(move || {
-                parse_page(account, changes, &folders, Read::History, now)
+                parse_page(account, mail, &folders, Read::History, now)
             })
             .await
             .map_err(|e| Error::Storage(format!("a parse task stopped: {e}")))?
@@ -810,9 +823,13 @@ impl Worker {
     }
 
     /// The server's Folders into the store; returns remote id → local id.
-    async fn refresh_folders(&self) -> Result<HashMap<String, FolderId>> {
+    /// `turn`: the lock of the changes, when the caller has it.
+    async fn refresh_folders(
+        &self,
+        turn: Option<&OwnedMutexGuard<()>>,
+    ) -> Result<HashMap<String, FolderId>> {
         let account = self.account;
-        self.finish_rename_before_a_list().await?;
+        self.finish_rename_before_a_list(turn).await?;
         let done = self.done_hides.clone();
         done.forget();
         // Of the request: what ended since then is not too old for this list, however long it takes.

@@ -30,6 +30,7 @@ Nothing else of the account runs during these:
 - **The count of the emails that a delete of a whole folder takes.**
 - **A change of a whole folder and its Undo**, from the list until the jobs are in the queue. A job that ends between the list and the plan is in neither of them.
 - **The copy of a draft.** The server gives it a new id, and a page with that id must not come before the id is saved.
+- **A rename of a folder whose id is its path** (IMAP, `path_renames.rs`), from the request until the new ids are saved. When nobody knows the paths of the server (a stop, a lost answer), also the look at them, before the next read or change.
 - **The end of the account's tasks**, when the person removes the account.
 
 ### An answer and a change that cross
@@ -49,7 +50,7 @@ A read can begin before a change and end after it. Each place that saves an answ
 | Old mail in Trash and Spam (`leftovers`) | Only for IMAP. The answer of the server is saved as a page is, between two groups of changes. |
 | A page of the search, an older page, an opened folder | The same save as a page of the sync, with the last change before the request. |
 | A folder list and a hidden folder | The hides that ended since the request go on top of the list (`DoneHides`), then the ones that wait. |
-| A folder list and a rename of a folder | The folder keeps its id (ADR 0006), so a rename needs no lock. A rename that waits is tried once in each round of the Read lane, before the list, and the store keeps the names until it ends (`renames.rs`). |
+| A folder list and a rename of a folder | Where the folder keeps its id (ADR 0006), a rename needs no lock. Over IMAP it takes both. A rename that waits is tried once in each round of the Read lane, before the list, and the store keeps the names until it ends (`renames.rs`). |
 | A folder list and a move of a folder | The moves that ended go on top of the list (`DoneMoves`), then the ones that wait. Two minutes count from the request of the list, not from its answer. Only one task at a time sends the moves (`move_turn`), and a rename waits for them. A folder that gets a new id with its move is read again. |
 | A folder list and a delete of a folder | In Trash: as a move, with the name too. A deleted label (Gmail): the lists and the pages lose it until the app closes, and the ids of labels that came back with Undo are corrected (`label_deletes.rs`). One task at a time sends the deletes and the moves (`move_turn`). |
 | The list of a whole folder | Both locks. |
