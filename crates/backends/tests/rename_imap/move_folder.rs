@@ -472,6 +472,25 @@ async fn a_parent_without_mail_moves_folder_after_folder() {
     assert_eq!(downloads(&app.imap.lock(), from), [] as [&str; 0]);
 }
 
+/// The server moved the folder and the line went away at its subscriptions.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_at_the_subscriptions_leaves_no_old_path() {
+    let app = App::new(1).await;
+    {
+        let mut s = app.imap.lock();
+        s.subscribed = s.mailboxes.iter().map(|m| m.path.clone()).collect();
+        s.fail_next("SUBSCRIBE", "* BYE away");
+    }
+    app.put("Clients", Some("Clients2")).await;
+    app.settled().await;
+    let mut subscribed = app.imap.lock().subscribed.clone();
+    let mut server = app.paths();
+    subscribed.sort();
+    server.sort();
+    assert_eq!(subscribed, server);
+    assert_eq!(app.renames(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_gmail_label_takes_its_labels_along_and_the_ids_stay() {
     let tls = localhost();

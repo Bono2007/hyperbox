@@ -131,6 +131,23 @@ async fn the_top_level_can_be_inside_the_inbox() {
     assert!(paths(&world).contains(&"INBOX.Clients/x".into()));
 }
 
+/// The folders inside would get a name with the sign of the old place in it.
+#[tokio::test]
+async fn a_place_with_another_delimiter_is_refused() {
+    let world = World::new(&["UIDPLUS", "MOVE", "NAMESPACE"]).await;
+    {
+        let mut s = world.imap.lock();
+        s.add_mailbox("Clients", &[], 200);
+        s.add_mailbox("Clients/Acme", &[], 201);
+        s.add_mailbox("Shared.Team", &[], 202);
+        s.delimiters = vec![("Shared".into(), Some('.'))];
+        s.namespace = r#"(("" "/")) NIL (("Shared." "."))"#.into();
+    }
+    let source = world.source();
+    reason(source.move_folder("Clients", Some("Shared.Team")).await);
+    assert_eq!(asked(&world), 0);
+}
+
 #[tokio::test]
 async fn a_refusal_keeps_the_place() {
     for (answer, later) in [
