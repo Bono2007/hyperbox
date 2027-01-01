@@ -23,7 +23,8 @@ A move over IMAP gives an email a new id, and a source that compares folders kee
 - **A connection for the changes** (`crates/imap/src/lib.rs`), inside the limit of the account. It takes a spare place of IDLE, else the place of the second reader, and never the last place of IDLE. Each connection has its own open mailbox, `UIDVALIDITY` and `MODSEQ`. When the server refuses one more connection, the changes and the sync share one and take turns, and the person sees no error. Hyperbox asks for the connection again after 5 minutes.
 - **An answer is saved between two groups of changes** (`Worker::read_beside_changes`). It is asked for while the changes go on. Then it waits for the group that runs, which ends the slice, and is saved under `Signals::changes`. So each move that the answer can show has ended, and the queue knows the new ids.
 - **A group without new ids asks once more.** Without `UIDPLUS`, or after a lost connection, nothing tells where an email went, and the first answer can have it in two folders. The second request runs under `Signals::changes`, so no change crosses it. It costs one more request and no wait for the rest of the changes.
-- So new mail waits for one group of changes at most (`pace.rs` keeps a group near one second), and the changes wait only for a save.
+- So a page waits for one group of changes at most (`pace.rs` keeps a group near one second), and the changes wait only for a save.
+- **A server report waits for 2 seconds at most after the last sync** (`AFTER_SYNC`). In ADR 0006 it waits as long as the last sync took, to give the changes their time. Here the changes have their own lane, and after the first sync of a large account new mail would wait for minutes.
 
 ### Both locks
 Nothing else of the account runs during these:

@@ -9,10 +9,11 @@ use hyperbox_conformance::lanes::{History, Lane, Watched};
 use hyperbox_conformance::mail::*;
 use hyperbox_conformance::store::file_store;
 use hyperbox_core::contract::Error;
-use hyperbox_core::contract::model::{Account, Flags};
+use hyperbox_core::contract::model::{Account, Flags, MessageMeta};
 use hyperbox_core::contract::query::{Query, parse_search};
 use hyperbox_core::contract::session::Session;
 use hyperbox_core::contract::source::{Change, Changes, SyncCursor};
+use hyperbox_core::contract::store::Store;
 use hyperbox_sync::{AccountState, DEFAULT_POLL, DEFAULT_UNDO_WINDOW, Engine};
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -162,6 +163,29 @@ async fn an_imap_page_is_saved_after_one_group_of_changes() {
     }
 }
 
+/// The last sync was long, as the first one of an account is. New mail does not wait as long again
+/// while the changes go on.
+#[tokio::test(start_paused = true)]
+async fn new_mail_over_imap_comes_soon_after_a_long_sync_while_changes_go_on() {
+    let (t, _) = started(imap_account()).await;
+    t.fake.script().sync_delay = Some(Duration::from_secs(600));
+    t.engine.wake(t.account);
+    run_for(602).await;
+    t.fake.script().sync_delay = None;
+    t.fake.script().apply_delay = Some(Duration::from_secs(3));
+    for n in 1..=10 {
+        let (thread, _) = t.find(n).await;
+        t.engine.archive(thread).await.unwrap();
+    }
+    run_for(4).await;
+    t.fake.page(vec![inbox(11)], "c2", false);
+    t.engine.wake(t.account);
+    run_for(5).await;
+    assert!(is_here(&t, "m11: INBOX").await, "new mail");
+    let applied = t.fake.script().applied.len();
+    assert!(applied < 10, "the changes ended first");
+}
+
 /// The move of an email ends while a page is on its way, and the server does not tell the new id.
 /// The page has the email in the folder that it left and in the other one: Hyperbox asks once
 /// more, and shows it one time.
@@ -185,6 +209,69 @@ async fn a_page_that_crossed_a_move_without_a_new_id_is_asked_for_again() {
         assert_eq!(stored, t.fake.listing(), "{ids:?}");
         assert_eq!(stored.len(), 10);
     }
+}
+
+/// A page waits for the group of changes that the server did and did not answer yet. The page has
+/// the moved email with its new id, which the store learns only from this answer. Then no other
+/// group begins before the page is saved.
+#[tokio::test(start_paused = true)]
+async fn no_change_crosses_the_save_of_an_imap_page() {
+    let (t, _) = started(imap_account()).await;
+    let rows_of = async |n: u32| {
+        let (account, name) = (t.account, format!("msg-{n}@mail.example.com"));
+        let read = move |s: &dyn Store| {
+            let mut rows = 0;
+            let ids = s.remote_ids(account)?;
+            for thread in s.threads_for_remote(account, &ids)? {
+                let mail = s.thread(thread)?;
+                let is_it = |m: &MessageMeta| m.message_id.as_ref() == Some(&name);
+                rows += mail.iter().filter(|(m, _)| is_it(m)).count();
+            }
+            Ok(rows)
+        };
+        t.engine.read(read).await.unwrap()
+    };
+    t.fake.script().ids = Ids::Copyuid;
+    t.fake.script().sync_delay = Some(Duration::from_secs(10));
+    t.engine.wake(t.account);
+    run_for(1).await;
+    let (first, _) = t.find(1).await;
+    let (second, _) = t.find(2).await;
+    t.fake.script().answer_delay = Some(Duration::from_secs(30));
+    t.engine.archive(first).await.unwrap();
+    run_for(1).await;
+    let listing = t.fake.listing();
+    let moved = listing.iter().find(|m| !m.contains("INBOX")).unwrap();
+    let (id, place) = moved.split_once(": ").unwrap();
+    assert_ne!(id, "m1", "the server did the move");
+
+    // The page looked into the Inbox before the move and into the other folder after it. The list
+    // of a folder that is new holds up its save.
+    let Change::Summary(mut copy) = t.fake.summary(1, 0) else {
+        unreachable!()
+    };
+    (copy.remote_id, copy.folders) = (id.into(), vec![place.into()]);
+    let plans = new(20, &["Plans"], Flags::default(), None);
+    t.fake.page(vec![Change::Summary(copy), plans], "c2", false);
+    t.fake.script().folders.push(folder("Plans", "Plans", None));
+    t.fake.script().folders_delay = Some(Duration::from_secs(20));
+    run_for(18).await;
+    assert_eq!(
+        (rows_of(1).await, rows_of(20).await),
+        (1, 0),
+        "no answer yet"
+    );
+
+    t.engine.archive(second).await.unwrap();
+    run_for(20).await;
+    assert_eq!(rows_of(20).await, 0, "the page waits for its folder");
+    assert_eq!(t.fake.script().applied.len(), 1, "a group before the save");
+
+    run_for(60).await;
+    assert_eq!((rows_of(1).await, rows_of(20).await), (1, 1));
+    assert_eq!(t.fake.script().applied.len(), 2);
+    assert_eq!(rows_of(2).await, 1);
+    assert!(!is_here(&t, "m2: INBOX").await);
 }
 
 /// An email moves while the server looks for it, and the answer has the id that it had before. The

@@ -321,8 +321,17 @@ async fn a_rename_closes_the_mailbox_of_the_changes() {
     release.send(()).unwrap();
     sync.await.unwrap().unwrap();
 
+    world.imap.lock().log.clear();
     let renamed = source.rename_folder("Work", "Job").await.unwrap();
     assert_eq!(renamed.remote_id, "Job");
+    {
+        // The connection of the sync has Work open too, and some servers refuse the RENAME then.
+        let server = world.imap.lock();
+        let rename = server.log.iter().position(|c| c.starts_with("RENAME"));
+        let before = &server.log[..rename.unwrap()];
+        let left = before.iter().filter(|c| c.starts_with("EXAMINE INBOX"));
+        assert_eq!(left.count(), 2, "{before:?}");
+    }
     {
         let mut server = world.imap.lock();
         server.add_mailbox("Work", &[], 301);

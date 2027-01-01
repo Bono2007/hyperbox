@@ -47,6 +47,9 @@ pub(crate) const MAX_SLEEP: Duration = Duration::from_secs(60);
 /// time on a slow one.
 const SLICE_GROUPS: usize = 20;
 const SLICE_TIME: Duration = Duration::from_secs(2);
+/// The longest that new mail waits after a sync over IMAP while changes go on beside it. The last
+/// sync can be the first one of the account, which takes minutes.
+const AFTER_SYNC: Duration = Duration::from_secs(2);
 /// A larger group is a large job ([`Priority::Bulk`]).
 pub(crate) const SMALL_GROUP: usize = 20;
 /// The ends of this many jobs are saved under one lock: the lists of all Accounts wait for it.
@@ -346,7 +349,8 @@ impl Worker {
         let mut backoff = Backoff::default();
         let mut sync_at = Instant::now();
         // The changes that wait have as much time as the last sync took, before a wake syncs
-        // again: a server can report each of these changes.
+        // again: a server can report each of these changes. Over IMAP with two lanes the changes
+        // go on during a sync, so new mail does not wait for long after a long sync (`AFTER_SYNC`).
         let mut jobs_until = Instant::now();
         let mut batch = Batch::default();
         let mut more = false;
@@ -389,7 +393,11 @@ impl Worker {
                         if failed || before == Some(AccountState::SignInNeeded) {
                             self.signals.outbox.notify_one();
                         }
-                        jobs_until = Instant::now() + started.elapsed().min(self.poll);
+                        let most = match self.saves_take_turns() {
+                            true => AFTER_SYNC.min(self.poll),
+                            false => self.poll,
+                        };
+                        jobs_until = Instant::now() + started.elapsed().min(most);
                         sync_at = Instant::now() + self.poll();
                         self.report(AccountState::Idle);
                         let keyring = self.two_lanes()
