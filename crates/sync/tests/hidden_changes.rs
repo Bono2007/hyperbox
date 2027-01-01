@@ -8,7 +8,7 @@ use hyperbox_conformance::engine::*;
 use hyperbox_conformance::mail::*;
 use hyperbox_conformance::store::file_store;
 use hyperbox_core::contract::Error;
-use hyperbox_core::contract::model::{AccountId, FolderId};
+use hyperbox_core::contract::model::{Account, AccountId, FolderId};
 use hyperbox_core::contract::session::Session;
 use hyperbox_core::contract::source::RemoteFolder;
 use hyperbox_sync::{DEFAULT_POLL, DEFAULT_UNDO_WINDOW, Engine, Event};
@@ -22,9 +22,13 @@ fn folders() -> Vec<RemoteFolder> {
 
 /// An Account with one Message, after its first sync.
 async fn synced() -> Setup {
+    synced_as(imap_account()).await
+}
+
+async fn synced_as(account: Account) -> Setup {
     let fake = Fake::new(folders());
     fake.page(vec![inbox(1)], "c1", false);
-    let t = setup(imap_account(), fake).await;
+    let t = setup(account, fake).await;
     t.start();
     run_for(1).await;
     t
@@ -225,7 +229,7 @@ async fn the_opposite_click_after_a_failed_try_sends_nothing_more() {
 
 #[tokio::test(start_paused = true)]
 async fn a_sync_does_not_undo_a_click() {
-    let t = synced().await;
+    let t = synced_as(imap_account_in_turns()).await;
     // The list of this sync is older than the click.
     t.fake.script().folders_delay = Some(Duration::from_secs(10));
     t.engine.wake(t.account);

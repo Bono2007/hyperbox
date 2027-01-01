@@ -326,7 +326,8 @@ async fn a_rename_closes_the_mailbox_of_the_changes() {
     {
         let mut server = world.imap.lock();
         server.add_mailbox("Work", &[], 301);
-        fill(&mut server, "Work", 1);
+        let raw = message("other@example.com", "one");
+        server.append("Work", &raw, DAY1, &[]);
     }
     let moved = source.apply(&from_work(301)).await;
     assert!(matches!(moved, Ok(Applied::Renamed(_))), "{moved:?}");

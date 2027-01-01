@@ -257,7 +257,7 @@ async fn a_stop_does_not_wait_for_either_lane() {
 /// The list of the folders is from before a hide that the server did meanwhile.
 #[tokio::test(start_paused = true)]
 async fn a_folder_list_from_before_a_hide_does_not_show_the_folder() {
-    for account in [gmail_account(), fastmail_account()] {
+    for account in [gmail_account(), fastmail_account(), imap_account()] {
         let (t, _) = started(account).await;
         t.fake.script().folders_delay = Some(Duration::from_secs(10));
         t.engine.wake(t.account);
@@ -401,10 +401,11 @@ async fn a_rename_ends_while_a_change_waits_for_its_server() {
 }
 
 /// A full scan spares the email whose change is at the server. When the server then says that it has
-/// no such email, nobody else would say so again.
+/// no such email, nobody else would say so again. Not for Gmail over IMAP: without All Mail, a scan
+/// cannot prove that an email is gone.
 #[tokio::test(start_paused = true)]
 async fn a_full_scan_beside_a_change_keeps_no_email_that_is_gone() {
-    for account in two_lanes() {
+    for account in apis().into_iter().chain([imap_account()]) {
         let (t, _) = started(account).await;
         {
             let mut script = t.fake.script();

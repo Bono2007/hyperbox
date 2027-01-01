@@ -7,7 +7,9 @@ use std::time::Duration;
 use hyperbox_conformance::engine::*;
 use hyperbox_conformance::mail::*;
 use hyperbox_core::contract::Error;
-use hyperbox_core::contract::model::{Account, FlagChanges, Flags, MessageId, ThreadId};
+use hyperbox_core::contract::model::{
+    Account, FlagChanges, Flags, MailBackend, MessageId, ThreadId,
+};
 use hyperbox_core::contract::query::{Query, parse_search};
 use hyperbox_core::contract::source::{Action, Changes, SyncCursor};
 use hyperbox_core::contract::store::Page;
@@ -58,9 +60,7 @@ fn waiting(t: &Setup) -> i64 {
 
 /// The changes take turns with the reads (IMAP with few connections), or have a lane of their own.
 fn accounts() -> [Account; 3] {
-    let mut few = imap_account();
-    few.semantics.max_connections = 3;
-    [few, imap_account(), fastmail_account()]
+    [imap_account_in_turns(), imap_account(), fastmail_account()]
 }
 
 fn two_lanes(account: &Account) -> bool {
@@ -364,8 +364,11 @@ async fn a_failure_shows_once_and_ends_with_the_first_answer() {
             run_for(45).await;
             let states_now = states(&t.events());
             if two_lanes(&account) {
-                // The sync does not wait for the changes, so it has ended too.
-                assert_eq!(states_now.last(), Some(&AccountState::Idle), "{error}");
+                if !matches!(account.mail.backend, MailBackend::Imap(_)) {
+                    // The sync does not wait for the changes, so it has ended too. Over IMAP each
+                    // page waits for one group of them.
+                    assert_eq!(states_now.last(), Some(&AccountState::Idle), "{error}");
+                }
                 let works =
                     |s: &AccountState| matches!(s, AccountState::Syncing | AccountState::Idle);
                 assert!(states_now.iter().all(works), "{states_now:?}");

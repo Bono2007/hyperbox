@@ -813,7 +813,14 @@ async fn bring(world: &World, way: Way, page: Page) {
             while !world.fake.script().pages.is_empty() {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            // Over IMAP it is saved after the change that is at the server.
+            for _ in 0..100 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if world.stored().await.contains_key(&5) {
+                    return;
+                }
+            }
+            panic!("the page is not saved");
         }
         Way::Search => {
             let Page::New(m) = page else { unreachable!() };

@@ -61,6 +61,14 @@ pub fn imap_account() -> Account {
     }
 }
 
+/// An IMAP Account without a connection for the changes: they take turns with the reads
+/// (docs/adr/0033).
+pub fn imap_account_in_turns() -> Account {
+    let mut account = imap_account();
+    account.semantics.max_connections = 3;
+    account
+}
+
 /// An Account on the Gmail API.
 pub fn gmail_account() -> Account {
     let oauth = CredentialRef::OAuth {

@@ -401,7 +401,10 @@ impl Worker {
                     if more {
                         Instant::now()
                     } else {
-                        if self.jobs_ask_for_sync.load(Ordering::SeqCst) {
+                        // The lane of the changes wakes this one at the end of its queue.
+                        let later =
+                            self.two_lanes() && self.signals.changing.load(Ordering::SeqCst);
+                        if !later && self.jobs_ask_for_sync.load(Ordering::SeqCst) {
                             sync_at = Instant::now();
                         }
                         idle = true;
@@ -680,7 +683,7 @@ impl Worker {
         }
         let _reads = self.signals.reads.lock().await;
         self.sure_of_paths().await?;
-        let _changes = self.changes_too().await;
+        let _changes = self.changes_soon().await;
         self.flush_drafts().await
     }
 

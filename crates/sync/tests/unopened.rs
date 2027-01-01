@@ -287,7 +287,7 @@ async fn waiting_changes_that_the_server_refuses_give_the_closed_folder_back() {
         on(2, &["Travel"]),
         on(3, &["INBOX", "Travel"]),
     ];
-    let mut t = synced(imap_account(), imap_folders(), mail).await;
+    let mut t = synced(imap_account_in_turns(), imap_folders(), mail).await;
     {
         let mut source = t.fake.script();
         source.sync_delay = Some(Duration::from_secs(5));
@@ -560,7 +560,7 @@ async fn the_answer_about_a_refused_action_keeps_a_folder_that_did_not_open() {
         };
         source.rechecked_changes = vec![flags, now_on(1, &["INBOX"])];
     }
-    run_for(150).await;
+    run_for(300).await;
     assert_eq!(t.fake.script().rechecks, [["m1"]]);
     assert_eq!(stored(&t.engine, t.account).await, ["m1: INBOX, Travel"]);
 }

@@ -94,6 +94,9 @@ pub struct Script {
     /// The cursor of the last sync that told renames, and what it told. The same cursor gets them
     /// again, as on a real server.
     told: Option<Told>,
+    /// The cursor of the last sync that got one of `pages`, and the page. The engine asks again
+    /// from the same cursor when it did not save the answer.
+    paged: Option<(Option<SyncCursor>, Changes)>,
     next_uid: u32,
     /// `apply` waits this long before it acts (an action in flight).
     pub apply_delay: Option<Duration>,
@@ -892,8 +895,20 @@ impl MailSource for Fake {
                     unopened: Vec::new(),
                 });
             }
+            if let Some((from, page)) = &s.paged
+                && from.as_ref() == since
+            {
+                return Ok(page.clone());
+            }
+            let page = s.pages.pop_front();
+            s.paged = match &page {
+                Some(Ok(page)) if Some(&page.cursor) != since => {
+                    Some((since.cloned(), page.clone()))
+                }
+                _ => None,
+            };
             // With no scripted answer, the server reports its moves (and nothing else).
-            s.pages.pop_front().unwrap_or_else(|| {
+            page.unwrap_or_else(|| {
                 let (changes, cursor) = s.renames_since(since);
                 Ok(Changes {
                     changes,
