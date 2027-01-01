@@ -75,6 +75,10 @@ pub struct Server {
     pub before: Option<(String, Change)>,
     /// Hold one matching command on its socket until the test releases the reply.
     pub pause: Option<(String, tokio::sync::oneshot::Receiver<()>)>,
+    /// Each command waits this long before the server does it, on its own connection only.
+    pub delay: std::time::Duration,
+    /// The server refuses the sign-in of each connection above this number.
+    pub most_signed_in: Option<usize>,
     pub connections: usize,
     /// Connections open now, counted from the end of the TLS handshake (or from the greeting
     /// of a plain connection) to the close.
@@ -348,6 +352,8 @@ impl FakeImap {
             most_open: 0,
             sent: 0,
             pause: None,
+            delay: std::time::Duration::ZERO,
+            most_signed_in: None,
             before: None,
             offer_starttls: true,
             search_omits_empty: false,
@@ -535,6 +541,10 @@ where
         if let Some((_, release)) = pause {
             let _ = release.await;
         }
+        let delay = server.lock().unwrap().delay;
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
         let planned = {
             let mut server = server.lock().unwrap();
             server.log.push(logged.clone());
@@ -604,6 +614,18 @@ where
                 return None;
             }
             write(&mut io, &format!("{tag} OK idle ended\r\n")).await;
+            continue;
+        }
+        let full = {
+            let server = server.lock().unwrap();
+            server.most_signed_in.is_some_and(|most| server.open > most)
+        };
+        if full && matches!(word(args, 0).as_str(), "AUTHENTICATE" | "LOGIN") {
+            write(
+                &mut io,
+                &format!("{tag} NO [LIMIT] Too many connections\r\n"),
+            )
+            .await;
             continue;
         }
         if word(args, 0) == "AUTHENTICATE" {

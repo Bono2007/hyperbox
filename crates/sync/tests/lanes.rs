@@ -20,9 +20,22 @@ use tokio::time::Instant;
 
 const HOUR: Duration = Duration::from_secs(3600);
 
-/// The accounts with both lanes.
+/// The accounts whose server tells from a log what changed: a page is saved during a change.
 fn apis() -> [Account; 3] {
     [gmail_account(), outlook_account(), fastmail_account()]
+}
+
+/// Every account with both lanes. Over IMAP a page is saved after the group of changes that runs.
+fn two_lanes() -> impl Iterator<Item = Account> {
+    let imap = [imap_account(), google_imap_account()];
+    apis().into_iter().chain(imap)
+}
+
+/// An IMAP account that may have so many connections.
+fn imap_with(connections: u8) -> Account {
+    let mut account = imap_account();
+    account.semantics.max_connections = connections;
+    account
 }
 
 /// A started account with the emails 1 to 10, after its first sync.
@@ -64,12 +77,13 @@ async fn is_archived(t: &Setup, n: u32) -> bool {
     rows.len() == 1 && !rows[0].contains("INBOX")
 }
 
-/// Every IMAP account, also Gmail's, does one thing at a time: a move gives its email a new id,
-/// and a read in the middle of it would show the email two times.
+/// An IMAP account has two lanes when it may have a connection for the changes. Else it does one
+/// thing at a time.
 #[tokio::test(start_paused = true)]
-async fn only_a_source_with_ids_that_stay_has_two_lanes() {
-    let accounts = [imap_account(), google_imap_account()].map(|a| (a, false));
-    for (account, two) in accounts.into_iter().chain(apis().map(|a| (a, true))) {
+async fn an_account_has_two_lanes_when_its_connections_allow_it() {
+    let one = [1, 3].map(|connections| (imap_with(connections), false));
+    let more = two_lanes().chain([imap_with(8)]).map(|a| (a, true));
+    for (account, two) in one.into_iter().chain(more) {
         let (t, asked) = started(account.clone()).await;
         t.fake.script().sync_delay = Some(Duration::from_secs(2));
         t.fake.script().apply_delay = Some(Duration::from_secs(1));
@@ -118,11 +132,66 @@ async fn reads_do_not_wait_for_a_slow_change() {
     }
 }
 
+/// The same over IMAP: the page waits for the group of changes at the server, and not for the
+/// ones after it.
+#[tokio::test(start_paused = true)]
+async fn an_imap_page_is_saved_after_one_group_of_changes() {
+    for account in [imap_account(), google_imap_account()] {
+        let (t, _) = started(account).await;
+        t.fake.script().apply_delay = Some(Duration::from_secs(20));
+        for n in 1..=10 {
+            let (thread, _) = t.find(n).await;
+            t.engine.archive(thread).await.unwrap();
+        }
+        run_for(1).await;
+        t.fake.page(vec![inbox(11)], "c2", false);
+        t.engine.wake(t.account);
+        run_for(5).await;
+        assert!(
+            !is_here(&t, "m11: INBOX").await,
+            "a change is at the server"
+        );
+        run_for(35).await;
+        assert!(is_here(&t, "m11: INBOX").await, "new mail");
+        let applied = t.fake.script().applied.len();
+        assert!((1..=3).contains(&applied), "{applied} changes before it");
+        run_for(300).await;
+        for n in 1..=10 {
+            assert!(is_archived(&t, n).await, "{n}");
+        }
+    }
+}
+
+/// The move of an email ends while a page is on its way, and the server does not tell the new id.
+/// The page has the email in the folder that it left and in the other one: Hyperbox asks once
+/// more, and shows it one time.
+#[tokio::test(start_paused = true)]
+async fn a_page_that_crossed_a_move_without_a_new_id_is_asked_for_again() {
+    for (ids, asks) in [(Ids::Copyuid, 1), (Ids::Unknown, 2)] {
+        let (t, _) = started(imap_account()).await;
+        t.fake.script().ids = ids;
+        t.fake.script().sync_delay = Some(Duration::from_secs(60));
+        let before = t.fake.calls("sync").len();
+        t.engine.wake(t.account);
+        run_for(1).await;
+        let (thread, _) = t.find(1).await;
+        t.engine.archive(thread).await.unwrap();
+        run_for(1).await;
+        assert_eq!(t.fake.script().applied.len(), 1);
+        t.fake.script().sync_delay = None;
+        run_for(59).await;
+        assert!(t.fake.calls("sync").len() >= before + asks, "{ids:?}");
+        let stored = stored(&t.engine, t.account).await;
+        assert_eq!(stored, t.fake.listing(), "{ids:?}");
+        assert_eq!(stored.len(), 10);
+    }
+}
+
 /// One page that needs an hour: a click goes to the server meanwhile, and the page, which is from
 /// before it, does not take it back.
 #[tokio::test(start_paused = true)]
 async fn a_change_does_not_wait_for_a_slow_read_and_the_read_does_not_undo_it() {
-    for account in apis() {
+    for account in two_lanes() {
         let (t, _) = started(account).await;
         t.fake.script().sync_delay = Some(HOUR);
         t.fake.page(vec![inbox(1), inbox(11)], "c2", false);
@@ -143,7 +212,7 @@ async fn a_change_does_not_wait_for_a_slow_read_and_the_read_does_not_undo_it() 
 /// the change goes again.
 #[tokio::test(start_paused = true)]
 async fn a_stop_does_not_wait_for_either_lane() {
-    for account in apis() {
+    for account in two_lanes() {
         for remove in [false, true] {
             let files = tempfile::tempdir().unwrap();
             let (mut t, asked) = started_in(account.clone(), &files).await;
@@ -335,7 +404,7 @@ async fn a_rename_ends_while_a_change_waits_for_its_server() {
 /// no such email, nobody else would say so again.
 #[tokio::test(start_paused = true)]
 async fn a_full_scan_beside_a_change_keeps_no_email_that_is_gone() {
-    for account in apis() {
+    for account in two_lanes() {
         let (t, _) = started(account).await;
         {
             let mut script = t.fake.script();
@@ -364,7 +433,7 @@ async fn a_full_scan_beside_a_change_keeps_no_email_that_is_gone() {
 /// in the middle, and its end would remove every email before that.
 #[tokio::test(start_paused = true)]
 async fn a_full_sync_that_starts_during_a_page_begins_at_the_start() {
-    for account in apis() {
+    for account in two_lanes() {
         let (t, _) = started(account).await;
         let history = History::new(&t.fake.script().server, 3, 1..2, 1);
         t.fake.script().history = Some(history);

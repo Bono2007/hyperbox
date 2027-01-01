@@ -7,9 +7,7 @@ use std::time::Duration;
 use hyperbox_conformance::engine::*;
 use hyperbox_conformance::mail::*;
 use hyperbox_core::contract::Error;
-use hyperbox_core::contract::model::{
-    Account, FlagChanges, Flags, MailBackend, MessageId, ThreadId,
-};
+use hyperbox_core::contract::model::{Account, FlagChanges, Flags, MessageId, ThreadId};
 use hyperbox_core::contract::query::{Query, parse_search};
 use hyperbox_core::contract::source::{Action, Changes, SyncCursor};
 use hyperbox_core::contract::store::Page;
@@ -58,13 +56,15 @@ fn waiting(t: &Setup) -> i64 {
         .unwrap()
 }
 
-/// The changes take turns with the reads, or have a lane of their own.
-fn accounts() -> [Account; 2] {
-    [imap_account(), fastmail_account()]
+/// The changes take turns with the reads (IMAP with few connections), or have a lane of their own.
+fn accounts() -> [Account; 3] {
+    let mut few = imap_account();
+    few.semantics.max_connections = 3;
+    [few, imap_account(), fastmail_account()]
 }
 
 fn two_lanes(account: &Account) -> bool {
-    !matches!(account.mail.backend, MailBackend::Imap(_))
+    account.semantics.max_connections > 3
 }
 
 /// An engine that did not start, with the emails 1 to 10 in the first sync, and the emails from

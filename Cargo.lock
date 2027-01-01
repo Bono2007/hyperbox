@@ -2690,6 +2690,7 @@ dependencies = [
  "hyperbox-gmail",
  "hyperbox-graph",
  "hyperbox-ical",
+ "hyperbox-imap",
  "hyperbox-jmap",
  "hyperbox-mime",
  "hyperbox-net",
