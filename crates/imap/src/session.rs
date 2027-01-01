@@ -968,10 +968,13 @@ impl Session {
         modifiers: Option<&str>,
         budget: Budget,
     ) -> Result<FetchAnswer> {
-        let mut command = Command::new("UID FETCH").raw(set).raw(items).budget(budget);
-        if let Some(m) = modifiers {
-            command = command.raw(m);
-        }
+        let command = || {
+            let command = Command::new("UID FETCH").raw(set).raw(items).budget(budget);
+            match modifiers {
+                Some(m) => command.raw(m),
+                None => command,
+            }
+        };
         let wanted = Wanted::parse(set);
         let keep = |r: &Response<'_>| match r {
             Response::Fetch(_, attributes) => attributes
@@ -980,8 +983,17 @@ impl Session {
             Response::Vanished { .. } => true,
             _ => false,
         };
+        let lines = match self.run(command(), keep).await {
+            // Another connection, also one of Hyperbox, took some of the messages away. After a
+            // NOOP this connection knows it too (RFC 5530), and the server answers for the rest.
+            Err(Error::Rejected(text)) if has_code(&text, &["EXPUNGEISSUED"]) => {
+                self.noop().await?;
+                self.run(command(), keep).await?
+            }
+            lines => lines?,
+        };
         let mut answer = FetchAnswer::default();
-        for response in self.run(command, keep).await? {
+        for response in lines {
             match response {
                 Response::Fetch(_, attributes) => {
                     if let Some(f) = fetched(attributes).filter(|f| wanted.contains(f.uid)) {

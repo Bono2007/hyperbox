@@ -682,6 +682,8 @@ impl Engine {
             signals,
             poll,
             capabilities: Default::default(),
+            change_connection: Default::default(),
+            unknown_ids: Default::default(),
             full_diff_poll: Default::default(),
             streaming: AtomicBool::new(false),
             calendar_streamed: AtomicBool::new(false),
