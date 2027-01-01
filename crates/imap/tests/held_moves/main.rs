@@ -61,6 +61,13 @@ async fn folder(engine: &Engine, account: AccountId, remote_id: &str) -> FolderI
         .id
 }
 
+/// The pause is longer than a sync, which needs about 50 ms here. With the same time for both, a
+/// test looks for many seconds only while a sync runs.
+async fn wake_and_wait(engine: &Engine, account: AccountId) {
+    engine.wake(account);
+    tokio::time::sleep(Duration::from_millis(130)).await;
+}
+
 /// Waits for `done`, and wakes the Account so a back-off after a cut-off does not slow the test.
 /// Before a shutdown, `done` also asks for no `sync_phase`: the last mail is stored a moment
 /// before a full sync ends, and one that is cut off there goes on from its own cursor.
@@ -72,8 +79,7 @@ async fn until<F: Future<Output = bool>>(
 ) {
     tokio::time::timeout(Duration::from_secs(20), async {
         while !done().await {
-            engine.wake(account);
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            wake_and_wait(engine, account).await;
         }
     })
     .await
@@ -417,8 +423,7 @@ async fn a_stuck_uid_during_a_full_sync_keeps_local_mail_and_a_queued_star() {
                 .flags_of("INBOX", 4)
                 .contains(&"\\Flagged".to_owned()))
         {
-            engine.wake(id);
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            wake_and_wait(&engine, id).await;
         }
     })
     .await
@@ -458,8 +463,7 @@ async fn a_star_and_archive_on_a_temporary_duplicate_are_not_dropped() {
     engine.start(id, session.clone(), DEFAULT_POLL).unwrap();
     tokio::time::timeout(Duration::from_secs(90), async {
         while engine.sync_phase(id).is_some() || stored(&engine, id).await.len() != 201 {
-            engine.wake(id);
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            wake_and_wait(&engine, id).await;
         }
     })
     .await
@@ -480,8 +484,7 @@ async fn a_star_and_archive_on_a_temporary_duplicate_are_not_dropped() {
     engine.start(id, session, DEFAULT_POLL).unwrap();
     tokio::time::timeout(Duration::from_secs(90), async {
         while imap.lock().pause.is_some() || stored(&engine, id).await.len() != 202 {
-            engine.wake(id);
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            wake_and_wait(&engine, id).await;
         }
     })
     .await
@@ -532,8 +535,7 @@ async fn a_star_and_archive_on_a_temporary_duplicate_are_not_dropped() {
             if phase.is_none() && rows.len() == 201 && archive_rows == 1 && flagged && !inbox {
                 break;
             }
-            engine.wake(id);
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            wake_and_wait(&engine, id).await;
         }
     })
     .await
@@ -621,8 +623,7 @@ async fn a_search_with_a_third_copy_keeps_the_local_message() {
         .unwrap();
     let settled = tokio::time::timeout(Duration::from_secs(45), async {
         loop {
-            engine.wake(id);
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            wake_and_wait(&engine, id).await;
             if engine.sync_phase(id).is_none()
                 && copies_of(&engine, id, "m3").await == expected_m3()
             {
