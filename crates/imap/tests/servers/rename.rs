@@ -3,14 +3,15 @@
 
 use hyperbox_core::contract::source::{Change, MailSource, RemoteFolder};
 use hyperbox_core::contract::{Error, Result};
+use hyperbox_core::new_folder::Change as PathChange;
 use hyperbox_imap::{new_cursor, new_ids};
 
 use crate::imap::World;
 
-const PLAIN: &[&str] = &["UIDPLUS", "MOVE"];
+pub(crate) const PLAIN: &[&str] = &["UIDPLUS", "MOVE"];
 
 /// "Clients" with two Folders inside, "Clients2" and "Old/Clients", next to the special ones.
-async fn world() -> World {
+pub(crate) async fn world() -> World {
     let world = World::new(PLAIN).await;
     let mut s = world.imap.lock();
     for (n, path) in [
@@ -31,7 +32,7 @@ async fn world() -> World {
 }
 
 /// "Clients" is no mailbox and the server does not rename it. `A`, `B` and `B/C` are inside.
-async fn closed_parent() -> World {
+pub(crate) async fn closed_parent() -> World {
     let world = World::new(PLAIN).await;
     let mut s = world.imap.lock();
     s.fixed_parents = true;
@@ -46,17 +47,17 @@ async fn closed_parent() -> World {
     world
 }
 
-fn paths(world: &World) -> Vec<String> {
+pub(crate) fn paths(world: &World) -> Vec<String> {
     let s = world.imap.lock();
     let own = s.mailboxes.iter().filter(|m| m.uidvalidity >= 200);
     own.map(|m| m.path.clone()).collect()
 }
 
-fn asked(world: &World) -> usize {
+pub(crate) fn asked(world: &World) -> usize {
     world.imap.lock().logged("RENAME").len()
 }
 
-fn reason(result: Result<RemoteFolder>) -> String {
+pub(crate) fn reason(result: Result<RemoteFolder>) -> String {
     match result {
         Err(Error::Rejected(reason)) => reason,
         other => panic!("{other:?}"),
@@ -64,13 +65,18 @@ fn reason(result: Result<RemoteFolder>) -> String {
 }
 
 /// What the server moved, of the Folders in its list before.
-async fn moved(world: &World, before: &[&str], folder: &str, name: &str) -> Vec<(String, String)> {
+pub(crate) async fn moved(
+    world: &World,
+    before: &[&str],
+    folder: &str,
+    change: PathChange<'_>,
+) -> Vec<(String, String)> {
     let before: Vec<String> = before.iter().map(|id| (*id).to_owned()).collect();
-    let moved = world.source().moved_folders(&before, folder, name).await;
+    let moved = world.source().moved_folders(&before, folder, change).await;
     moved.unwrap()
 }
 
-fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+pub(crate) fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
     let pair = |(old, new): &(&str, &str)| ((*old).to_owned(), (*new).to_owned());
     pairs.iter().map(pair).collect()
 }
@@ -104,7 +110,7 @@ async fn one_command_takes_the_folders_inside_along_and_no_other() {
     );
     assert_eq!(asked(&world), 1);
     assert_eq!(
-        moved(&world, &before, "Clients", "Customers").await,
+        moved(&world, &before, "Clients", PathChange::Name("Customers")).await,
         pairs(&[
             ("Clients", "Customers"),
             ("Clients/Acme", "Customers/Acme"),
@@ -197,7 +203,7 @@ async fn a_refusal_keeps_the_old_name() {
         assert!(result.is_err());
         assert!(paths(&world).contains(&"Clients".into()));
         assert!(
-            moved(&world, &["Clients"], "Clients", "New")
+            moved(&world, &["Clients"], "Clients", PathChange::Name("New"))
                 .await
                 .is_empty()
         );
@@ -306,7 +312,7 @@ async fn a_parent_without_mail_changes_through_the_folders_inside() {
     assert_eq!(paths(&world), ["Clients", "New/A", "New/B", "New/B/C"]);
     let before = ["\u{1}Clients", "Clients/A", "Clients/B", "Clients/B/C"];
     assert_eq!(
-        moved(&world, &before, "\u{1}Clients", "New").await,
+        moved(&world, &before, "\u{1}Clients", PathChange::Name("New")).await,
         pairs(&[
             ("\u{1}Clients", "\u{1}New"),
             ("Clients/A", "New/A"),
@@ -343,7 +349,7 @@ async fn a_cut_inside_goes_on_with_the_next_call() {
     assert_eq!(answer.name, "Clients");
     let before = ["\u{1}Clients", "Clients/A", "Clients/B"];
     assert_eq!(
-        moved(&world, &before, "\u{1}Clients", "New").await,
+        moved(&world, &before, "\u{1}Clients", PathChange::Name("New")).await,
         pairs(&[("Clients/A", "New/A")])
     );
     let answer = source.rename_folder("\u{1}Clients", "New").await.unwrap();
@@ -423,7 +429,7 @@ async fn the_sync_after_it_reads_no_mail_again() {
             &world,
             &["Clients", "Clients/Acme", "Clients2"],
             "Clients",
-            "New",
+            PathChange::Name("New"),
         )
         .await;
         let cursor = new_cursor(&page.cursor, &folders).unwrap();

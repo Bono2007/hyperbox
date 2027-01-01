@@ -11,6 +11,15 @@ use crate::contract::{Error, Result};
 /// The refusal of a name that a Folder has already.
 pub const EXISTS: &str = "A folder with this name exists already.";
 
+/// What a rename or a move changes of a Folder. For a provider whose ids are paths both are the
+/// same request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change<'a> {
+    Name(&'a str),
+    /// The Folder around it. `None`: the top level.
+    Parent(Option<&'a str>),
+}
+
 /// Looks for the Folder, makes it, and looks again when the answer does not say that it is there.
 /// `list` reads the Folders from the server, `is_it` knows the new one among them, and `make` gets
 /// the list from before.

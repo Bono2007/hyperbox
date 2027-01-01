@@ -84,6 +84,7 @@ use hyperbox_core::contract::source::{
 };
 use hyperbox_core::contract::{BoxFuture, Error, Result};
 use hyperbox_core::groups::stops_account;
+use hyperbox_core::new_folder::Change as FolderChange;
 use hyperbox_net::Lane;
 use tokio::sync::{Mutex, MutexGuard, Semaphore};
 
@@ -982,7 +983,15 @@ impl MailSource for ImapSource {
         folder: &'a str,
         name: &'a str,
     ) -> BoxFuture<'a, Result<RemoteFolder>> {
-        Box::pin(self.give_name(folder, name))
+        Box::pin(self.change_path(folder, FolderChange::Name(name)))
+    }
+
+    fn move_folder<'a>(
+        &'a self,
+        folder: &'a str,
+        parent: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<RemoteFolder>> {
+        Box::pin(self.change_path(folder, FolderChange::Parent(parent)))
     }
 
     fn body<'a>(&'a self, remote_id: &'a str) -> BoxFuture<'a, Result<Vec<u8>>> {

@@ -59,7 +59,12 @@ impl KnownRights {
     pub(crate) fn apply(&self, mailboxes: &mut [RemoteFolder]) {
         for folder in mailboxes {
             if let Some(Some(rights)) = self.of.get(&folder.remote_id) {
-                folder.rights = *rights;
+                // `\Noinferiors` in the list counts also where the letters say nothing of it.
+                let add_folder = rights.add_folder && folder.rights.add_folder;
+                folder.rights = FolderRights {
+                    add_folder,
+                    ..*rights
+                };
             }
         }
     }

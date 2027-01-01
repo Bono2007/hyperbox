@@ -21,7 +21,7 @@ impl FolderPaths for Paths {
         &'a self,
         _: &'a [String],
         _: &'a str,
-        _: &'a str,
+        _: Change<'a>,
     ) -> BoxFuture<'a, Result<Vec<Pair>>> {
         unreachable!("the plan asks no server")
     }
@@ -51,8 +51,8 @@ fn pairs(all: &[(&str, &str)]) -> Vec<Pair> {
 fn all(moved: Vec<Pair>) -> Progress {
     Progress {
         moved,
-        named: None,
         ends: true,
+        ..Progress::default()
     }
 }
 
@@ -419,6 +419,7 @@ fn a_stop_between_the_two_files_exchanges_the_ids_once() {
         moved: pairs(&[("Work", "Work2")]),
         named: Some((root, "Work2".into())),
         ends: true,
+        ..Progress::default()
     };
     plan(&mut s, account, &Paths, progress).unwrap();
     assert_eq!(stored(&s, account), before);
@@ -458,8 +459,8 @@ fn a_cut_off_rename_keeps_its_row() {
     let (mut s, account, _dir) = world();
     let progress = Progress {
         moved: pairs(&[("Work/A", "Home/A")]),
-        named: None,
         ends: false,
+        ..Progress::default()
     };
     plan(&mut s, account, &Paths, progress).unwrap();
     s.queue.recover_renames(s.store.as_mut()).unwrap();
@@ -501,4 +502,104 @@ fn the_folder_for_archive_stays_the_chosen_one() {
     let events = s.queue.recover_renames(s.store.as_mut()).unwrap();
     assert_eq!(events, [Event::ThreadsChanged { account }]);
     assert_eq!(chosen(&s).id, "INBOX");
+}
+
+/// `folder` goes into `parent`, as the person asks for it.
+fn move_to(s: &mut State, account: AccountId, folder: &str, parent: Option<&str>) {
+    let all = s.store.folders(account).unwrap();
+    let id = |path: &str| all.iter().find(|f| f.remote_id == path).unwrap().id;
+    folder_moves::start(s, account, id(folder), parent.map(id)).unwrap();
+}
+
+/// The moves that wait: the folder, its place on the server, and the one that it goes to.
+fn moves(s: &State) -> Vec<(String, Option<String>, Option<String>, bool)> {
+    let sql = "SELECT remote_id, old_parent, parent, sent FROM folder_moves ORDER BY id";
+    let mut read = s.queue.conn.prepare(sql).unwrap();
+    let row = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?));
+    let rows = read.query_map([], row).unwrap();
+    rows.collect::<rusqlite::Result<_>>().unwrap()
+}
+
+/// `Work` went out to `Work2`, and the server has it there when `arrives`.
+fn sent_move(s: &mut State, account: AccountId, later: Option<Option<&str>>, arrives: bool) {
+    let conn = &s.queue.conn;
+    conn.execute("DELETE FROM folder_renames", []).unwrap();
+    move_to(s, account, "Work", Some("Work2"));
+    let conn = &s.queue.conn;
+    conn.execute("UPDATE folder_moves SET sent = 1", [])
+        .unwrap();
+    move_to(s, account, "Work/A", Some("INBOX"));
+    if let Some(later) = later {
+        move_to(s, account, "Work", later);
+    }
+    let sent = folder_moves::sent_by_path(s, account).unwrap();
+    let inside = ("Work/A", "Work2/Work/A");
+    let (moved, arrived) = if arrives {
+        (pairs(&[("Work", "Work2/Work"), inside]), sent)
+    } else {
+        (pairs(&[inside]), None)
+    };
+    let progress = Progress {
+        moved,
+        ends: true,
+        arrived,
+        ..Progress::default()
+    };
+    plan(s, account, &Paths, progress).unwrap();
+    s.queue.recover_renames(s.store.as_mut()).unwrap();
+}
+
+fn row(
+    path: &str,
+    old: Option<&str>,
+    new: Option<&str>,
+    sent: bool,
+) -> (String, Option<String>, Option<String>, bool) {
+    let text = |id: Option<&str>| id.map(str::to_owned);
+    (path.to_owned(), text(old), text(new), sent)
+}
+
+#[test]
+fn a_move_that_arrived_ends_and_the_others_name_the_new_ids() {
+    let (mut s, account, _dir) = world();
+    let before = s.store.folders(account).unwrap();
+    sent_move(&mut s, account, None, true);
+    assert_eq!(moves(&s), [row("Work2/Work/A", None, Some("INBOX"), false)]);
+    let after = s.store.folders(account).unwrap();
+    for (old, new) in [
+        ("Work", "Work2/Work"),
+        ("Work/A", "Work2/Work/A"),
+        ("Work2", "Work2"),
+    ] {
+        let id = |all: &[Folder], path: &str| all.iter().find(|f| f.remote_id == path).unwrap().id;
+        assert_eq!(id(&after, new), id(&before, old), "{old}");
+    }
+    assert!(s.queue.folder_rename(account).unwrap().is_none());
+}
+
+#[test]
+fn a_later_place_is_a_new_move_from_the_place_that_went_out() {
+    for later in [None, Some("INBOX")] {
+        let (mut s, account, _dir) = world();
+        sent_move(&mut s, account, Some(later), true);
+        assert_eq!(moves(&s)[0], row("Work2/Work", Some("Work2"), later, false));
+        let all = s.store.folders(account).unwrap();
+        let work = all.iter().find(|f| f.remote_id == "Work2/Work").unwrap();
+        let place = all.iter().find(|f| Some(f.id) == work.parent);
+        assert_eq!(place.map(|f| &*f.remote_id), later);
+    }
+}
+
+#[test]
+fn half_of_a_move_keeps_its_row() {
+    let (mut s, account, _dir) = world();
+    sent_move(&mut s, account, None, false);
+    assert_eq!(
+        moves(&s),
+        [
+            row("Work", None, Some("Work2"), true),
+            row("Work2/Work/A", None, Some("INBOX"), false)
+        ]
+    );
+    assert!(s.queue.folder_rename(account).unwrap().is_none());
 }

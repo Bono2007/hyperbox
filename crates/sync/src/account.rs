@@ -689,6 +689,9 @@ impl Worker {
 
     /// One slice of the lane of the changes.
     pub(crate) async fn slice_of_changes(&self, batch: &mut Batch) -> Result<bool> {
+        if self.paths.is_some() {
+            self.send_moves_by_path().await?;
+        }
         let _guard = self.changes_on_sure_paths().await?;
         self.slice_of_jobs(batch).await
     }
@@ -696,7 +699,10 @@ impl Worker {
     async fn slice_of_jobs(&self, batch: &mut Batch) -> Result<bool> {
         self.retire_drafts().await?;
         self.send_hidden_changes().await?;
-        self.send_folder_moves().await?;
+        // A move by path waits for the next slice: this one does not hold the lock of the reads.
+        if self.paths.is_none() || !self.two_lanes() {
+            self.send_folder_moves().await?;
+        }
         self.send_label_deletes().await?;
         self.flush_queue(batch).await
     }

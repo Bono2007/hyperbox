@@ -1,15 +1,17 @@
-//! The rename of a Folder whose id is its path (`paths.rs`). The locks of the reads and of the
-//! changes keep every page, change and list away from the request until the new ids are saved.
+//! The rename of a Folder whose id is its path (`paths.rs`), and what it shares with the move
+//! (`folder_moves/by_path.rs`). The locks of the reads and of the changes keep every page, change and
+//! list away from the request until the new ids are saved.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use hyperbox_core::contract::model::{Folder, FolderId};
 use hyperbox_core::contract::{Error, Result};
-use hyperbox_core::new_folder;
+use hyperbox_core::new_folder::{self, Change};
 use tokio::sync::OwnedMutexGuard;
 
 use crate::account::Worker;
+use crate::db::State;
 use crate::new_folders::as_remote;
 use crate::paths::{self, FolderPaths, Progress};
 use crate::renames::unfinished;
@@ -35,6 +37,8 @@ impl Worker {
         let _changes = self.changes_soon().await;
         // Two halves in one tree would be hard to finish.
         self.finish_path_rename(paths).await?;
+        // The server compares the name with the folders beside it, so it needs the new place.
+        self.finish_folder_moves().await?;
         // From before the row: whoever comes after a stop of this call looks first.
         self.paths_unsure.store(true, Ordering::SeqCst);
         let wanted = name.clone();
@@ -70,10 +74,13 @@ impl Worker {
             // The server can have the new path, so the person sees the new name, and the next
             // round looks before anything else.
             log::warn!("account {}: the end of a rename waits: {error}", account.0);
-            self.save_plan(paths, &remote_id, &name, Vec::new(), false, true)
+            self.save_rename(paths, &remote_id, &name, Vec::new(), false, true)
                 .await?;
         }
-        if !ends {
+        if ends {
+            // A move waits for the end of a rename.
+            self.signals.kick();
+        } else {
             self.signals.wake.notify_one();
         }
         let gone = || Error::NotFound("The folder is not there any more.".into());
@@ -93,7 +100,8 @@ impl Worker {
             Some(paths) if self.paths_unsure.load(Ordering::SeqCst) => {
                 let _changes = self.changes_soon().await;
                 let finished = self.finish_path_rename(paths).await;
-                self.rename_can_wait(finished)
+                self.rename_can_wait(finished)?;
+                self.find_sent_move(paths).await
             }
             _ => Ok(()),
         }
@@ -109,17 +117,17 @@ impl Worker {
         drop(changes);
         let _reads = self.signals.reads.lock().await;
         self.sure_of_paths().await?;
-        // No rename comes in between: it needs the lock of the reads.
+        // No rename and no move comes in between: they need the lock of the reads.
         Ok(self.changes_too().await)
     }
 
-    /// Ends the rename that waits, for a caller that holds both locks. After an error of the server the store can have the paths of
-    /// the server all the same (`paths_unsure`).
+    /// Ends the rename that waits, for a caller that holds both locks. After an error of the server
+    /// the store can have the paths of the server all the same (`paths_unsure`). Without one, a move
+    /// can still be unsure.
     pub(crate) async fn finish_path_rename(&self, paths: &Arc<dyn FolderPaths>) -> Result<()> {
         let account = self.account;
         let waiting = self.db.call(move |s| s.queue.folder_rename(account)).await;
         let Some((remote_id, name)) = waiting? else {
-            self.paths_unsure.store(false, Ordering::SeqCst);
             return Ok(());
         };
         self.paths_unsure.store(true, Ordering::SeqCst);
@@ -137,7 +145,10 @@ impl Worker {
         self.save_paths(paths, &remote_id, &name, &answer).await?;
         match answer {
             Answer::Later(error) => Err(error),
-            Answer::Done | Answer::Over => Ok(()),
+            Answer::Done | Answer::Over => {
+                self.signals.kick();
+                Ok(())
+            }
         }
     }
 
@@ -149,19 +160,18 @@ impl Worker {
         name: &str,
         answer: &Answer,
     ) -> Result<()> {
-        let account = self.account;
-        let stored = self.db.call(move |s| s.store.folders(account)).await?;
-        let stored: Vec<String> = stored.into_iter().map(|f| f.remote_id).collect();
-        let moved = paths.moved(&stored, remote_id, name).await?;
+        let moved = self
+            .moved_paths(paths, remote_id, Change::Name(name))
+            .await?;
         let ends = !matches!(answer, Answer::Later(_));
         let named = !matches!(answer, Answer::Over);
-        self.save_plan(paths, remote_id, name, moved, ends, named)
+        self.save_rename(paths, remote_id, name, moved, ends, named)
             .await?;
         self.paths_unsure.store(false, Ordering::SeqCst);
         Ok(())
     }
 
-    async fn save_plan(
+    async fn save_rename(
         &self,
         paths: &Arc<dyn FolderPaths>,
         remote_id: &str,
@@ -171,15 +181,45 @@ impl Worker {
         named: bool,
     ) -> Result<()> {
         let account = self.account;
-        let (source, root, name) = (Arc::clone(paths), remote_id.to_owned(), name.to_owned());
+        let (root, name) = (remote_id.to_owned(), name.to_owned());
+        self.save_plan(paths, move |s| {
+            // Not there: an earlier round gave it its new id and its name.
+            let mut stored = s.store.folders(account)?.into_iter();
+            let found = stored.find(|f| named && f.remote_id == root);
+            Ok(Progress {
+                moved,
+                named: found.map(|f| (f.id, name)),
+                ends,
+                arrived: None,
+            })
+        })
+        .await
+    }
+
+    /// The Folders of the store that the server has on their new path, each with its new id.
+    pub(crate) async fn moved_paths(
+        &self,
+        paths: &Arc<dyn FolderPaths>,
+        remote_id: &str,
+        change: Change<'_>,
+    ) -> Result<Vec<paths::Pair>> {
+        let account = self.account;
+        let stored = self.db.call(move |s| s.store.folders(account)).await?;
+        let stored: Vec<String> = stored.into_iter().map(|f| f.remote_id).collect();
+        paths.moved(&stored, remote_id, change).await
+    }
+
+    /// Gives the queue, the store and what the app knows in memory the new ids.
+    pub(crate) async fn save_plan(
+        &self,
+        paths: &Arc<dyn FolderPaths>,
+        progress: impl FnOnce(&mut State) -> Result<Progress> + Send + 'static,
+    ) -> Result<()> {
+        let (account, source) = (self.account, Arc::clone(paths));
         let folders = self
             .db
             .call(move |s| {
-                // Not there: an earlier round gave it its new id and its name.
-                let mut stored = s.store.folders(account)?.into_iter();
-                let found = stored.find(|f| named && f.remote_id == root);
-                let named = found.map(|f| (f.id, name));
-                let progress = Progress { moved, named, ends };
+                let progress = progress(s)?;
                 paths::plan(s, account, source.as_ref(), progress)
             })
             .await?;

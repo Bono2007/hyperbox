@@ -42,7 +42,8 @@ CommandPalette {
         return all
     }
     readonly property var words: FolderFind.words(query)
-    readonly property bool top: row !== null && (now === "" || entry.creates && !taken.has(""))
+    // Where one folder has all the others (`root`), that one is the top level.
+    readonly property bool top: row !== null && (now === "" || entry.creates && (entry.root ?? null) === null && !taken.has(""))
         && (words.length === 0 || FolderFind.match([FolderFind.fold(topLabel)], words) !== null)
     function item(place, marks) {
         return { label: place.row.label, path: place.row.path, marks, icon: place.key === "inbox" ? "inbox" : "folder",

@@ -62,6 +62,21 @@ impl<'a> Paths<'a> {
     }
 }
 
+/// The path of a Folder called `name` inside `parent`.
+pub fn path_in(folders: &[RemoteFolder], parent: Option<&str>, name: &str) -> String {
+    let mut names = vec![name];
+    let mut above = parent;
+    // A list from a server can have a circle.
+    while let Some(folder) = above.and_then(|id| folders.iter().find(|f| f.remote_id == id))
+        && names.len() <= folders.len()
+    {
+        names.push(&folder.name);
+        above = folder.parent.as_deref();
+    }
+    names.reverse();
+    names.join("/")
+}
+
 /// Gives the parents to labels, whose names are complete paths: the parent is the longest label
 /// above one that exists ("A" for "A/B/C" without "A/B"), and its own name is the rest ("B/C").
 /// Without such a label the name stays complete. So [`Paths::of`] always gives the first name

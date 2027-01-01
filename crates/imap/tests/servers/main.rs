@@ -16,6 +16,7 @@ mod long_sets;
 mod mail_gone;
 mod marks;
 mod message_id_index;
+mod move_folder;
 mod moves;
 mod moves_many;
 mod no_uidnext;

@@ -454,9 +454,10 @@ All sources use `hyperbox_core::new_folder::move_once`. It reads the list first.
 What each source does:
 - **Microsoft Graph: `POST mailFolders/{id}/move`.** The top level is `msgfolderroot`. The id comes from the answer.
 - **JMAP: `Mailbox/set update`** with the new `parentId`.
-- **Gmail API, IMAP and Proton Bridge** do not have it yet.
+- **Gmail API: `labels.patch`** with the new path, one request for the label and one for each label inside. It is the code of the rename (`crates/gmail/src/rename.rs`): the labels inside go first and the label itself last. All paths are checked before the first request. A label without the one above it ("Work/2026" without "Work") takes its complete name along.
+- **IMAP and Proton Bridge: `RENAME`** to the path of the new parent with the same last level, also for Gmail over IMAP (`crates/imap/src/rename.rs`, the code of the rename). The id of the folder is its path, so it changes, see below. A mailbox with `\Noinferiors` has no right `add_folder`. In Proton only the folders inside `Folders` move, and labels have no place.
 
-**The id stays.** RFC 8621 says it for JMAP. Microsoft says that the ids of containers such as `mailFolder` are constant ([immutable ids](https://learn.microsoft.com/en-us/graph/outlook-immutable-id): "Container types (mailFolder, calendar, etc.) don't support immutable ID, but their regular IDs were already constant"). So the contract has no way to give a stored folder a new id. When a server does it all the same, the move is done, the waiting changes of the queue get the new id, the log has one line without the id or the name, and the next sync reads the folder again as a new one. Its mail downloads again, and nothing is lost.
+**The id stays, but not on IMAP.** RFC 8621 says it for JMAP. Microsoft says that the ids of containers such as `mailFolder` are constant ([immutable ids](https://learn.microsoft.com/en-us/graph/outlook-immutable-id): "Container types (mailFolder, calendar, etc.) don't support immutable ID, but their regular IDs were already constant"). So the contract has no way to give a stored folder a new id. When a server does it all the same, the move is done, the waiting changes of the queue get the new id, the log has one line without the id or the name, and the next sync reads the folder again as a new one. Its mail downloads again, and nothing is lost.
 
 A move shows at once and works offline. `Engine::move_folder` checks the place on this device, writes one row in the table `folder_moves` (`crates/sync/src/folder_moves.rs`, queue version 25), and then changes the store.
 - There is one row for each folder. A second move before the request replaces the first, and a move back removes the row. After the request went out, the row stays with the later place, and that is a second request.
@@ -465,6 +466,19 @@ A move shows at once and works offline. `Engine::move_folder` checks the place o
 - `Server` makes the row wait, as long as `wait_after` and the `retry_after` of the server say, and the sync goes on, so new mail comes. After 10 tries it is a refusal. `Offline`, `Auth`, `Blocked` and `Storage` keep the row and stop the round as always. `NotFound` ends the row, because the folder is gone. Each other error is a refusal: the folder goes back to its old place, and the app gets one `Event::FolderMoveRefused`.
 - **A rename waits for the moves.** The server compares a name with the folders beside it, so the folder must have its new place there first. `Engine::rename_folder` sends the waiting moves. When one of them must still wait, the rename gives that error and changes nothing.
 - The changes of emails and of `hidden` name the folder by its id, so their order with a move does not matter.
+
+**A move on IMAP gives the folder, the folders inside and their mail new ids** (`crates/sync/src/folder_moves/by_path.rs`), with the same saved steps as the rename (`crates/sync/src/paths.rs`). Nothing downloads again.
+- While the row waits, the store has the new place and the old ids, so the other changes name the ids that the server has.
+- After each request the engine looks at the list of the server. Only the folders that it sees on the new path get new ids. The end of the row and the new ids in the queue are one transaction.
+- After a stop or a lost answer, nothing of the account goes to the server before that look. A rename and a sent move never stand at the same time.
+- A parent without mail can be half done, as labels can, and the rules for a half below are the same.
+- The store has the top level as the place also where the server keeps all folders in `INBOX.`. The next list puts the folder there.
+
+**A move of labels can stop in the middle**, so some labels have the new path and some the old one (`crates/sync/src/folder_moves/labels.rs`). The Gmail source then answers with the label at its old place, as for a rename, and an error says that nothing began.
+- A move that began is never given up for a server that fails. Until it ends, no other move, rename or delete of a label goes out, and each list shows all its labels together in the new place.
+- When the person wants another place in the middle, the first move ends first, and the other place is a second move. The kind `Detour` in `folder_moves` keeps both places over a restart.
+- A clear refusal in the middle puts the labels back that had moved. The source remembers them only until the app closes: after that, a refusal leaves them in the new place.
+- A delete of a label waits for the moves that take a label into it or out of it. When such a move is refused, the delete is refused too, because the person deleted the label without the one that is in it now.
 
 ## Contract v32 (2027-01-01, owner-approved)
 The person can delete a folder, with the folders inside.

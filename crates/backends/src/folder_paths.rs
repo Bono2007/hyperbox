@@ -1,9 +1,11 @@
-//! The side of IMAP of the new ids after the rename of a Folder (`hyperbox_sync::FolderPaths`).
+//! The side of IMAP of the new ids after the rename or the move of a Folder
+//! (`hyperbox_sync::FolderPaths`).
 
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use hyperbox_core::contract::source::{MailSource, SyncCursor};
 use hyperbox_core::contract::{BoxFuture, Result};
+use hyperbox_core::new_folder::Change;
 use hyperbox_imap::{ImapSource, new_cursor, new_ids};
 use hyperbox_sync::{FolderPaths, IdPair};
 
@@ -14,9 +16,9 @@ impl FolderPaths for ImapPaths {
         &'a self,
         stored: &'a [String],
         folder: &'a str,
-        name: &'a str,
+        change: Change<'a>,
     ) -> BoxFuture<'a, Result<Vec<IdPair>>> {
-        Box::pin(self.0.moved_folders(stored, folder, name))
+        Box::pin(self.0.moved_folders(stored, folder, change))
     }
 
     fn messages(&self, messages: &[String], folders: &[IdPair]) -> Vec<IdPair> {

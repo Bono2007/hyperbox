@@ -119,14 +119,21 @@ fn new_since(account: AccountId, mark: Timestamp) -> Query {
 }
 
 /// The sign that an IMAP server has between a Folder and the one inside it, as its ids show it: no
-/// name can have it. `None` when no Folder shows it, and for "/", which makes a path anyway.
+/// name can have it. `None` when no Folder shows it, and for "/", which makes a path anyway. A
+/// Folder whose move waits has its old id in its new place, so the name must follow the sign.
 fn separator(account: &Account, folders: &[Folder]) -> Option<char> {
     if !matches!(account.mail.backend, MailBackend::Imap(_)) {
         return None;
     }
     let sign = |f: &Folder| {
         let parent = folders.iter().find(|p| Some(p.id) == f.parent)?;
-        f.remote_id.strip_prefix(&parent.remote_id)?.chars().next()
+        let mut rest = f.remote_id.strip_prefix(&parent.remote_id)?.chars();
+        let sign = rest.next()?;
+        let name = rest.as_str();
+        // The server has these names in another encoding.
+        let encoded = !f.name.is_ascii() || f.name.contains('&');
+        let follows = name == f.name || encoded && name.contains('&') && !name.contains(sign);
+        follows.then_some(sign)
     };
     folders.iter().find_map(sign).filter(|&c| c != '/')
 }
@@ -139,6 +146,15 @@ fn root(account: &Account, folders: &[Folder]) -> Option<i64> {
         .iter()
         .find(|f| f.parent.is_none() && f.name == name)?;
     Some(found.id.0)
+}
+
+/// Whether a Folder can get another place. The labels of Proton have none: only what is in its
+/// one folder moves.
+fn moves(account: &Account, folder: &Folder) -> bool {
+    hyperbox_providers::folder_root(account).is_none_or(|root| {
+        let path = folder.remote_id.trim_start_matches(char::is_control);
+        path.starts_with(root)
+    })
 }
 
 /// The most characters in a name. Gmail counts the whole path.
@@ -181,11 +197,6 @@ fn read(
         let mut rows = Vec::new();
         let mut inbox = 0;
         let archive = mailbox::archive_folder(account, &folders);
-        // The other providers have no move of a folder yet. The demo, a Gmail account, shows it.
-        let moves = matches!(
-            account.mail.backend,
-            MailBackend::Graph | MailBackend::Jmap { .. }
-        ) || account.settings["demo"] == true;
         // The IMAP client has no delete yet.
         let deletes = matches!(
             account.mail.backend,
@@ -223,7 +234,7 @@ fn read(
                 "path": row.path,
                 "holdsMail": row.folder.is_none_or(|f| f.holds_mail),
                 "hidden": row.hidden,
-                "menu": folder_menu::commands(&shown, at, true, moves, can.hides.contains(&account.id), deletes),
+                "menu": folder_menu::commands(&shown, at, true, row.folder.is_some_and(|f| moves(account, f)), can.hides.contains(&account.id), deletes),
                 "place": folder_menu::place(&shown, at, &folders).map_or(-1, |id| id.0),
                 "unopened": mailbox::folder_of(row, &folders).is_some_and(|f| unopened.contains(&f.id)),
                 "empties": folder_menu::empty(row, &folders),
@@ -409,6 +420,7 @@ impl qobject::Mailboxes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hyperbox_core::contract::model::ProfileId;
     use hyperbox_core::contract::source::RemoteFolder;
     use hyperbox_store::SqliteStore;
 
@@ -684,7 +696,7 @@ mod tests {
     }
 
     #[test]
-    fn only_outlook_and_jmap_move_a_folder() {
+    fn each_provider_moves_folders_and_proton_no_label() {
         let imap = MailBackend::Imap(hyperbox_core::contract::model::Endpoint {
             host: "mail.example.com".into(),
             port: 993,
@@ -694,21 +706,26 @@ mod tests {
         let jmap = MailBackend::Jmap {
             session: "https://jmap.example.com/session".into(),
         };
-        for (backend, moves) in [
-            (MailBackend::Graph, true),
-            (jmap, true),
-            (MailBackend::GmailRest, false),
-            (imap, false),
+        let (google, proton) = (ProfileId::Google, ProfileId::Proton);
+        for (backend, profile, path, moves) in [
+            (MailBackend::Graph, ProfileId::Microsoft, "Travel", true),
+            (jmap, ProfileId::Fastmail, "Travel", true),
+            (MailBackend::GmailRest, google, "Travel", true),
+            (imap.clone(), google, "Travel", true),
+            (imap.clone(), ProfileId::Generic, "INBOX.Travel", true),
+            (imap.clone(), proton, "Folders/Travel", true),
+            (imap.clone(), proton, "\u{1}Folders/Travel", true),
+            (imap, proton, "Labels/Travel", false),
         ] {
             let mut store = SqliteStore::in_memory().unwrap();
-            let mut account =
-                crate::service::google_account("me@example.com".into(), "Work".into(), 1);
-            account.mail.backend = backend.clone();
+            let account = crate::service::google_account("me@example.com".into(), "Work".into(), 1);
             let id = store.add_account(&account).unwrap();
-            let mut travel = RemoteFolder::new("Travel", "Travel", None);
+            let mut travel = RemoteFolder::new(path, "Travel", None);
             travel.rights.rename = true;
             store.set_folders(id, &[travel]).unwrap();
-            let accounts = store.accounts().unwrap();
+            let mut accounts = store.accounts().unwrap();
+            accounts[0].mail.backend = backend.clone();
+            accounts[0].profile = profile;
             let can = Can {
                 hides: HashSet::new(),
                 creates: HashSet::new(),
@@ -726,7 +743,11 @@ mod tests {
             let rows = read["accounts"][0]["rows"].as_array().unwrap();
             let row = rows.iter().find(|r| r["label"] == "Travel").unwrap();
             let menu = row["menu"].as_array().unwrap();
-            assert_eq!(menu.iter().any(|c| c["id"] == "move"), moves, "{backend:?}");
+            assert_eq!(
+                menu.iter().any(|c| c["id"] == "move"),
+                moves,
+                "{backend:?} {path}"
+            );
             assert_eq!(row["place"], row["id"]);
         }
     }
@@ -774,6 +795,7 @@ mod tests {
             json!([
                 { "id": "create", "folders": [travel["id"]] },
                 { "id": "rename", "folders": [travel["id"]] },
+                { "id": "move", "folders": [travel["id"]] },
                 { "id": "hide", "folders": [travel["id"]] }
             ])
         );
@@ -781,6 +803,7 @@ mod tests {
             old["menu"],
             json!([
                 { "id": "rename", "folders": [old["id"]] },
+                { "id": "move", "folders": [old["id"]] },
                 { "id": "show", "folders": [old["id"]] }
             ])
         );
@@ -794,9 +817,13 @@ mod tests {
             (
                 &json!([
                     { "id": "create", "folders": [travel["id"]] },
-                    { "id": "rename", "folders": [travel["id"]] }
+                    { "id": "rename", "folders": [travel["id"]] },
+                    { "id": "move", "folders": [travel["id"]] }
                 ]),
-                &json!([{ "id": "rename", "folders": [old["id"]] }])
+                &json!([
+                    { "id": "rename", "folders": [old["id"]] },
+                    { "id": "move", "folders": [old["id"]] }
+                ])
             )
         );
         let creates = [0, 1].map(|n| &read["accounts"][n]["creates"]);
@@ -807,7 +834,7 @@ mod tests {
     fn a_folder_inside_another_shows_the_sign_that_no_name_can_have() {
         let folder = |id: &str, parent: Option<&str>| RemoteFolder {
             parent: parent.map(str::to_owned),
-            ..RemoteFolder::new(id, id, None)
+            ..RemoteFolder::new(id, id.rsplit(['.', '/']).next().unwrap(), None)
         };
         let sign = |account: Account, remote: &[RemoteFolder]| {
             let mut store = SqliteStore::in_memory().unwrap();
@@ -821,6 +848,15 @@ mod tests {
         assert_eq!(sign(imap(), &[work(), inside(".")]), Some('.'));
         assert_eq!(sign(imap(), &[work(), inside("/")]), None);
         assert_eq!(sign(imap(), &[work(), folder("Work.Acme", None)]), None);
+        // A move that waits: the id still has the old place.
+        let waits = folder("Workshop", Some("Work"));
+        assert_eq!(sign(imap(), &[work(), waits.clone()]), None);
+        assert_eq!(sign(imap(), &[work(), waits, inside(".")]), Some('.'));
+        let encoded = RemoteFolder {
+            name: "Entwürfe".into(),
+            ..folder("Work.Entw&APw-rfe", Some("Work"))
+        };
+        assert_eq!(sign(imap(), &[work(), encoded]), Some('.'));
         // The ids of this provider say nothing.
         let gmail = crate::service::gmail_api_account("me@example.com", "Work", 1);
         assert_eq!(sign(gmail, &[work(), inside("2")]), None);

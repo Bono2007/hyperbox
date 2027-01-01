@@ -95,14 +95,20 @@ impl Worker {
         let name = clean_name(name)?;
         // The path around it must not change before the new Folder is saved.
         let _reads = match self.paths {
-            Some(_) => Some(self.foreground_gate().await?),
+            // A move that ends for the name needs the lock of the changes too.
+            Some(_) => Some((self.foreground_gate().await?, self.changes_soon().await)),
             None => None,
         };
-        let above = match parent {
-            None => None,
-            Some(id) => Some(self.db.call(move |s| remote_id(s, account, id)).await?),
+        let above = async || match parent {
+            None => Ok(None),
+            Some(id) => {
+                let id = self.db.call(move |s| remote_id(s, account, id)).await?;
+                Ok::<_, Error>(Some(id))
+            }
         };
-        self.free_the_name(above.clone(), name).await?;
+        self.free_the_name(above().await?, name).await?;
+        // A move that ended for the name can have given the place another path.
+        let above = above().await?;
         let made = self.source.create_folder(above.as_deref(), name).await?;
         let (made_at, waiting) = (Instant::now(), self.new_folders.clone());
         let folder = self

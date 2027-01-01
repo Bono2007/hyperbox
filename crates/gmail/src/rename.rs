@@ -1,17 +1,20 @@
-//! The rename of a label. Gmail has no folders: "Work/2026" is only a name with a `/`, so each
-//! label inside needs its new path too, one request for each.
+//! The rename and the move of a label. Gmail has no folders: "Work/2026" is only a name with a
+//! `/`, so both give the label a new path, and each label inside needs its new path too, one
+//! request for each.
 //!
 //! The labels inside go first and the label itself last. Until the end its old name is then in
 //! the list of the server, which says what is left to do: a second call after a stop needs no
 //! other record.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use hyperbox_core::contract::source::RemoteFolder;
 use hyperbox_core::contract::{Error, Result};
+use hyperbox_core::folder_path::path_in;
 use hyperbox_core::new_folder;
+use hyperbox_net::Lane;
 use tokio::time::Instant;
 
 use crate::GmailSource;
@@ -39,13 +42,27 @@ impl Rename {
     }
 }
 
-/// The renames that run, and the ones that an old list can still contradict, in their order.
+/// The labels inside that have their new path, each with the old one.
+type Moved = Vec<(String, String)>;
+
 #[derive(Default)]
-pub struct Renames(Mutex<Vec<Rename>>);
+pub struct Renames {
+    /// The ones that run, and the ones that an old list can still contradict, in their order.
+    all: Mutex<Vec<Rename>>,
+    /// What the ones that are not finished did until now, by the id of the label: a refusal in a
+    /// later call puts all of it back.
+    half: Mutex<HashMap<String, Moved>>,
+    /// Two changes in one tree at the same time would leave a label behind.
+    pub(crate) turn: tokio::sync::Mutex<()>,
+}
 
 impl Renames {
     fn lock(&self) -> MutexGuard<'_, Vec<Rename>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.all.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn half(&self) -> MutexGuard<'_, HashMap<String, Moved>> {
+        self.half.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn start(&self, id: &str, old: &str, new: &str) {
@@ -138,57 +155,104 @@ impl GmailSource {
     }
 
     pub(crate) async fn rename_label(&self, id: &str, name: &str) -> Result<RemoteFolder> {
-        let labels = self.labels().await?;
-        let folders: Vec<RemoteFolder> = labels::listed(&labels);
-        let target = new_folder::renamable(&folders, id, name)?.clone();
-        // A label without the one above it ("Work/2026" without "Work") has the `/` in its name.
-        if name.contains('/') && above(name) != above(&target.name) {
-            return Err(new_folder::separator("/"));
-        }
-        let old = labels.iter().find(|l| l.id == id);
-        let old = old.map(|l| l.name.clone()).unwrap_or_default();
-        let new = labels::path(&folders, target.parent.as_deref(), name);
-        let renamed = RemoteFolder {
-            name: name.to_owned(),
-            ..target.clone()
-        };
-        if old == new {
-            return Ok(renamed);
-        }
-        let rename = Rename {
-            id: id.into(),
-            old,
-            new,
-            done: None,
-        };
-        check(&labels, &rename)?;
-
-        self.renames.start(id, &rename.old, &rename.new);
-        let mut moved = Vec::new();
-        let (stop, unsure) = match self.move_all(&rename, labels, &mut moved).await {
-            Ok(()) => {
-                self.renames.end(id, true);
-                return Ok(renamed);
+        let renamed = |folders: &[RemoteFolder]| {
+            let target = new_folder::renamable(folders, id, name)?;
+            // A label without the one above it ("Work/2026" without "Work") has the `/` in its
+            // name.
+            if name.contains('/') && above(name) != above(&target.name) {
+                return Err(new_folder::separator("/"));
             }
-            Err(stop) => stop,
+            Ok(RemoteFolder {
+                name: name.to_owned(),
+                ..target.clone()
+            })
         };
-        if is_final(&stop) {
-            self.put_back(&moved).await;
-        } else if unsure || !moved.is_empty() {
-            log::warn!("the rename of a label stopped: {stop}");
-            return Ok(target);
-        }
-        self.renames.end(id, false);
-        Err(stop)
+        self.repath(id, renamed, new_folder::refused_name).await
     }
 
-    /// `moved` gets the labels inside that have their new path, each with the old one. An error
-    /// comes with `true` when a label inside can have changed without an answer.
+    /// A label without the one above it takes its complete name along: "Work/2026" gets
+    /// "Clients/Work/2026".
+    pub(crate) async fn move_label(&self, id: &str, parent: Option<&str>) -> Result<RemoteFolder> {
+        let moved = |folders: &[RemoteFolder]| {
+            let target = new_folder::movable(folders, id, parent)?;
+            Ok(RemoteFolder {
+                parent: parent.map(str::to_owned),
+                ..target.clone()
+            })
+        };
+        self.repath(id, moved, new_folder::refused_place).await
+    }
+
+    /// Gives the label the path of `change`, and the labels inside theirs. The answer is the
+    /// label as it was when it stopped in the middle: a second call goes on. An error says that
+    /// no label has a new path.
+    async fn repath(
+        &self,
+        id: &str,
+        change: impl Fn(&[RemoteFolder]) -> Result<RemoteFolder>,
+        refused: fn(Error) -> Error,
+    ) -> Result<RemoteFolder> {
+        let _turn = self.renames.turn.lock().await;
+        let labels = self.labels().await?;
+        let plan = || {
+            let folders = labels::listed(&labels);
+            let changed = change(&folders)?;
+            let old = labels.iter().find(|l| l.id == id);
+            let rename = Rename {
+                id: id.into(),
+                old: old.map(|l| l.name.clone()).unwrap_or_default(),
+                new: path_in(&folders, changed.parent.as_deref(), &changed.name),
+                done: None,
+            };
+            if rename.old != rename.new {
+                check(&labels, &rename)?;
+            }
+            let target = folders.into_iter().find(|f| f.remote_id == id);
+            Ok((target.unwrap_or_else(|| changed.clone()), changed, rename))
+        };
+        let (target, changed, rename) = match plan() {
+            Ok(plan) => plan,
+            Err(refusal) => {
+                self.put_back(id).await;
+                return Err(refusal);
+            }
+        };
+        if rename.old == rename.new {
+            // A lost answer can have hidden the end.
+            self.renames.half().remove(id);
+            self.renames.end(id, true);
+            return Ok(changed);
+        }
+
+        self.renames.start(id, &rename.old, &rename.new);
+        let began = format!("{}/", rename.new);
+        let began = labels.iter().any(|l| l.name.starts_with(&began));
+        match self.move_all(&rename, labels).await {
+            Ok(()) => {
+                self.renames.half().remove(id);
+                self.renames.end(id, true);
+                Ok(changed)
+            }
+            Err((stop, _)) if is_final(&stop) => {
+                self.put_back(id).await;
+                Err(refused(stop))
+            }
+            Err((stop, unsure)) if unsure || began || self.renames.half().contains_key(id) => {
+                log::warn!("the new path of a label is not finished: {stop}");
+                Ok(target)
+            }
+            Err((stop, _)) => {
+                self.renames.end(id, false);
+                Err(stop)
+            }
+        }
+    }
+
+    /// An error comes with `true` when a label can have changed without an answer.
     async fn move_all(
         &self,
         rename: &Rename,
         mut labels: Vec<Label>,
-        moved: &mut Vec<(String, String)>,
     ) -> std::result::Result<(), (Error, bool)> {
         let mut asked = HashSet::new();
         loop {
@@ -201,16 +265,18 @@ impl GmailSource {
                 // Once for each label: an old list does not make this go on for ever.
                 asked.insert(label.id.clone());
                 match self.relabel(&label.id, &path).await {
-                    Ok(()) => moved.push((label.id, label.name)),
+                    Ok(()) => {
+                        let mut half = self.renames.half();
+                        let moved = half.entry(rename.id.clone()).or_default();
+                        moved.push((label.id, label.name));
+                    }
                     Err((Error::NotFound(_), _)) => {}
                     Err(stop) => return Err(stop),
                 }
             }
             labels = self.labels().await.map_err(|e| (e, false))?;
         }
-        let root = self.relabel(&rename.id, &rename.new).await;
-        // Without an answer, the next list says it. Nothing inside is left.
-        root.map_err(|(e, _)| (e, false))?;
+        self.relabel(&rename.id, &rename.new).await?;
         // The last ones, made while the label itself got its name. The rename is done, so this
         // does not stop it.
         let labels = self.labels().await.unwrap_or_default();
@@ -226,10 +292,11 @@ impl GmailSource {
     /// did it.
     async fn relabel(&self, id: &str, path: &str) -> std::result::Result<(), (Error, bool)> {
         let change = serde_json::json!({ "name": path });
-        let refusal = match self.api.patch_unread(&["labels", id], &change).await {
+        // There can be hundreds of them, and new mail must not wait for all.
+        let label = ["labels", id];
+        let refusal = match self.api.patch_unread(Lane::Bulk, &label, &change).await {
             Ok(()) => return Ok(()),
-            Err(e) if is_final(&e) => return Err((new_folder::refused_name(e), false)),
-            Err(e @ Error::Auth(_)) => return Err((e, false)),
+            Err(e) if is_final(&e) || matches!(e, Error::Auth(_)) => return Err((e, false)),
             Err(e) => e,
         };
         match self.labels().await {
@@ -239,12 +306,15 @@ impl GmailSource {
         }
     }
 
-    async fn put_back(&self, moved: &[(String, String)]) {
-        for (id, path) in moved {
-            if let Err((e, _)) = self.relabel(id, path).await {
+    /// The label `id` keeps its path: the labels inside that have a new one get the old one.
+    async fn put_back(&self, id: &str) {
+        let moved = self.renames.half().remove(id).unwrap_or_default();
+        for (inside, path) in moved {
+            if let Err((e, _)) = self.relabel(&inside, &path).await {
                 log::warn!("a label keeps the new path after a refusal: {e}");
             }
         }
+        self.renames.end(id, false);
     }
 }
 

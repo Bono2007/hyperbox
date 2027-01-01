@@ -7,7 +7,7 @@ import "../../../ui/tests/support"
 
 // Run by crates/app/tests/qml.rs. An account that takes new folders only in its folder "Folders", and
 // whose mail can get labels: a new folder goes there from the dialog and from "Move to folder…", and
-// "Add to folder…", which gives labels, creates none.
+// "Add to folder…", which gives labels, creates none. "Move folder" offers only the places in it.
 Item {
     id: test
     width: 1280
@@ -17,6 +17,7 @@ Item {
     readonly property var creation: shell.folderCreation
     readonly property var dialog: creation.dialog
     readonly property var picker: shell.readerActions.picker
+    readonly property var places: shell.folderMoving.picker
     readonly property var proton: shell.nav.accounts.find(a => a.name === "Proton") ?? null
     property int from: 0
 
@@ -77,7 +78,25 @@ Item {
                 is(picker.items.map(item => item.label).join(), "Create “Zeta”", "the only row")
                 key(Qt.Key_Return)
             } },
-            { what: "the move", until: () => !picker.visible && shell.threads.threadCount === from - 1 && row("Zeta") !== null, then: () => check(inFolders("Zeta"), "it is in Folders") }
+            { what: "the move", until: () => !picker.visible && shell.threads.threadCount === from - 1 && row("Zeta") !== null, then: () => {
+                check(inFolders("Zeta"), "it is in Folders")
+                const can = name => row(name).menu.some(c => c.id === "move")
+                check(can("Receipts"), "a folder moves")
+                check(!can("Legal"), "a label does not")
+                check(!can("Folders"), "nor the folder of the server")
+                shell.folderMoving.choose(proton.id, row("Receipts"))
+            } },
+            { what: "Move folder…", until: () => places?.opened && places.items.length > 0, then: () => {
+                const offered = places.items.map(item => item.label)
+                is(offered[0], "Folders", "its top level")
+                is(offered.filter(label => label.startsWith("Top level")).length, 0, "no other top level")
+                check(places.items[0].current, "the folder is there")
+                check(offered.includes("Clients"), "a folder")
+                check(!offered.includes("Legal"), "no label")
+                type("clients")
+                key(Qt.Key_Return)
+            } },
+            { what: "the new place", until: () => !places.visible && row("Receipts")?.parent === String(row("Clients").id), then: () => {} }
         ]
     }
 }

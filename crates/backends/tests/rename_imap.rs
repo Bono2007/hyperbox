@@ -25,6 +25,9 @@ use hyperbox_imap::Fingerprint;
 use hyperbox_store::SqliteStore;
 use hyperbox_sync::{AccountState, Change, DEFAULT_POLL, Engine, FolderChange, Mark};
 
+#[path = "rename_imap/move_folder.rs"]
+mod move_folder;
+
 const WAIT: Duration = Duration::from_secs(60);
 const PLAIN: &[&str] = &["UIDPLUS", "MOVE", "IDLE"];
 /// "Clients" with three Folders inside, and two that only look alike.

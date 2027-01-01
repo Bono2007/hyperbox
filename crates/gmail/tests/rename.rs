@@ -1,73 +1,12 @@
 //! The new name of a label on the fake Gmail API: each label inside gets its new path too, and a
 //! stop in the middle never leaves two labels.
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
+use hyperbox_conformance::gmail::label_tree::*;
 use hyperbox_conformance::gmail::{FakeMailbox, Trouble};
 use hyperbox_core::contract::source::{MailSource, RemoteFolder};
 use hyperbox_core::contract::{Error, Result};
-
-/// The id of a label in these tests is its first path, with points.
-fn add(fake: &FakeMailbox, path: &str) {
-    let (id, mut mailbox) = (path.replace('/', "."), fake.mailbox());
-    let name = [("name".to_owned(), path.into())];
-    mailbox
-        .label_settings
-        .insert(id.clone(), name.into_iter().collect());
-    mailbox.labels.insert(id);
-}
-
-/// "Work" with `inside` labels in it, and labels that look almost the same.
-fn fake(inside: usize) -> FakeMailbox {
-    let fake = FakeMailbox::start();
-    (1..=inside).for_each(|n| add(&fake, &path("Work", n)));
-    for other in ["Work", "Workshop", "Workshop/1", "Clients"] {
-        add(&fake, other);
-    }
-    fake
-}
-
-/// Each third label is one level deeper.
-fn path(root: &str, n: usize) -> String {
-    let inside = if n.is_multiple_of(3) { "01/" } else { "" };
-    format!("{root}/{inside}{n:02}")
-}
-
-/// The names on the server, by id.
-fn names(fake: &FakeMailbox) -> BTreeMap<String, String> {
-    let mailbox = fake.mailbox();
-    let name = |id: &String| (id.clone(), mailbox.label_name(id).to_owned());
-    mailbox.labels.iter().map(name).collect()
-}
-
-/// Checks that "Work" and all labels inside have the path `root`, and that the others have theirs.
-fn check(fake: &FakeMailbox, root: &str) {
-    for (id, name) in names(fake) {
-        let id = id.replace('.', "/");
-        let inside = id == "Work" || id.starts_with("Work/");
-        let want = if inside {
-            id.replacen("Work", root, 1)
-        } else {
-            id
-        };
-        assert_eq!(name, want);
-    }
-}
-
-/// How many labels inside have the new path.
-fn moved(fake: &FakeMailbox, root: &str) -> usize {
-    let root = format!("{root}/");
-    names(fake)
-        .values()
-        .filter(|name| name.starts_with(&root))
-        .count()
-}
-
-/// The changes that the server was asked for.
-fn patches(fake: &FakeMailbox) -> usize {
-    fake.mailbox().count("PATCH labels/*")
-}
 
 /// The answer, after a check that the next list has the same row.
 async fn rename(fake: &FakeMailbox, name: &str) -> Result<RemoteFolder> {

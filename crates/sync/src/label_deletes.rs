@@ -86,6 +86,11 @@ impl LabelDelete {
     fn root(&self) -> &RemoteFolder {
         &self.labels[0].folder
     }
+
+    fn names(&self) -> Vec<String> {
+        let names = self.labels.iter().map(|l| l.folder.remote_id.clone());
+        names.collect()
+    }
 }
 
 /// What this run knows about the deletes that ended. Pages and lists of the server that are older
@@ -136,7 +141,9 @@ impl Queue {
     /// Whether a change that the person made before must reach the server first: one that names a
     /// label of `row` by its id or by its place.
     fn label_delete_is_blocked(&self, account: AccountId, row: &LabelDelete) -> Result<bool> {
-        if self.folder_rename(account)?.is_some() {
+        if self.folder_rename(account)?.is_some()
+            || self.move_is_before_delete(account, &row.names())?
+        {
             return Ok(true);
         }
         let mut names = self
@@ -486,6 +493,12 @@ pub(crate) fn with_name(
     Ok(rows.iter().find(is_it).map(|row| row.id))
 }
 
+/// Each delete that waits, with the names of its labels.
+pub(crate) fn labels_of_deletes(s: &State, account: AccountId) -> Result<Vec<(i64, Vec<String>)>> {
+    let rows = s.queue.label_deletes(account)?;
+    Ok(rows.iter().map(|row| (row.id, row.names())).collect())
+}
+
 fn claim(s: &State, account: AccountId, now: i64) -> Result<Option<LabelDelete>> {
     let Some(mut row) = s.queue.label_deletes(account)?.into_iter().next() else {
         return Ok(None);
@@ -558,7 +571,7 @@ impl Worker {
     }
 
     /// The labels that the server still has come back: it can have deleted the ones inside.
-    async fn refuse_label_delete(&self, id: i64, error: &Error) -> Result<()> {
+    pub(crate) async fn refuse_label_delete(&self, id: i64, error: &Error) -> Result<()> {
         let account = self.account;
         let list = self.source.folders().await?;
         log::warn!(
@@ -622,7 +635,8 @@ impl Worker {
                     }
                 }
                 let moves = crate::folder_moves::has_name(s, account, place, &wanted)?;
-                Ok((moves, label.is_some()))
+                // A delete waits for the moves too.
+                Ok((moves || label.is_some(), label.is_some()))
             })
             .await?;
         if moves {

@@ -35,7 +35,7 @@ fn inside(id: &str, name: &str, parent: &str) -> RemoteFolder {
 async fn synced_with(folders: Vec<RemoteFolder>) -> Setup {
     let fake = Fake::new(folders);
     fake.page(vec![inbox(1)], "c1", false);
-    let t = setup(imap_account(), fake).await;
+    let t = setup(outlook_account(), fake).await;
     t.start();
     run_for(1).await;
     t
@@ -653,7 +653,7 @@ async fn a_delete_made_offline_goes_out_after_a_restart() {
         false,
     );
     let engine = open().await.unwrap();
-    let account = engine.add_account(imap_account()).await.unwrap();
+    let account = engine.add_account(outlook_account()).await.unwrap();
     start(&engine, account, &fake);
     run_for(1).await;
     fake.script().down = Some(Error::Offline("no network".into()));

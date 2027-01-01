@@ -14,6 +14,7 @@ use crate::rename::{is_final, is_user};
 impl GmailSource {
     /// The emails keep their other labels and stay in All Mail.
     pub(crate) async fn delete_label(&self, id: &str) -> Result<()> {
+        let _turn = self.renames.turn.lock().await;
         let labels = self.labels().await?;
         new_folder::deletable(&labels::listed(&labels), id)?;
         let root = labels.iter().find(|l| l.id == id);

@@ -82,18 +82,6 @@ pub fn listed(labels: &[Label]) -> Vec<RemoteFolder> {
     folders
 }
 
-/// The complete name of the label `name` inside `parent`.
-pub fn path(folders: &[RemoteFolder], parent: Option<&str>, name: &str) -> String {
-    let mut names = vec![name];
-    let mut above = parent;
-    while let Some(folder) = above.and_then(|id| folders.iter().find(|f| f.remote_id == id)) {
-        names.push(&folder.name);
-        above = folder.parent.as_deref();
-    }
-    names.reverse();
-    names.join("/")
-}
-
 /// One label as a Folder with its complete name, or `None` when it is not one.
 pub fn folder(label: &Label) -> Option<RemoteFolder> {
     if let Some((role, name)) = system_folder(&label.id) {

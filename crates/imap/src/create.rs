@@ -71,7 +71,7 @@ impl ImapSource {
 }
 
 /// What comes before the name in the path, and the delimiter of the server.
-async fn place(
+pub(crate) async fn place(
     c: &mut Session,
     parent: Option<&str>,
     root: Option<&str>,

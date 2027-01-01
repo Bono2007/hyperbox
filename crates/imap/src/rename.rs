@@ -1,21 +1,22 @@
-//! A new name of a Folder: RENAME. The id of a Folder is its path, so the Folder, the Folders
-//! inside it and their mail get new ids. [`ImapSource::moved_folders`] says which Folders the
-//! server has on their new paths, and [`new_ids`] and [`new_cursor`] give the stored mail its new
-//! ids without a download.
+//! A new name or a new place of a Folder: RENAME. The id of a Folder is its path, so the Folder,
+//! the Folders inside it and their mail get new ids. [`ImapSource::moved_folders`] says which
+//! Folders the server has on their new paths, and [`new_ids`] and [`new_cursor`] give the stored
+//! mail its new ids without a download.
 //!
 //! Nothing here remembers a rename that was cut off. The server has the old path or the new one,
-//! so a second call with the same name finds what is left.
+//! so a second call with the same change finds what is left.
 
 use std::collections::HashMap;
 
 use hyperbox_core::contract::source::{RemoteFolder, SyncCursor};
 use hyperbox_core::contract::{Error, Result};
-use hyperbox_core::new_folder;
+use hyperbox_core::new_folder::{self, Change};
 
 use crate::ImapSource;
+use crate::create::place;
 use crate::cursor::{State, moved_id};
 use crate::folders::{encode_utf7, is_no_mailbox, path_of};
-use crate::session::Session;
+use crate::session::{Session, same_mailbox};
 use crate::subscriptions::Subscriptions;
 
 /// The path of a Folder before and after, on the server.
@@ -23,6 +24,10 @@ use crate::subscriptions::Subscriptions;
 struct Paths {
     old: String,
     new: String,
+    /// What comes before the last level in `new`.
+    above: String,
+    /// The name after it, as the person reads it.
+    name: String,
     delimiter: Option<String>,
 }
 
@@ -35,14 +40,16 @@ enum Asked {
 }
 
 impl Paths {
-    /// `name` at the place of `id`. `above` is the path of the parent, when the list has one.
-    fn new(id: &str, name: &str, delimiter: Option<String>, gmail: bool) -> Result<Self> {
+    /// `name` at the place of `id`.
+    fn renamed(id: &str, name: &str, delimiter: Option<String>, gmail: bool) -> Result<Self> {
         let old = path_of(id).to_owned();
         let Some(d) = delimiter.as_deref() else {
             let new = encode_utf7(name);
             return Ok(Self {
                 old,
                 new,
+                above: String::new(),
+                name: name.to_owned(),
                 delimiter,
             });
         };
@@ -56,31 +63,62 @@ impl Paths {
         if level.contains(d) || level.is_empty() {
             return Err(new_folder::separator(d));
         }
-        let new = format!("{above}{}", encode_utf7(level));
+        let (above, new) = (above.to_owned(), format!("{above}{}", encode_utf7(level)));
         Ok(Self {
             old,
             new,
+            above,
+            name: name.to_owned(),
             delimiter,
         })
     }
 
+    /// The Folder `id` with its name after `above`, which ends with the delimiter. The name stays
+    /// as the server wrote it.
+    fn moved_to(
+        id: &str,
+        above: String,
+        delimiter: Option<String>,
+        gmail: bool,
+        listed: &[RemoteFolder],
+    ) -> Self {
+        let old = path_of(id).to_owned();
+        let level = match delimiter.as_deref() {
+            None => old.as_str(),
+            Some(d) => {
+                let mut levels = old.trim_end_matches(d).rmatch_indices(d);
+                // A label takes along what Gmail shows as its name: the levels without a label.
+                let around = levels.find(|(at, _)| !gmail || row(listed, &old[..*at]).is_some());
+                around.map_or(old.as_str(), |(at, d)| &old[at + d.len()..])
+            }
+        };
+        Self {
+            new: format!("{above}{level}"),
+            above,
+            name: shown(level),
+            delimiter,
+            old,
+        }
+    }
+
     /// The path after the rename of the Folder itself and of everything inside it.
     fn moved(&self, path: &str) -> Option<String> {
-        let rest = path.strip_prefix(&self.old)?;
+        self.replaced(path, &self.old, &self.new)
+    }
+
+    /// The path before the rename.
+    fn before(&self, path: &str) -> Option<String> {
+        self.replaced(path, &self.new, &self.old)
+    }
+
+    fn replaced(&self, path: &str, from: &str, to: &str) -> Option<String> {
+        let rest = path.strip_prefix(from)?;
         let inside = || {
             self.delimiter
                 .as_deref()
                 .is_some_and(|d| rest.starts_with(d))
         };
-        (rest.is_empty() || inside()).then(|| format!("{}{rest}", self.new))
-    }
-
-    fn back(&self) -> Self {
-        Self {
-            old: self.new.clone(),
-            new: self.old.clone(),
-            delimiter: self.delimiter.clone(),
-        }
+        (rest.is_empty() || inside()).then(|| format!("{to}{rest}"))
     }
 }
 
@@ -117,9 +155,23 @@ fn left(listed: &[RemoteFolder], at: &Paths) -> Vec<String> {
 }
 
 impl ImapSource {
-    pub(crate) async fn give_name(&self, folder: &str, name: &str) -> Result<RemoteFolder> {
+    /// The new name or the new place. An answer with the old name or the old parent says that the
+    /// server has not done all of it: the next call looks at the list and goes on.
+    pub(crate) async fn change_path(
+        &self,
+        folder: &str,
+        change: Change<'_>,
+    ) -> Result<RemoteFolder> {
         let listed = self.list_folders().await?;
-        let at = self.paths(folder, name).await?;
+        let at = self.paths(folder, change, &listed).await?;
+        // The list can show the top level as the inside of a Folder (`around`).
+        let done = |folder: RemoteFolder| match change {
+            Change::Name(_) => folder,
+            Change::Parent(asked) => RemoteFolder {
+                parent: asked.map(str::to_owned),
+                ..folder
+            },
+        };
         let Some(target) = row(&listed, &at.old) else {
             if row(&listed, &at.new).is_none() {
                 return Err(Error::NotFound(
@@ -127,7 +179,7 @@ impl ImapSource {
                 ));
             }
             // An earlier call did it, and its answer was lost.
-            return self.complete(&at, name, listed).await;
+            return self.complete(&at, listed).await.map(done);
         };
         // The first ones of a parent without mail can be on the new path already.
         let begun = |f: &RemoteFolder| {
@@ -136,12 +188,33 @@ impl ImapSource {
                 && path_of(&f.remote_id) == at.new
         };
         let others: Vec<RemoteFolder> = listed.iter().filter(|f| !begun(f)).cloned().collect();
-        new_folder::renamable(&others, &target.remote_id, name)?;
         let unfinished = || Ok(target.clone());
+        match change {
+            Change::Name(name) => {
+                new_folder::renamable(&others, &target.remote_id, name)?;
+            }
+            Change::Parent(parent) => {
+                let parent = self.around(&listed, parent, &at);
+                new_folder::movable(&others, &target.remote_id, parent)?;
+                if target.parent.as_deref() == parent {
+                    return Ok(done(target.clone()));
+                }
+                if self
+                    .folder_root
+                    .is_some_and(|root| !at.old.starts_with(root))
+                {
+                    return Err(Error::Rejected("This folder keeps its place.".into()));
+                }
+            }
+        }
         if at.old == at.new {
-            return unfinished();
+            return Ok(done(target.clone()));
         }
         self.drop_stale_subscriptions(&listed, &at).await?;
+        let refused = |e| match change {
+            Change::Name(_) => e,
+            Change::Parent(_) => new_folder::refused_place(e),
+        };
         match self.ask(&at.old, &at.new).await? {
             Asked::Done => {}
             Asked::Refused(Error::Rejected(reason))
@@ -149,10 +222,10 @@ impl ImapSource {
             {
                 log::info!("IMAP: a parent without mail keeps its name: {reason}");
                 if let Some(answer) = self.each_inside(&listed, &at).await {
-                    return answer.and_then(|()| unfinished());
+                    return answer.map_err(refused).and_then(|()| unfinished());
                 }
             }
-            Asked::Refused(e) => return Err(e),
+            Asked::Refused(e) => return Err(refused(e)),
             // Perhaps the server did it: the next call looks first.
             Asked::Unsure(e) => {
                 log::warn!("IMAP: no answer to a rename: {e}");
@@ -160,7 +233,7 @@ impl ImapSource {
             }
         }
         let answer = match self.list_folders().await {
-            Ok(listed) => self.complete(&at, name, listed).await,
+            Ok(listed) => self.complete(&at, listed).await.map(done),
             Err(e) => Err(e),
         };
         answer.or_else(|e| {
@@ -170,15 +243,15 @@ impl ImapSource {
     }
 
     /// The ids of the `stored` Folders that the server has on their new path now, each with the
-    /// new one. `folder` and `name` are the ones of the rename.
+    /// new one. `folder` and `change` are the ones of the rename or of the move.
     pub async fn moved_folders(
         &self,
         stored: &[String],
         folder: &str,
-        name: &str,
+        change: Change<'_>,
     ) -> Result<Vec<(String, String)>> {
         let listed = self.list_folders().await?;
-        let at = self.paths(folder, name).await?;
+        let at = self.paths(folder, change, &listed).await?;
         let moved = stored.iter().filter_map(|id| {
             let path = path_of(id);
             let new = at.moved(path).filter(|new| new != path)?;
@@ -201,19 +274,54 @@ impl ImapSource {
         *known = copies.map(|(id, copy)| (new(id), copy.map(new))).collect();
     }
 
-    async fn paths(&self, folder: &str, name: &str) -> Result<Paths> {
+    async fn paths(
+        &self,
+        folder: &str,
+        change: Change<'_>,
+        listed: &[RemoteFolder],
+    ) -> Result<Paths> {
         let mut slot = self.connection.lock().await;
         let mut c = self.connection(&mut slot).await?;
-        let (_, delimiter) = match c.namespaces().await {
-            Ok(namespaces) => namespaces.home(Some(path_of(folder))),
-            Err(e) => return Self::settle(&mut slot, c, Err(e)),
+        let found = async {
+            let (_, here) = c.namespaces().await?.home(Some(path_of(folder)));
+            let here = match here {
+                Some(delimiter) => Some(delimiter),
+                None => c.delimiter().await?,
+            };
+            match change {
+                Change::Name(name) => Paths::renamed(folder, name, here, self.gmail),
+                Change::Parent(parent) => {
+                    let parent = parent.map(path_of);
+                    let (above, there) = place(&mut c, parent, self.folder_root).await?;
+                    if here != there {
+                        let reason = "the delimiter there is another one";
+                        return Err(new_folder::refused_place(Error::Rejected(reason.into())));
+                    }
+                    let gmail = self.gmail;
+                    Ok(Paths::moved_to(folder, above, here, gmail, listed))
+                }
+            }
+        }
+        .await;
+        Self::settle(&mut slot, c, found)
+    }
+
+    /// The row of the list around the new path. The top level of the person can be inside one
+    /// ("INBOX.", `Folders` of Proton).
+    fn around<'a>(
+        &self,
+        listed: &'a [RemoteFolder],
+        parent: Option<&'a str>,
+        at: &Paths,
+    ) -> Option<&'a str> {
+        let path = match at.delimiter.as_deref() {
+            Some(d) => at.above.trim_end_matches(d),
+            None => at.above.as_str(),
         };
-        let delimiter = match delimiter {
-            Some(delimiter) => Ok(Some(delimiter)),
-            None => c.delimiter().await,
-        };
-        let delimiter = Self::settle(&mut slot, c, delimiter)?;
-        Paths::new(folder, name, delimiter, self.gmail)
+        let found = listed
+            .iter()
+            .find(|f| same_mailbox(path_of(&f.remote_id), path));
+        found.map(|f| f.remote_id.as_str()).or(parent)
     }
 
     /// The mailboxes of a team or of another person are not renamed one after another.
@@ -280,12 +388,7 @@ impl ImapSource {
 
     /// What can be left after the server has the new path: mailboxes that it did not take along,
     /// and the subscriptions. `listed` is from after the rename.
-    async fn complete(
-        &self,
-        at: &Paths,
-        name: &str,
-        listed: Vec<RemoteFolder>,
-    ) -> Result<RemoteFolder> {
+    async fn complete(&self, at: &Paths, listed: Vec<RemoteFolder>) -> Result<RemoteFolder> {
         for old in left(&listed, at) {
             let new = at.moved(&old).expect("it is inside");
             match self.ask(&old, &new).await? {
@@ -317,9 +420,9 @@ impl ImapSource {
             row(&mailboxes, &at.new).is_some_and(hidden)
         };
         let found = row(&listed, &at.new).cloned();
-        let found = found.unwrap_or_else(|| RemoteFolder::new(&at.new, name, None));
+        let found = found.unwrap_or_else(|| RemoteFolder::new(&at.new, &*at.name, None));
         Ok(RemoteFolder {
-            name: name.to_owned(),
+            name: at.name.clone(),
             hidden: was_hidden,
             ..found
         })
@@ -356,10 +459,9 @@ async fn move_subscriptions(
     listed: &[RemoteFolder],
     at: &Paths,
 ) -> Result<()> {
-    let back = at.back();
     for folder in listed {
         let new = path_of(&folder.remote_id);
-        let Some(old) = back.moved(new).filter(|old| old != new) else {
+        let Some(old) = at.before(new).filter(|old| old != new) else {
             continue;
         };
         if row(listed, &old).is_some() || !known.contains(&old) {

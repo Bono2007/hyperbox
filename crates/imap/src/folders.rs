@@ -179,7 +179,9 @@ fn mailbox(l: &Listed) -> RemoteFolder {
     let role = l.attributes.iter().find_map(special_use);
     let role = role.or_else(|| inbox.then_some(FolderRole::Inbox));
     let name = display_name(&l.path, l.delimiter.as_deref());
-    RemoteFolder::new(l.path.clone(), name, role)
+    let mut folder = RemoteFolder::new(l.path.clone(), name, role);
+    folder.rights.add_folder = !l.attributes.contains(&NameAttribute::NoInferiors);
+    folder
 }
 
 fn has_archive(mailboxes: &[RemoteFolder], from_server: impl Fn(&RemoteFolder) -> bool) -> bool {

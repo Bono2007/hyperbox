@@ -101,16 +101,20 @@ impl Renames {
     }
 }
 
-/// The server can have half of the rename that waits: its folder and the ones inside keep the
-/// names and the places of the store.
+/// The server can have half of the rename that waits, or of a move where the ids are paths: its
+/// folder and the ones inside keep the names and the places of the store.
 pub(crate) fn keep_places(
     s: &State,
     account: AccountId,
     stored: &[Folder],
     list: &mut Vec<RemoteFolder>,
 ) -> Result<()> {
-    let Some((root, _)) = s.queue.folder_rename(account)? else {
-        return Ok(());
+    let root = match s.queue.folder_rename(account)? {
+        Some((root, _)) => root,
+        None => match crate::folder_moves::sent_by_path(s, account)? {
+            Some(sent) => sent.remote_id,
+            None => return Ok(()),
+        },
     };
     let above = |f: &Folder| stored.iter().find(|p| Some(p.id) == f.parent);
     let is_inside =
@@ -202,6 +206,9 @@ impl Worker {
         let remote_id = self
             .db
             .call(move |s| {
+                if crate::folder_moves::is_half(s, account)? {
+                    return Err(crate::folder_moves::not_finished());
+                }
                 let folders = s.store.folders(account)?;
                 let found = folders.into_iter().find(|f| f.id == folder);
                 let found =
@@ -217,6 +224,7 @@ impl Worker {
                 self.db
                     .call(move |s| s.queue.end_folder_rename(account))
                     .await?;
+                self.signals.kick();
                 return Err(error);
             }
         };
@@ -239,7 +247,10 @@ impl Worker {
             })
             .await?;
         self.emit(Event::ThreadsChanged { account });
-        if !done {
+        if done {
+            // A move of a label waits for the end of a rename.
+            self.signals.kick();
+        } else {
             // The next sync finishes it.
             self.signals.wake.notify_one();
         }
@@ -309,6 +320,8 @@ impl Worker {
         }
         self.db
             .call(move |s| s.queue.end_folder_rename(account))
-            .await
+            .await?;
+        self.signals.kick();
+        Ok(())
     }
 }

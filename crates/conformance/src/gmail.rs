@@ -1,6 +1,7 @@
 //! A local fake Gmail API (wiremock) and a `GmailSource` on it, and a mailbox that keeps what
 //! changes do to it ([`FakeMailbox`]). No network, no real tokens.
 
+pub mod label_tree;
 mod mailbox;
 
 use std::sync::{Arc, Mutex};

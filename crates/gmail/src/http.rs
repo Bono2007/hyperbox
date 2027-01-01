@@ -209,8 +209,13 @@ impl Api {
     }
 
     /// `PATCH users/me/<path>` with a JSON body; the answer is not read.
-    pub async fn patch_unread(&self, path: &[&str], body: &impl Serialize) -> Result<()> {
-        let cost = Cost::new(quota::cost(&Method::PATCH, path, &[]), Lane::Now);
+    pub async fn patch_unread(
+        &self,
+        lane: Lane,
+        path: &[&str],
+        body: &impl Serialize,
+    ) -> Result<()> {
+        let cost = Cost::new(quota::cost(&Method::PATCH, path, &[]), lane);
         let req = self.request(Method::PATCH, path).json(body);
         self.send(req, cost, RequestKind::Normal, false, None)
             .await
