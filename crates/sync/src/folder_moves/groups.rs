@@ -331,6 +331,7 @@ impl Worker {
                 Err(Error::NotFound(_)) => continue,
                 changed => changed?,
             };
+            self.signals.kick_changes.notify_one();
             if let Some(undo) = changed.undo {
                 self.db
                     .call(move |s| s.queue.forget_folder_change(undo))
