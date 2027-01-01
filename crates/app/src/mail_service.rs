@@ -655,6 +655,7 @@ use crate::commands::{self, ThreadMark, Undo};
 use crate::large_changes::{self, LargeChanges};
 use crate::menu_actions;
 use crate::service::{Refused, Service, SyncWindow, service};
+use crate::thread_list_model::whole;
 use account_state::{Since, accounts_text, state_texts};
 
 pub struct MailServiceRust {
@@ -1401,19 +1402,8 @@ impl qobject::MailService {
             let steps = done.iter().flatten().filter_map(|changed| changed.undo);
             let steps = steps.map(Undo::from).collect();
             let undo = s.undo_log.keep(&s.engine, steps, None).await;
-            let answers = folders.iter().zip(done).map(|((account, folder), done)| {
-                let (emails, kind, reason) = match done {
-                    Ok(done) => (done.emails as i64, "", String::new()),
-                    Err(e) => {
-                        log::info!("a folder was not marked as read: {e}");
-                        let (kind, reason) = large_changes::why_not(e);
-                        (-1, kind, reason)
-                    }
-                };
-                json!({
-                    "account": account, "folder": folder, "emails": emails, "kind": kind,
-                    "reason": reason,
-                })
+            let answers = (folders.into_iter().zip(done)).map(|((account, folder), done)| {
+                whole::answer(account, folder, done.map(|done| done.emails))
             });
             let answers = QString::from(&Value::Array(answers.collect()).to_string());
             let _ = qt.queue(move |service| service.folders_read(ask, answers, undo));

@@ -12,6 +12,7 @@ import Hyperbox.Ui
 // `forever`: Delete reads "Delete forever" (the screen asks first).
 // `moveBlocked` (or `deleteBlocked`) disables the action with that reason in its tooltip;
 // `showMoveReason()` (the V key) shows it above Move at once, for duration-toast-life.
+// `blocked` disables every action with its reason; Clear and More work.
 // `compact` (a narrow window) shows the actions as icon buttons; so does a full bar that does not
 // fit its parent (a narrow reader, a large text size).
 T.Popup {
@@ -77,6 +78,7 @@ T.Popup {
     property string markLabel: qsTr("Mark as read")
     // "Star", or "Unstar" when every checked thread has a star.
     property string starLabel: qsTr("Star")
+    property string blocked
     property string moveBlocked
     property string deleteBlocked
     // The selection menu is open: More shows its active state.
@@ -96,12 +98,12 @@ T.Popup {
     // `label` on the bar, `tip` in the tooltip and for screen readers, `wide` the longer label
     // whose width the button keeps (a swap never moves a button under the pointer).
     readonly property var actions: [
-        { key: "archive", icon: outside ? "inbox" : "archive", label: outside ? qsTr("Move to Inbox") : qsTr("Archive"), kbd: Keymap.hint("mail.archive") },
-        { key: "move", icon: "move", label: qsTr("Move"), tip: qsTr("Move to folder…"), kbd: Keymap.hint("mail.move"), blocked: moveBlocked },
-        { key: "star", icon: allStarred ? "star-fill" : "star", label: starLabel, wide: qsTr("Unstar"), kbd: Keymap.hint("mail.star") },
+        { key: "archive", icon: outside ? "inbox" : "archive", label: outside ? qsTr("Move to Inbox") : qsTr("Archive"), kbd: Keymap.hint("mail.archive"), blocked },
+        { key: "move", icon: "move", label: qsTr("Move"), tip: qsTr("Move to folder…"), kbd: Keymap.hint("mail.move"), blocked: blocked || moveBlocked },
+        { key: "star", icon: allStarred ? "star-fill" : "star", label: starLabel, wide: qsTr("Unstar"), kbd: Keymap.hint("mail.star"), blocked },
         { key: "mark", icon: unreadMark ? "mark-unread" : "mark-read", label: unreadMark ? qsTr("Unread") : qsTr("Read"),
-          wide: qsTr("Unread"), tip: markLabel, kbd: Keymap.hint("mail.toggleRead") },
-        { key: "delete", icon: "trash", label: forever ? qsTr("Delete forever") : qsTr("Delete"), kbd: Keymap.hint("mail.delete"), blocked: deleteBlocked }
+          wide: qsTr("Unread"), tip: markLabel, kbd: Keymap.hint("mail.toggleRead"), blocked },
+        { key: "delete", icon: "trash", label: forever ? qsTr("Delete forever") : qsTr("Delete"), kbd: Keymap.hint("mail.delete"), blocked: blocked || deleteBlocked }
     ].filter(a => place !== "drafts" || a.key === "delete")
     // A button that goes reads its action once more.
     function actionAt(i) { return actions[i] ?? { key: "", icon: "", label: "", kbd: "" } }
@@ -112,7 +114,7 @@ T.Popup {
     // The V key on a blocked Move: its reason at once, for duration-toast-life.
     property bool moveReasonShown: false
     function showMoveReason() {
-        if (moveBlocked === "") return
+        if (blocked === "" && moveBlocked === "") return
         moveReasonShown = true
         moveReason.restart()
     }

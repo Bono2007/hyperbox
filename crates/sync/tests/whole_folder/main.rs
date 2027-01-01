@@ -1,6 +1,7 @@
 //! One change of every email of a folder, also of the ones that are not on this computer.
 
 mod deletes;
+mod lists;
 mod model;
 mod progress;
 

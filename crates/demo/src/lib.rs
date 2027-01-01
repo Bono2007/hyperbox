@@ -277,8 +277,8 @@ impl DemoSource {
     }
 
     /// The Account's demo mail, with a copy of it in the Trash and one in Spam.
-    pub fn discarded(tone: u8) -> Self {
-        let mut source = Self::repeated(tone, 3);
+    pub fn discarded(tone: u8, copies: usize) -> Self {
+        let mut source = Self::repeated(tone, copies);
         let mail = source
             .mail
             .get_mut()

@@ -47,6 +47,7 @@ pub use drafts::{DiscardedEditor, DraftLocation, EditorDraft};
 mod edits;
 mod files;
 mod finished;
+mod folder_list;
 mod folder_moves;
 mod hidden_changes;
 mod invitations;
@@ -87,6 +88,7 @@ mod sent_elsewhere;
 mod syncing;
 mod watching;
 mod whole_folder;
+pub use folder_list::FolderList;
 pub use whole_folder::removing::FolderContents;
 pub use whole_folder::{FolderChange, FolderChangeId, FolderChanged};
 
@@ -1324,17 +1326,73 @@ impl Engine {
         unread_only: bool,
         change: FolderChange,
     ) -> Result<FolderChanged> {
+        let scope = match unread_only {
+            true => folder_list::Scope::Unread,
+            false => folder_list::Scope::All,
+        };
+        self.change_scope(account, folder, scope, change).await
+    }
+
+    async fn change_scope(
+        &self,
+        account: AccountId,
+        folder: FolderId,
+        scope: folder_list::Scope,
+        change: FolderChange,
+    ) -> Result<FolderChanged> {
         let worker = self.worker(account)?;
-        let (changed, ended) = worker.change_folder(folder, unread_only, change).await?;
+        let (changed, ended) = worker.change_folder(folder, scope, change).await?;
         self.changed(account);
         self.dismiss_reminders(ended).await?;
         Ok(changed)
     }
 
+    /// Every email that the Folder has now, also the ones that are not on this computer, to change
+    /// them later as one selection. Changes nothing, and mail that comes later is not in it.
+    pub async fn list_folder(&self, account: AccountId, folder: FolderId) -> Result<FolderList> {
+        self.worker(account)?.list_folder(folder).await
+    }
+
+    /// [`Engine::change_folder`] for the emails of `list`, without these Threads. An email that
+    /// left the Folder since the list stays as it is.
+    pub async fn change_listed(
+        &self,
+        list: Arc<FolderList>,
+        without: Vec<ThreadId>,
+        change: FolderChange,
+    ) -> Result<FolderChanged> {
+        let (account, folder) = (list.account(), list.folder());
+        let scope = folder_list::Scope::Listed(list, without);
+        self.change_scope(account, folder, scope, change).await
+    }
+
+    /// [`Engine::count_deletable`] for the emails that [`Engine::change_listed`] takes.
+    pub async fn count_listed(
+        &self,
+        list: Arc<FolderList>,
+        without: Vec<ThreadId>,
+    ) -> Result<usize> {
+        let (account, folder) = (list.account(), list.folder());
+        let scope = folder_list::Scope::Listed(list, without);
+        self.worker(account)?.count_deletable(folder, scope).await
+    }
+
+    /// For each of these Threads the number of its emails that are in `list`: with the mail that
+    /// came to this computer after the list.
+    pub async fn listed(
+        &self,
+        list: Arc<FolderList>,
+        threads: Vec<ThreadId>,
+    ) -> Result<Vec<(ThreadId, usize)>> {
+        let read = move |s: &dyn Store| list.count(s, &threads);
+        self.inner.db.read(read).await
+    }
+
     /// How many emails [`FolderChange::DeleteForever`] would take from this Folder now: the server
     /// says it, so the ones that are not on this computer count. Changes nothing.
     pub async fn count_deletable(&self, account: AccountId, folder: FolderId) -> Result<usize> {
-        self.worker(account)?.count_deletable(folder).await
+        let all = folder_list::Scope::All;
+        self.worker(account)?.count_deletable(folder, all).await
     }
 
     /// What is in a Folder inside Trash now, on the server, with the Folders inside it. An error

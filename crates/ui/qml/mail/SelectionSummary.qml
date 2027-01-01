@@ -5,7 +5,8 @@ import Hyperbox.Ui
 // The reader while threads are checked (ActionBar README, "SelectionSummary"): a deck of up to
 // three cards, the count and one line that names the senders and accounts. It holds no actions.
 //     SelectionSummary { count: 3; items: [{ from: "Linear", subject: "…", tone: 2 }, …]; detail: "…" }
-// `drafts`: the checked rows are drafts, not threads.
+// `drafts`: the checked rows are drafts, not threads. `emails`: the count is of emails (a whole
+// folder whose threads nobody counted).
 // `items` ({ id, from, subject, tone }): the last checked thread first; that card is on top.
 ColumnLayout {
     id: root
@@ -14,6 +15,7 @@ ColumnLayout {
     property var items: []
     property string detail
     property bool drafts: false
+    property bool emails: false
 
     // .hb-selsum: width 360px, gap 6px, centered.
     implicitWidth: 360
@@ -100,6 +102,8 @@ ColumnLayout {
         font.features: { "tnum": 1 }
         text: root.drafts ? (root.count === 1 ? qsTr("1 draft selected")
                 : qsTr("%1 drafts selected").arg(root.count.toLocaleString(Format.locale, "f", 0)))
+            : root.emails ? (root.count === 1 ? qsTr("1 email selected")
+                : qsTr("%1 emails selected").arg(root.count.toLocaleString(Format.locale, "f", 0)))
             : root.count === 1 ? qsTr("1 thread selected")
             : qsTr("%1 threads selected").arg(root.count.toLocaleString(Format.locale, "f", 0))
     }

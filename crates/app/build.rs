@@ -100,6 +100,8 @@ fn main() {
                     "qml/FolderEmptying.qml",
                     "qml/EmptyFolderBar.qml",
                     "qml/FolderReading.qml",
+                    "qml/WholeSelection.qml",
+                    "qml/SelectAllOffer.qml",
                     "qml/FolderRenaming.qml",
                     "qml/FolderDeleting.qml",
                     "qml/FolderRemoving.qml",

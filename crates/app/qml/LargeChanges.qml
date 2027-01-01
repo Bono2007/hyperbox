@@ -113,6 +113,72 @@ Item {
             entry: (done, of) => qsTr("Mark as read: %1 of %2").arg(done).arg(of),
             entryCounts: done => qsTr("Mark as read: %1 done").arg(done),
             entryEnded: n => qsTr("Marked as read: %1").arg(number(n))
+        },
+        unread: {
+            runs: n => n === 1 ? qsTr("Marking 1 email as unread…") : qsTr("Marking %1 emails as unread…").arg(number(n)),
+            runsIn: (n, name) => n === 1 ? qsTr("Marking 1 email as unread in %1…").arg(name) : both(qsTr("Marking %1 emails as unread in %2…"), number(n), name),
+            counts: () => qsTr("Marking emails as unread…"),
+            countsIn: name => qsTr("Marking emails as unread in %1…").arg(name),
+            left: n => n === 1 ? qsTr("1 email left to mark as unread") : qsTr("%1 emails left to mark as unread").arg(number(n)),
+            ended: n => n === 1 ? qsTr("Marked 1 email as unread") : qsTr("Marked %1 emails as unread").arg(number(n)),
+            entry: (done, of) => qsTr("Mark as unread: %1 of %2").arg(done).arg(of),
+            entryCounts: done => qsTr("Mark as unread: %1 done").arg(done),
+            entryEnded: n => qsTr("Marked as unread: %1").arg(number(n))
+        },
+        star: {
+            runs: n => n === 1 ? qsTr("Starring 1 email…") : qsTr("Starring %1 emails…").arg(number(n)),
+            runsIn: (n, name) => n === 1 ? qsTr("Starring 1 email in %1…").arg(name) : both(qsTr("Starring %1 emails in %2…"), number(n), name),
+            counts: () => qsTr("Starring emails…"),
+            countsIn: name => qsTr("Starring emails in %1…").arg(name),
+            left: n => n === 1 ? qsTr("1 email left to star") : qsTr("%1 emails left to star").arg(number(n)),
+            ended: n => n === 1 ? qsTr("Starred 1 email") : qsTr("Starred %1 emails").arg(number(n)),
+            entry: (done, of) => qsTr("Star: %1 of %2").arg(done).arg(of),
+            entryCounts: done => qsTr("Star: %1 done").arg(done),
+            entryEnded: n => qsTr("Starred: %1").arg(number(n))
+        },
+        unstar: {
+            runs: n => n === 1 ? qsTr("Unstarring 1 email…") : qsTr("Unstarring %1 emails…").arg(number(n)),
+            runsIn: (n, name) => n === 1 ? qsTr("Unstarring 1 email in %1…").arg(name) : both(qsTr("Unstarring %1 emails in %2…"), number(n), name),
+            counts: () => qsTr("Unstarring emails…"),
+            countsIn: name => qsTr("Unstarring emails in %1…").arg(name),
+            left: n => n === 1 ? qsTr("1 email left to unstar") : qsTr("%1 emails left to unstar").arg(number(n)),
+            ended: n => n === 1 ? qsTr("Unstarred 1 email") : qsTr("Unstarred %1 emails").arg(number(n)),
+            entry: (done, of) => qsTr("Unstar: %1 of %2").arg(done).arg(of),
+            entryCounts: done => qsTr("Unstar: %1 done").arg(done),
+            entryEnded: n => qsTr("Unstarred: %1").arg(number(n))
+        },
+        move: {
+            runs: n => n === 1 ? qsTr("Moving 1 email…") : qsTr("Moving %1 emails…").arg(number(n)),
+            runsIn: (n, name) => n === 1 ? qsTr("Moving 1 email from %1…").arg(name) : both(qsTr("Moving %1 emails from %2…"), number(n), name),
+            counts: () => qsTr("Moving emails…"),
+            countsIn: name => qsTr("Moving emails from %1…").arg(name),
+            left: n => n === 1 ? qsTr("1 email left to move") : qsTr("%1 emails left to move").arg(number(n)),
+            ended: n => n === 1 ? qsTr("Moved 1 email") : qsTr("Moved %1 emails").arg(number(n)),
+            entry: (done, of) => qsTr("Move: %1 of %2").arg(done).arg(of),
+            entryCounts: done => qsTr("Move: %1 done").arg(done),
+            entryEnded: n => qsTr("Moved: %1").arg(number(n))
+        },
+        archive: {
+            runs: n => n === 1 ? qsTr("Archiving 1 email…") : qsTr("Archiving %1 emails…").arg(number(n)),
+            runsIn: (n, name) => n === 1 ? qsTr("Archiving 1 email from %1…").arg(name) : both(qsTr("Archiving %1 emails from %2…"), number(n), name),
+            counts: () => qsTr("Archiving emails…"),
+            countsIn: name => qsTr("Archiving emails from %1…").arg(name),
+            left: n => n === 1 ? qsTr("1 email left to archive") : qsTr("%1 emails left to archive").arg(number(n)),
+            ended: n => n === 1 ? qsTr("Archived 1 email") : qsTr("Archived %1 emails").arg(number(n)),
+            entry: (done, of) => qsTr("Archive: %1 of %2").arg(done).arg(of),
+            entryCounts: done => qsTr("Archive: %1 done").arg(done),
+            entryEnded: n => qsTr("Archived: %1").arg(number(n))
+        },
+        trash: {
+            runs: n => n === 1 ? qsTr("Moving 1 email to Trash…") : qsTr("Moving %1 emails to Trash…").arg(number(n)),
+            runsIn: (n, name) => n === 1 ? qsTr("Moving 1 email to Trash from %1…").arg(name) : both(qsTr("Moving %1 emails to Trash from %2…"), number(n), name),
+            counts: () => qsTr("Moving emails to Trash…"),
+            countsIn: name => qsTr("Moving emails to Trash from %1…").arg(name),
+            left: n => n === 1 ? qsTr("1 email left to move to Trash") : qsTr("%1 emails left to move to Trash").arg(number(n)),
+            ended: n => n === 1 ? qsTr("Moved 1 email to Trash") : qsTr("Moved %1 emails to Trash").arg(number(n)),
+            entry: (done, of) => qsTr("Move to Trash: %1 of %2").arg(done).arg(of),
+            entryCounts: done => qsTr("Move to Trash: %1 done").arg(done),
+            entryEnded: n => qsTr("Moved to Trash: %1").arg(number(n))
         }
     })
     readonly property var pauses: ({

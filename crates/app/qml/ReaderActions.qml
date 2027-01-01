@@ -24,6 +24,12 @@ Item {
     readonly property real outlinedThread: menu.visible && !messageTarget && !fromBar && menuDraft === "" ? menuThread : -1
     // The checked threads, in check order (ThreadListModel selection).
     readonly property var selected: shell.selection.ids ?? []
+    // A whole folder is selected (WholeSelection.qml): `selected` has only some of its threads.
+    readonly property var wholeSelection: windowed ? null : shell.wholeSelection
+    readonly property var whole: wholeSelection?.whole ?? null
+    // The open menu, the picker and their action are for the whole folder.
+    property bool forWhole: false
+    function inSelection(id) { return whole ? shell.threads.isChecked(id) : selected.includes(id) }
     // The checked drafts are what the keys, the palette and the bar act on. A draft is not a
     // thread: only Delete, which discards them, and Clear selection apply.
     readonly property bool onDrafts: inDrafts && shell.selecting && !shell.readerPaged
@@ -161,6 +167,42 @@ Item {
         if (gone) entries.push(gone)
         return entries
     }
+    // The menu of a whole folder: `c` is what is true of the loaded threads, and so are the marks. The
+    // server has one folder for all of the mail, so it says what Archive does.
+    function wholeItems(c) {
+        const off = wholeSelection.blocked, gone = deletion(c)
+        const entries = [{title: qsTr("%1 selected").arg(whole.count.toLocaleString(Format.locale, "f", 0))}]
+        entries.push(shell.mailbox === "inbox" && shell.folderId < 0
+            ? action("archive", qsTr("Archive"), "archive", Keymap.hint("mail.archive"), off || archiveReason(c))
+            : action("inbox", qsTr("Move to Inbox"), "inbox", Keymap.hint("mail.archive"), off || (c.inboxId < 0 ? qsTr("This account has no Inbox folder.") : "")))
+        entries.push(action("move", qsTr("Move to folder…"), "move", Keymap.hint("mail.move"),
+                            off || (whole.accounts.length > 1 ? qsTr("Pick threads from one account to move them.") : "")))
+        if (c.canAdd) entries.push(action("add", qsTr("Add to folder…"), "plus", "", qsTr("Pick threads in view to add them to a folder.")))
+        entries.push(shell.selection.starred ? action("unstar", qsTr("Unstar"), "star-fill", Keymap.hint("mail.star"), off)
+                                             : action("star", qsTr("Star"), "star", Keymap.hint("mail.star"), off))
+        entries.push(shell.selection.unread ? action("read", qsTr("Mark as read"), "mark-read", Keymap.hint("mail.toggleRead"), off)
+                                            : action("unread", qsTr("Mark as unread"), "mark-unread", Keymap.hint("mail.toggleRead"), off))
+        if (shell.canSelectUnread) entries.push(action("selectUnread", qsTr("Select unread"), "check-square"))
+        entries.push(action("clear", qsTr("Clear selection"), "x", "Esc"))
+        if (gone) entries.push({separator:true}, Object.assign(gone, { reason: off || gone.reason }))
+        return entries
+    }
+    // A label stays on mail that moves, and some servers keep sent mail in Sent: those rows go only
+    // when the store has the move.
+    function moveWhole(c, folder, name, picked) {
+        const stays = shell.mailbox === "sent" || c.folders.some(f => f.label && f.id === shell.folderId)
+        wholeSelection.run("move", { folder, name, stays, picked })
+    }
+    function runWhole(id, c, via) {
+        if (["read", "unread"].includes(id) && inSelection(shell.currentThread)) shell.stopAutoRead(shell.currentThread)
+        switch (id) {
+        case "inbox": moveWhole(c, c.inboxId, qsTr("Inbox"), false); return
+        case "move": picker.show([], c, true, [wholeSelection.row.reads.folders[0]], shell.recentFolders.of(c.accountId)); return
+        case "delete": wholeSelection.run("trash"); return
+        case "deleteForever": wholeSelection.askForever(via); return
+        default: wholeSelection.run(id)
+        }
+    }
     // The menu of the checked drafts, and of one draft's row.
     function draftSelectionItems(open = false) {
         const n = shell.checks.checkedCount
@@ -180,6 +222,7 @@ Item {
         messageTarget = null
         targets = []
         many = null
+        forWhole = false
         menuDraft = key
         fromBar = via === "selection_bar"
         menuVia = via
@@ -243,11 +286,12 @@ Item {
             return
         }
         if (id < 0) return
-        const ids = !alone && (bulk || selected.includes(id)) ? selected.slice() : [id]
+        const checked = !alone && (bulk || inSelection(id))
+        const ids = checked ? selected.slice() : [id]
         // A selection is one question, whatever its size.
         const question = ids.length > 1 ? MailService.requestSelectionMenu(JSON.stringify(ids)) : -1
         pending = { id, ids, question, kind, point: anchor ? anchor.mapToItem(actions, x, y) : Qt.point(0, 0),
-                    keyboard, command, above, via, alone }
+                    keyboard, command, above, via, alone, checked, whole: checked && whole !== null }
         if (question < 0) MailService.requestThreadMenu(ids[0])
     }
     function showThread(id, anchor, x, y, keyboard, via = "context_menu") {
@@ -306,8 +350,9 @@ Item {
     // The answer to a question of request(): `c` is null when the threads are gone.
     function answer(req, c, selection) {
         pending = null
-        if (!c) return
-        const items = threadItems(c, c.count, !req.alone && (selection !== null || selected.includes(req.id)))
+        // The person cleared the selection, or selected the whole folder, after the question.
+        if (!c || req.checked && req.whole !== (whole !== null)) return
+        const items = req.whole ? wholeItems(c) : threadItems(c, c.count, !req.alone && (selection !== null || selected.includes(req.id)))
         if (req.kind === "palette") {
             paletteItems = items.filter(item => item.id && !item.reason && item.id !== "openWindow")
             return
@@ -316,6 +361,7 @@ Item {
         menuDraft = ""
         targets = selection ? [] : [c]
         many = selection
+        forWhole = req.whole
         alone = req.alone
         if (req.kind === "menu") {
             menuThread = req.id
@@ -344,6 +390,7 @@ Item {
         messageThread = shell.currentThread
         targets = []
         many = null
+        forWhole = false
         show(pageItems(page).concat(messageItems(m)), anchor.mapToItem(actions, x, y), keyboard)
     }
     function show(items, point, keyboard, above = false) {
@@ -428,6 +475,10 @@ Item {
     function run(id, via = "context_menu") {
         const m = messageTarget, c = many ? many.facts : targets[0], ids = many ? many.ids : targets.map(row => row.id)
         if (m && messageThread !== shell.currentThread) return
+        if (forWhole && !["clear", "selectUnread"].includes(id)) {
+            if (features[id]) Analytics.count(features[id], via)
+            return runWhole(id, c, via)
+        }
         // An action uses the thread; a menu that closes with no choice does not.
         if (m || ids.includes(shell.currentThread)) shell.readerUsed()
         if (features[id]) Analytics.count(features[id], via)
@@ -582,6 +633,7 @@ Item {
         onShortcutsRequested: { close(); shell.openShortcutSheet("palette") }
         creation: shell.folderCreation ?? null
         onChosen: (folder, name) => {
+            if (actions.forWhole) return actions.moveWhole(facts, folder, name, true)
             const picked = facts.accountId
             if (adding) {
                 actions.file(rows.map(c => c.id), picked, folder, name, true)

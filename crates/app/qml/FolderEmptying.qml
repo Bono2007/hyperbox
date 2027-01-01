@@ -187,6 +187,7 @@ Item {
         shell.compose.showToast({ message, tone: "error", action: qsTr("Try again") }, () => open(job.account, job.row, "button"))
     }
     function ended(change) {
+        if (shell.wholeSelection.claims(change)) return
         const row = change.kind === "delete" ? changes.rowOf(change.account, change.folder) : null
         if (!row?.empties) return
         const job = { account: change.account, folder: change.folder, row }

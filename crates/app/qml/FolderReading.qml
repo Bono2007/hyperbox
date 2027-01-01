@@ -115,7 +115,7 @@ Item {
     }
     // The end of a change: what the server did not take is unread again.
     function ended(change) {
-        if (change.kind !== "read" || change.refused === 0) return
+        if (change.kind !== "read" || change.refused === 0 || shell.wholeSelection.claims(change)) return
         const provider = accountOf(change.account)?.provider ?? "", row = changes.rowOf(change.account, change.folder)
         says(change.refused === 1 ? qsTr("%1 did not mark 1 email as read").arg(provider)
             : changes.both(qsTr("%1 did not mark %2 emails as read"), provider, changes.number(change.refused)),

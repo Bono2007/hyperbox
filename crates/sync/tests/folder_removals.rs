@@ -650,3 +650,42 @@ async fn emails_inside_trash_go_for_good_and_empty_trash_keeps_them() {
         assert_eq!(t.fake.script().applied.iter().filter(deletes).count(), 2);
     }
 }
+
+/// A selected whole folder follows the same rule: out of Trash goes only what is in Trash itself,
+/// and an email in two folders inside Trash stays.
+#[tokio::test(start_paused = true)]
+async fn a_selected_folder_takes_only_what_a_delete_takes_out_of_it() {
+    let at = |n, folders: &[&str]| new(n, folders, Flags::default(), None);
+    let fake = Fake::new(folders());
+    let here = vec![
+        at(2, &["Trash"]),
+        at(12, &["old"]),
+        at(13, &["old", "more"]),
+        at(14, &["old", "Trash"]),
+    ];
+    fake.page(here, "c1", false);
+    fake.seed(&[
+        at(51, &["old"]),
+        at(52, &["old", "more"]),
+        at(53, &["old", "Trash"]),
+    ]);
+    fake.script().groups = true;
+    let t = setup(fastmail_account(), fake).await;
+    t.start();
+    run_for(1).await;
+
+    for (name, takes) in [("old", ["m12", "m51"].as_slice()), ("Trash", &["m2"])] {
+        let folder = t.folder_id(name).await;
+        let list = Arc::new(t.engine.list_folder(t.account, folder).await.unwrap());
+        let change = hyperbox_sync::FolderChange::DeleteForever;
+        let counted = t.engine.count_listed(list.clone(), Vec::new()).await;
+        let changed = t.engine.change_listed(list, Vec::new(), change).await;
+        // 14 and 53 go out of Trash and stay in "Old".
+        let both = if name == "Trash" { 2 } else { 0 };
+        assert_eq!(counted, Ok(takes.len() + both), "{name}");
+        assert_eq!(changed.unwrap().emails, takes.len() + both, "{name}");
+        run_for(5).await;
+        assert!(takes.iter().all(|id| !emails(&t).contains(&id.to_string())));
+    }
+    assert_eq!(emails(&t), ["m13", "m14", "m52", "m53"]);
+}

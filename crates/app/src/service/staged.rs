@@ -82,8 +82,10 @@ pub enum Stage {
     FolderClosed,
     /// Each folder has old, unread mail that is only on the server, and large changes are slow.
     /// `refuses`: the server does not delete the mail that is on this computer, or mark it as read.
+    /// `more`: this computer has more threads, and the list of no folder comes to its end.
     OldMail {
         refuses: bool,
+        more: bool,
     },
     Older(OlderEnd),
     Body(BodyEnd),
@@ -342,8 +344,18 @@ impl Stage {
             "folders" => Some(Stage::Folders),
             "slow-files" => Some(Stage::SlowFiles),
             "folder-closed" => Some(Stage::FolderClosed),
-            "old-mail" => Some(Stage::OldMail { refuses: false }),
-            "old-mail-refused" => Some(Stage::OldMail { refuses: true }),
+            "old-mail" => Some(Stage::OldMail {
+                refuses: false,
+                more: false,
+            }),
+            "old-mail-more" => Some(Stage::OldMail {
+                refuses: false,
+                more: true,
+            }),
+            "old-mail-refused" => Some(Stage::OldMail {
+                refuses: true,
+                more: false,
+            }),
             "body-slow" => Some(Stage::Body(BodyEnd::Slow)),
             "body-offline" => Some(Stage::Body(BodyEnd::Offline)),
             "body-failed" => Some(Stage::Body(BodyEnd::Failed)),
@@ -429,11 +441,16 @@ pub struct Staged {
     brought: Mutex<Brought>,
     /// The old emails of an `old-mail` stage that became read.
     read: Mutex<HashSet<String>>,
+    /// Where the old emails are that left the folder of their id.
+    places: Mutex<BTreeMap<String, Vec<String>>>,
 }
 
 /// The emails of a folder in the `old-mail` stages that no sync brings, and how their ids start.
 const OLD_MAIL: usize = 4_800;
 const OLD: &str = "demo-old-";
+/// The list asks for this many emails at a time. The engine asks for more when it looks for the
+/// emails of a thread in a whole folder, and that look comes to the end of the folder.
+const LIST_PAGE: usize = 50;
 
 /// What the syncs of a `send-copy` stage brought.
 #[derive(Default)]
@@ -451,7 +468,7 @@ impl Staged {
             Stage::Paged => DemoSource::repeated(tone, 10),
             Stage::Folders | Stage::Search => DemoSource::repeated(tone, 2),
             Stage::Older(_) => DemoSource::repeated(tone, 8),
-            Stage::OldMail { .. } => DemoSource::discarded(tone),
+            Stage::OldMail { more, .. } => DemoSource::discarded(tone, if more { 11 } else { 3 }),
             Stage::Proton if tone == Fix::Bridge.tone() => DemoSource::bridge(),
             _ => DemoSource::new(tone),
         };
@@ -472,7 +489,28 @@ impl Staged {
             online: AtomicBool::new(false),
             brought: Mutex::default(),
             read: Mutex::default(),
+            places: Mutex::default(),
         }
+    }
+
+    /// An old email of an `old-mail` stage left folders or came into others.
+    fn move_old(&self, action: &Action) {
+        let (id, add, remove) = match action {
+            Action::Move {
+                remote_id,
+                add,
+                remove,
+            } => (remote_id, add.clone(), Some(remove)),
+            Action::Trash { remote_id } => (remote_id, vec!["TRASH".into()], None),
+            _ => return,
+        };
+        let Some((home, _)) = id.strip_prefix(OLD).and_then(|id| id.rsplit_once('-')) else {
+            return;
+        };
+        let mut places = self.places.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = (places.entry(id.clone())).or_insert_with(|| vec![home.into()]);
+        now.retain(|f| remove.is_some_and(|gone| !gone.contains(f)) && !add.contains(f));
+        now.extend(add);
     }
 
     /// The server does not open this folder now (`folder-closed`).
@@ -574,8 +612,13 @@ impl MailSource for Staged {
                 let gone = self.demo.deleted();
                 let old = (0..OLD_MAIL).map(|n| format!("{OLD}{folder}-{n}"));
                 let read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
+                let places = self.places.lock().unwrap_or_else(PoisonError::into_inner);
                 let left = |id: &String| !(gone.contains(id) || unread_only && read.contains(id));
-                ids.extend(old.filter(left));
+                ids.extend(old.filter(|id| !places.contains_key(id)).filter(left));
+                let moved = places
+                    .iter()
+                    .filter(|(_, at)| at.iter().any(|f| f == folder));
+                ids.extend(moved.map(|(id, _)| id.clone()).filter(left));
             }
             Ok(ids)
         })
@@ -729,6 +772,12 @@ impl MailSource for Staged {
                     tokio::time::sleep(SLOW).await;
                     return Err(end.error());
                 }
+                Stage::OldMail { more: true, .. } if from.is_some() && limit <= LIST_PAGE => {
+                    return Err(Error::Server {
+                        message: "demo: no older mail".into(),
+                        retry_after: None,
+                    });
+                }
                 Stage::Older(_) if from.is_some() => {
                     // Long enough for the skeleton rows (delay-skeleton) to show.
                     tokio::time::sleep(SLOW).await
@@ -744,6 +793,8 @@ impl MailSource for Staged {
                 _ => {}
             }
             let mut page = self.demo.folder_page(folder, from, limit).await?;
+            page.more |=
+                matches!(self.stage, Stage::OldMail { more: true, .. }) && limit <= LIST_PAGE;
             if self.stage == Stage::Search {
                 page.changes
                     .retain(|c| !matches!(c, Change::New(m) if m.remote_id.ends_with("-c1")));
@@ -938,13 +989,14 @@ impl MailSource for Staged {
         actions: &'a [Action],
         priority: Priority,
     ) -> BoxFuture<'a, Vec<Result<Applied>>> {
-        let Stage::OldMail { refuses } = self.stage else {
+        let Stage::OldMail { refuses, .. } = self.stage else {
             return self.demo.apply_all(actions, priority);
         };
         Box::pin(async move {
             tokio::time::sleep(Duration::from_millis(500)).await;
             let mut ends = Vec::with_capacity(actions.len());
             for action in actions {
+                self.move_old(action);
                 let here = |id: &str| !id.starts_with(OLD);
                 let refused = match action {
                     Action::Delete { remote_id } => here(remote_id),
@@ -1075,8 +1127,27 @@ mod tests {
             ("fastmail", Stage::Fastmail),
             ("proton", Stage::Proton),
             ("folder-closed", Stage::FolderClosed),
-            ("old-mail", Stage::OldMail { refuses: false }),
-            ("old-mail-refused", Stage::OldMail { refuses: true }),
+            (
+                "old-mail",
+                Stage::OldMail {
+                    refuses: false,
+                    more: false,
+                },
+            ),
+            (
+                "old-mail-more",
+                Stage::OldMail {
+                    refuses: false,
+                    more: true,
+                },
+            ),
+            (
+                "old-mail-refused",
+                Stage::OldMail {
+                    refuses: true,
+                    more: false,
+                },
+            ),
             ("send-slow", Stage::Send(SendEnd::Slow)),
             ("send-reject", Stage::Send(SendEnd::Reject)),
             ("send-signin", Stage::Send(SendEnd::SignIn)),

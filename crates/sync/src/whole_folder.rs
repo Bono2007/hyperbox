@@ -39,6 +39,7 @@ use crate::account::Worker;
 use crate::db::State;
 use crate::delta::{self, Places};
 use crate::edits::Intent;
+use crate::folder_list::{Chosen, Scope};
 use crate::local::{self, Mailbox, Step};
 use crate::progress;
 use crate::queue::{Db, Queue, json, parse};
@@ -60,8 +61,8 @@ CREATE TABLE folder_change_items (
 /// Ids that one use of the store or the queue looks at: every Account waits for it.
 const IDS: usize = 1000;
 /// Threads that one use of the store loads, with their text.
-const THREADS: usize = 200;
-/// Messages in one page of [`Worker::states`].
+pub(crate) const THREADS: usize = 200;
+/// Messages in one page of [`Worker::each_page`].
 const PAGE: usize = 200;
 
 /// What [`crate::Engine::change_folder`] does with every Message of the Folder.
@@ -163,15 +164,15 @@ enum Act {
     Delete,
 }
 
-struct Rules {
-    mailbox: Mailbox,
-    from: Folder,
+pub(crate) struct Rules {
+    pub(crate) mailbox: Mailbox,
+    pub(crate) from: Folder,
     unread_only: bool,
     act: Act,
 }
 
 impl Rules {
-    fn new(
+    pub(crate) fn new(
         mailbox: Mailbox,
         from: FolderId,
         unread_only: bool,
@@ -310,7 +311,7 @@ impl Rules {
     }
 
     /// The Message is in the Folder, as the person sees it now.
-    fn takes(&self, m: &MessageMeta) -> bool {
+    pub(crate) fn takes(&self, m: &MessageMeta) -> bool {
         self.lists(&m.folders) && !(self.unread_only && m.flags.seen)
     }
 
@@ -361,7 +362,7 @@ impl Mailbox {
 /// What the server says of the Messages that the store does not have, beside the list of the
 /// Folder: enough to know what the change alters, and to give it back.
 #[derive(Default)]
-struct Facts {
+pub(crate) struct Facts {
     /// The Messages that are not in the list, but a waiting change puts them there
     /// ([`Worker::waiting`]), with their Folders on the server.
     waiting: HashMap<String, Vec<FolderId>>,
@@ -475,10 +476,11 @@ impl Worker {
     pub(crate) async fn change_folder(
         &self,
         folder: FolderId,
-        unread_only: bool,
+        scope: Scope,
         change: FolderChange,
     ) -> Result<(FolderChanged, Vec<ThreadId>)> {
         let account = self.account;
+        let unread_only = matches!(scope, Scope::Unread);
         // Until the jobs are in the queue: no page and no job comes between the list and them.
         let _reads = self.foreground_gate().await?;
         let _changes = self.changes_too().await;
@@ -494,14 +496,18 @@ impl Worker {
         let only_unread = unread_only || to_read == Some(true);
         let rules = Arc::new(rules);
         let (stored, others, facts) = self.seen(&rules, only_unread).await?;
+        let (chosen, others) = self.chosen(&rules, scope, others).await?;
         if matches!(rules.act, Act::Delete) {
-            let (chosen, others) = self.to_delete(rules, stored, others, facts).await?;
+            let (chosen, others) = self.to_delete(rules, chosen, stored, others, facts).await?;
             return Ok((self.delete_all(folder, chosen, others).await?, Vec::new()));
         }
 
         let rule = Arc::clone(&rules);
         let ends = matches!(rules.act, Act::Archive { .. } | Act::Trash);
-        let plan = move |thread, m: &MessageMeta| rule.change(m, false).map(|p| (thread, p));
+        let plan = move |thread, m: &MessageMeta| {
+            let planned = (chosen.has(thread, m)).then(|| rule.change(m, false));
+            planned.flatten().map(|p| (thread, p))
+        };
         let (threads, mut plan): (Vec<ThreadId>, Vec<Planned>) =
             self.each_stored(stored, plan).await?.into_iter().unzip();
         let rule = Arc::clone(&rules);
@@ -525,7 +531,7 @@ impl Worker {
     }
 
     /// [`crate::Engine::count_deletable`].
-    pub(crate) async fn count_deletable(&self, folder: FolderId) -> Result<usize> {
+    pub(crate) async fn count_deletable(&self, folder: FolderId, scope: Scope) -> Result<usize> {
         let account = self.account;
         // A delete that ends between the list and the store is in neither, and would count.
         let _reads = self.foreground_gate().await?;
@@ -538,7 +544,8 @@ impl Worker {
         self.reachable("Sign in to refresh this folder.")?;
         let rules = Arc::new(rules);
         let (stored, others, facts) = self.seen(&rules, false).await?;
-        let (chosen, others) = self.to_delete(rules, stored, others, facts).await?;
+        let (chosen, others) = self.chosen(&rules, scope, others).await?;
+        let (chosen, others) = self.to_delete(rules, chosen, stored, others, facts).await?;
         Ok(chosen.len() + others.len())
     }
 
@@ -662,7 +669,7 @@ impl Worker {
 
     /// The emails of the Folder now, on the server and in the waiting jobs: the ids that the store
     /// has, the others, and what is known about those.
-    async fn seen(
+    pub(crate) async fn seen(
         &self,
         rules: &Arc<Rules>,
         only_unread: bool,
@@ -692,6 +699,7 @@ impl Worker {
     async fn to_delete(
         &self,
         rules: Arc<Rules>,
+        chosen: Chosen,
         stored: Vec<String>,
         others: Vec<String>,
         facts: Facts,
@@ -703,7 +711,8 @@ impl Worker {
             move |m: &MessageMeta| rule.takes(m) && places.deletes_from(&m.folders, &rule.from)
         };
         let goes_out = goes(&rules);
-        let chosen = move |_, m: &MessageMeta| goes_out(m).then_some(m.id);
+        let chosen =
+            move |thread, m: &MessageMeta| (chosen.has(thread, m) && goes_out(m)).then_some(m.id);
         let chosen = self.each_stored(stored, chosen).await?;
         let goes_out = goes(&rules);
         let deletes = move |m: &MessageMeta, on_server| {
@@ -745,7 +754,7 @@ impl Worker {
     }
 
     /// What `f` makes of each of these stored Messages.
-    async fn each_stored<T: Send + 'static>(
+    pub(crate) async fn each_stored<T: Send + 'static>(
         &self,
         ids: Vec<String>,
         f: impl Fn(ThreadId, &MessageMeta) -> Option<T> + Send + Sync + 'static,
@@ -782,7 +791,7 @@ impl Worker {
     /// What `f` makes of each of these Messages of the list, which the store does not have, as the
     /// person sees it now, and of the Folders where the server has it. One that the person deleted
     /// for good is left out.
-    async fn each_absent<T: Send + 'static>(
+    pub(crate) async fn each_absent<T: Send + 'static>(
         &self,
         ids: Vec<String>,
         facts: Facts,
@@ -942,6 +951,11 @@ impl Worker {
                 others.extend(inbox);
                 others.extend(to.as_ref().filter(|f| !is_all(f)));
             }
+            // An email of a Folder inside Trash stays when it is in Trash or in another one there.
+            Act::Delete if semantics.many_folders && !local::holds_deleted(&rules.from) => {
+                let places = rules.mailbox.places();
+                others.extend(rules.mailbox.folders.iter().filter(|f| places.is_bin(f)));
+            }
             Act::Move { .. } | Act::Archive { .. } | Act::Trash | Act::Delete => {}
         }
         if let Some(unread) = &mut facts.unread {
@@ -965,11 +979,36 @@ impl Worker {
         rules: &Rules,
         sources: &[&Folder],
     ) -> Result<HashMap<String, (Flags, Vec<FolderId>)>> {
-        let account = self.account;
         let places = rules.mailbox.places();
-        let mut identity: Option<SyncCursor> = self.db.read(move |s| s.cursor(account)).await?;
         let mut states = HashMap::new();
-        for folder in [&rules.from].into_iter().chain(sources.iter().copied()) {
+        let state = |change| {
+            let (id, flags, names) = match change {
+                Change::New(m) => (m.remote_id, m.flags, m.folders),
+                Change::Summary(m) => (m.remote_id, m.flags, m.folders),
+                _ => return,
+            };
+            let on = names
+                .iter()
+                .filter_map(|name| places.ids.get(name).copied());
+            states.insert(id, (flags, on.collect()));
+        };
+        let folders: Vec<&Folder> = [&rules.from]
+            .into_iter()
+            .chain(sources.iter().copied())
+            .collect();
+        self.each_page(&folders, state).await?;
+        Ok(states)
+    }
+
+    /// Gives `f` every Message of these Folders, from the pages of the server.
+    pub(crate) async fn each_page(
+        &self,
+        folders: &[&Folder],
+        mut f: impl FnMut(Change),
+    ) -> Result<()> {
+        let account = self.account;
+        let mut identity: Option<SyncCursor> = self.db.read(move |s| s.cursor(account)).await?;
+        for folder in folders {
             let mut from = None;
             loop {
                 let id = &folder.remote_id;
@@ -978,24 +1017,14 @@ impl Worker {
                     .folder_page_with_state(id, from.as_ref(), PAGE, identity.as_ref())
                     .await?;
                 identity = new.or(identity);
-                for change in page.changes {
-                    let (id, flags, names) = match change {
-                        Change::New(m) => (m.remote_id, m.flags, m.folders),
-                        Change::Summary(m) => (m.remote_id, m.flags, m.folders),
-                        _ => continue,
-                    };
-                    let on = names
-                        .iter()
-                        .filter_map(|name| places.ids.get(name).copied());
-                    states.insert(id, (flags, on.collect()));
-                }
+                page.changes.into_iter().for_each(&mut f);
                 if !page.more {
                     break;
                 }
                 from = Some(page.cursor);
             }
         }
-        Ok(states)
+        Ok(())
     }
 
     async fn delete_all(

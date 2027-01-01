@@ -3,12 +3,15 @@
 //! it waits in the queue). Each returns the steps that undo exactly what it changed.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use hyperbox_core::contract::model::{
     AccountId, FlagChanges, FolderId, FolderRole, MessageId, MessageMeta, ThreadId, ThreadRow,
 };
 use hyperbox_core::contract::{Error, Result};
-use hyperbox_sync::{Change, Engine, FolderChange, FolderChangeId, FolderChanged, Mark, Moved};
+use hyperbox_sync::{
+    Change, Engine, FolderChange, FolderChangeId, FolderChanged, FolderList, Mark, Moved,
+};
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 
@@ -234,6 +237,43 @@ pub async fn read_folders(
         }
     };
     together(folders.into_iter().map(read)).await
+}
+
+/// Every email that each Folder has now, to change them later as one selection.
+pub async fn list_folders(
+    engine: &Engine,
+    folders: Vec<(AccountId, FolderId)>,
+) -> Vec<Result<FolderList>> {
+    let list = |(account, folder)| {
+        let engine = engine.clone();
+        async move { engine.list_folder(account, folder).await }
+    };
+    together(folders.into_iter().map(list)).await
+}
+
+/// Listed Folders, each with the Threads that stay as they are.
+type Listed = Vec<(Arc<FolderList>, Vec<ThreadId>)>;
+
+/// Changes the emails of each list that are still in its Folder, as [`read_folders`] does.
+pub async fn change_listed(
+    engine: &Engine,
+    lists: Listed,
+    change: FolderChange,
+) -> Vec<Result<FolderChanged>> {
+    let work = |(list, without)| {
+        let engine = engine.clone();
+        async move { engine.change_listed(list, without, change).await }
+    };
+    together(lists.into_iter().map(work)).await
+}
+
+/// How many emails a delete for good takes from each list.
+pub async fn count_listed(engine: &Engine, lists: Listed) -> Vec<Result<usize>> {
+    let work = |(list, without)| {
+        let engine = engine.clone();
+        async move { engine.count_listed(list, without).await }
+    };
+    together(lists.into_iter().map(work)).await
 }
 
 /// Runs the work at the same time and gives the answers in order.

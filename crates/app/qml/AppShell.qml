@@ -757,6 +757,7 @@ AppFrame {
         place: root.draftsView ? "drafts" : root.mailbox === "inbox" && root.folder === "" && !inbox.searching ? "inbox" : "folder"
         markLabel: root.selection.unread ? qsTr("Mark as read") : qsTr("Mark as unread")
         starLabel: root.selection.starred ? qsTr("Unstar") : qsTr("Star")
+        blocked: wholeSelection.blocked
         moveBlocked: (root.selection.accounts?.length ?? 0) > 1 ? qsTr("Pick threads from one account to move them.") : ""
         forever: actions.checkedForever
         deleteBlocked: forever ? actions.offlineReason(root.accounts.filter(a => root.selection.accounts?.includes(a.id)).map(a => a.address)) : ""
@@ -1065,6 +1066,17 @@ AppFrame {
         sidebarState: sidebarState
         changes: largeChanges
         toasts: folderToasts
+    }
+    readonly property alias wholeSelection: wholeSelection
+    WholeSelection {
+        id: wholeSelection
+        shell: root
+        sidebarState: sidebarState
+        changes: largeChanges
+        toasts: folderToasts
+        reading: folderReading
+        threads: inbox
+        list: list
     }
     readonly property alias folderCreation: folderCreation
     FolderCreation {
@@ -2643,28 +2655,20 @@ AppFrame {
                 off: root.rowOnScreen?.empties ? folderEmptying.off(root.scope, root.rowOnScreen) : ""
                 onEmptyClicked: folderEmptying.open(root.scope, root.rowOnScreen, "button")
             },
-            // Ctrl A (artboard Selection, state all): every loaded thread is checked. The offer
-            // to select the whole mailbox waits for the bulk-by-query contract.
-            Rectangle {
-                visible: root.selecting && root.checks.checkedCount > 1 && root.checks.checkedCount === list.listView.count
+            // Ctrl A (artboard Selection, states all, allOffer and allInbox): every loaded thread is
+            // checked, and the link selects the rest of the folder.
+            SelectAllOffer {
+                objectName: "selectAllOffer"
+                visible: wholeSelection.lineShown
                 Layout.fillWidth: true
                 Layout.leftMargin: 12
                 Layout.rightMargin: 12
                 Layout.bottomMargin: 10
-                // .hb-selall: padding 8px 12px, radius-md, surface-raised; 400 12px/16px fg-muted.
-                implicitHeight: allText.implicitHeight + 16
-                radius: Theme.radiusMd
-                color: Theme.surfaceRaised
-                Label {
-                    id: allText
-                    anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 12; rightMargin: 12 }
-                    style: Theme.text.caption
-                    color: Theme.fgMuted
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.WordWrap
-                    font.features: { "tnum": 1 }
-                    text: (root.draftsView ? qsTr("All %1 drafts in view are selected.") : qsTr("All %1 threads in view are selected.")).arg(root.checks.checkedCount.toLocaleString(Format.locale, "f", 0))
-                }
+                text: wholeSelection.line
+                link: wholeSelection.link
+                off: wholeSelection.off
+                busy: wholeSelection.signed
+                onClicked: wholeSelection.follow()
             }
         ]
     }
@@ -2961,12 +2965,13 @@ AppFrame {
             anchors.centerIn: parent
             count: root.checks.checkedCount
             drafts: root.draftsView
+            emails: wholeSelection.emails
             items: root.selection.deck ?? []
             detail: root.selectionDetail(root.selection)
         }
     }
     // "Codeyard, Ledgerly and Taskline, from Gmail and Fastmail."; after Ctrl A, "Every thread in
-    // view, from …".
+    // view, from … The server has 956 more.".
     function selectionDetail(s) {
         const join = names => names.length < 2 ? names.join("")
             : qsTr("%1 and %2").arg(names.slice(0, -1).join(", ")).arg(names[names.length - 1])
@@ -2975,9 +2980,10 @@ AppFrame {
         const names = senders.length > 3 ? qsTr("%1, %2, %3 and %n others", "", senders.length - 3).arg(senders[0]).arg(senders[1]).arg(senders[2])
             : join(senders)
         const who = draftsView ? (all ? qsTr("Every draft in view") : names ? qsTr("To %1").arg(names) : qsTr("No recipients"))
-            : all ? qsTr("Every thread in view") : names
+            : wholeSelection.detail || (all ? qsTr("Every thread in view") : names)
         const accounts = (s.accounts ?? []).map(id => root.accounts.find(a => a.id === id)?.name).filter(n => !!n)
-        return accounts.length && !root.singleAccount ? qsTr("%1, from %2.").arg(who).arg(join(accounts)) : who ? who + "." : ""
+        const line = accounts.length && !root.singleAccount ? qsTr("%1, from %2.").arg(who).arg(join(accounts)) : who ? who + "." : ""
+        return [line, wholeSelection.more].filter(text => text !== "").join("\n")
     }
 
     OutboxReader {
