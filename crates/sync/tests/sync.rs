@@ -686,6 +686,40 @@ async fn the_inbox_is_watched_with_the_open_folder() {
     assert_eq!(fake.script().watched.last().unwrap(), &["INBOX"]);
 }
 
+/// The watch of a folder waits in the line of a lock of the account when the page of the open
+/// folder joins that line. The watch still takes its turn, else the lock is never free again and
+/// no command of the account goes out.
+#[tokio::test(start_paused = true)]
+async fn a_watch_that_waits_for_the_account_does_not_stop_the_page_behind_it() {
+    use hyperbox_net::Gate;
+    use std::sync::Arc;
+    let fake = Fake::new(gmail_folders());
+    let push = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::new(Gate::default());
+    fake.script().folder_push = [("INBOX".to_owned(), push.clone())].into();
+    fake.script().gate = Some(gate.clone());
+    let t = setup(imap_account(), fake.clone()).await;
+    t.start();
+    run_for(1).await;
+    t.engine.select_folder(t.account, Some("INBOX".into()));
+    let page = t.engine.folder_page(t.account, "INBOX".into(), None);
+    page.await.unwrap();
+    run_for(1).await;
+    let reads = fake.script().folder_reads.len();
+
+    // Another command repairs the account for a second.
+    let pass = gate.pass().await;
+    let hold = gate.hold(pass).await.unwrap();
+    push.notify_one();
+    run_for(1).await;
+    drop(hold);
+    run_for(5).await;
+    assert!(fake.script().folder_reads.len() > reads, "the page came");
+    let minute = Duration::from_secs(60);
+    let pass = tokio::time::timeout(minute, gate.pass()).await;
+    assert!(pass.is_ok(), "the next command of the account");
+}
+
 /// IDLE on one connection only: the Inbox alone is watched, whatever folder is open.
 #[tokio::test(start_paused = true)]
 async fn without_many_the_inbox_alone_is_watched() {

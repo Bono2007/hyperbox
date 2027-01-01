@@ -234,6 +234,9 @@ pub struct Script {
     pub push_many: bool,
     /// The push is one stream for the account (`PushKind::EventSource`).
     pub push_stream: bool,
+    /// The gate of the account: a folder page passes it before its request, and the watch after
+    /// each change, as the commands of an IMAP account do.
+    pub gate: Option<Arc<hyperbox_net::Gate>>,
     /// The Folders of each `watch` call, in order.
     pub watched: Vec<Vec<String>>,
     /// How many times a person asked to refresh (`refresh`).
@@ -443,6 +446,13 @@ impl Fake {
             return Err(Error::Offline("connection lost".into()));
         }
         Ok(applied)
+    }
+
+    async fn pass_gate(&self) {
+        let gate = self.script().gate.clone();
+        if let Some(gate) = gate {
+            gate.pass().await;
+        }
     }
 
     fn call(&self, name: &'static str) -> Result<MutexGuard<'_, Script>> {
@@ -1128,6 +1138,7 @@ impl MailSource for Fake {
                 })
                 .await;
                 changed(folder);
+                self.pass_gate().await;
             }
         })
     }
@@ -1143,6 +1154,7 @@ impl MailSource for Fake {
         limit: usize,
     ) -> BoxFuture<'a, Result<Changes>> {
         Box::pin(async move {
+            self.pass_gate().await;
             let mut script = self.call("folder_page")?;
             script.folder_reads.push((folder.to_owned(), from.cloned()));
             if let Some(page) = script.folder_pages.pop_front() {
