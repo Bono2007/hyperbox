@@ -98,8 +98,8 @@ Item {
     property bool own: false
     // The line whose arrow moves by a key: the scroll goes with it.
     property string opener
-    // The person hides, shows, creates, renames or moves a folder (`Sidebar.asked`), until the rows have it. `landed` is the
-    // same one while the lines change for it, and `goal` the line that comes on screen then.
+    // The person hides, shows, creates, renames, moves or deletes a folder (`Sidebar.asked`), until the rows have it. `landed`
+    // is the same one while the lines change for it, and `goal` the line that comes on screen then.
     property var asked: null
     property var landed: null
     property string goal
@@ -120,8 +120,8 @@ Item {
         const nextOrder = new Map()
         next.forEach((line, i) => nextOrder.set(line.id, i))
         const choice = rows.choice()
-        const chosen = choice !== selected && !own && !landed
-        goal = landed && !landed.hidden ? rows.node(rows.accounts.find(a => a.id === landed.account), landed.key)?.id ?? "" : ""
+        const chosen = choice !== selected && !own && (!landed || landed.leaves === true)
+        goal = landed && !landed.hidden && !landed.deleted ? rows.node(rows.accounts.find(a => a.id === landed.account), landed.key)?.id ?? "" : ""
         selected = choice
         view = now
 
@@ -137,7 +137,7 @@ Item {
         const moved = !alike(next, lines)
         const holder = menu.lineId !== "" ? menu.lineId : inside ? focusId : ""
         const reason = slots.get(holder)?.face.focusReason
-        const focused = holder !== "" && !nextOrder.has(holder) ? heir(holder, next, nextOrder) : ""
+        const focused = holder !== "" && (!nextOrder.has(holder) || deletes(holder)) ? heir(holder, next, nextOrder) : ""
         const old = { lines, places, order }
         const from = flickable.contentY
         const first = same && from > 0 ? anchor() : null
@@ -154,7 +154,7 @@ Item {
             place()
         }
         if (fieldId !== "" && !order.has(fieldId)) openField()
-        if (landed) flash(landed.hidden ? "h:" + landed.account : goal, landed.made)
+        if (landed) flash(landed.deleted ? trashOf(landed) : landed.hidden ? "h:" + landed.account : goal, landed.made)
         landed = null
         if (focused === "") return
         // An open menu looks after the focus when it closes.
@@ -188,15 +188,25 @@ Item {
         const last = lines.length - 1
         return last < 0 ? 0 : places[last] + lines[last].size + below
     }
+    // The line of the folder that the person deletes, or of one inside it. An open Trash still has it.
+    function deletes(id) {
+        if (!landed?.deleted) return false
+        for (let line = lines[order.get(id)]; line; line = lines[order.get(line.up)])
+            if (line.account === landed.account && line.row?.folder && String(line.row.id) === landed.key) return true
+        return false
+    }
+    function trashOf(asked) { return asked.trash ? rows.node(rows.accounts.find(a => a.id === asked.account), "trash")?.id ?? "" : "" }
     // The line that takes the focus of one that goes: the closest one around it. For a folder that
-    // the person hides it is the next one, and for one that is back its own line.
+    // the person hides or deletes it is the next one, and for one that is back its own line. When the
+    // open folder was deleted, it is the line of what opens then.
     function heir(id, next, nextOrder) {
+        if (landed?.leaves) return nextOrder.has(rows.choice()) ? rows.choice() : ""
         if (landed && !landed.hidden && goal !== "") return goal
         if (landed) {
             const from = order.get(id), line = lines[from]
             const up = next[nextOrder.get(line?.up)]
             if (up?.kind === "row" && !up.branch) return up.id
-            const stays = line => stops(line) && nextOrder.has(line.id)
+            const stays = line => stops(line) && nextOrder.has(line.id) && !deletes(line.id)
             const close = line && (lines.slice(from + 1).find(stays) ?? lines.slice(0, from).reverse().find(stays))
             if (close) return close.id
         }
@@ -769,6 +779,8 @@ Item {
             if (command.id === "read") return { kind: "item", label, icon, marks: true, reason: sidebar.readOff(line.account, line.row), run }
             if (command.id === "create") return createItem(line.account, label, run)
             if (command.id === "move") return { kind: "item", label, icon, later: true, run }
+            if (command.id === "delete")
+                return { kind: "item", label, icon, danger: true, kbd: Keymap.hint("folders.delete"), reason: command.folders.length ? "" : FolderCommands.readOnlyText, later: true, run }
             if (command.id === "empty") return { kind: "item", label, icon, danger: true, reason: workOf(line)?.off ?? "", later: true, run }
             return command.id === "rename"
                 ? { kind: "item", label, icon, kbd: Keymap.hint("folders.rename"), reason: renameOff(line.account), later: true, run }
@@ -920,7 +932,8 @@ Item {
     }
     // The keys of the tree go before the shortcuts of the mail page.
     function wants(event) {
-        return event.modifiers & (Qt.ControlModifier | Qt.MetaModifier) ? false
+        if (undoes(event)) return event.isAutoRepeat || undoLetter !== "" || finds(letterOf(event))
+        return Keymap.matches("folders.delete", event) ? true : event.modifiers & (Qt.ControlModifier | Qt.MetaModifier) ? false
             : keyNames.has(event.key) || asksMenu(event) || letters !== "" && (event.key === Qt.Key_Escape || event.key === Qt.Key_Backspace) || letterOf(event) !== ""
     }
     readonly property var keyNames: new Set([Qt.Key_Up, Qt.Key_Down, Qt.Key_Home, Qt.Key_End, Qt.Key_Left, Qt.Key_Right,
@@ -934,7 +947,47 @@ Item {
         if (text.length !== 1 || text < " " || text === "\x7f" || "/?".includes(text) || text === " " && letters === "") return ""
         return event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier) ? "" : text
     }
+    // ---- The Undo key is a letter too. While a toast offers Undo it undoes at once, as on the rest
+    // of the page. Only when a folder starts with this letter it waits for a second one.
+    property string undoLetter
+    Timer {
+        id: undoWait
+        interval: 300
+        onTriggered: tree.undoNow()
+    }
+    function undoes(event) { return letters === "" && (sidebar.undoOffered || undoLetter !== "") && letterOf(event) !== "" && Keymap.matches("app.undo", event) }
+    function undoNow() {
+        undoWait.stop()
+        undoLetter = ""
+        sidebar.undoAsked()
+    }
     function key(event, id) {
+        // A key that is held down undoes once.
+        if (letters === "" && event.isAutoRepeat && letterOf(event) !== "" && Keymap.matches("app.undo", event)) {
+            event.accepted = true
+            return
+        }
+        if (undoLetter !== "") {
+            const typed = undoLetter + letterOf(event)
+            if (typed !== undoLetter && finds(typed)) {
+                undoWait.stop()
+                undoLetter = ""
+                event.accepted = true
+                return find(typed)
+            }
+            undoNow()
+        }
+        if (undoes(event)) {
+            event.accepted = true
+            undoLetter = letterOf(event)
+            return undoWait.restart()
+        }
+        if (Keymap.matches("folders.delete", event)) {
+            event.accepted = true
+            // A key that is held down deletes one folder.
+            if (!event.isAutoRepeat) deleteFolder(id)
+            return
+        }
         if (event.modifiers & (Qt.ControlModifier | Qt.MetaModifier)) return
         const line = at(id), shift = (event.modifiers & Qt.ShiftModifier) !== 0, alt = (event.modifiers & Qt.AltModifier) !== 0
         const letter = letterOf(event)
@@ -976,6 +1029,12 @@ Item {
         opener = ""
     }
 
+    function deleteFolder(id) {
+        const line = at(id), command = line?.kind === "row" && id !== fieldId && !line.naming ? line.row.menu?.find(c => c.id === "delete") : null
+        endFind()
+        if (command) folderCommand(line.account, line.row, command)
+    }
+
     // ---- Letters find a folder: first among the lines, from the focused one on and round, then in
     // the closed branches, which then open. A second goes by without a letter: the next one starts
     // a new search.
@@ -1014,19 +1073,23 @@ Item {
         }
         return null
     }
+    // From this line on and round, then in the closed branches.
+    function look(want, from) {
+        return search(lines.slice(from).concat(lines.slice(0, from)).filter(stops), fold(want))
+            ?? search(rows.nodes().filter(node => !order.has(node.id)), fold(want))
+    }
+    function finds(typed) { return look(typed, 0) !== null }
     function find(typed) {
         pause.restart()
         const here = Math.max(0, order.get(focusId) ?? 0)
         // The first letter goes on from the next line, a longer word can stay on this one.
         const from = typed.length === 1 && letters === "" ? here + 1 : here
-        const round = from => lines.slice(from).concat(lines.slice(0, from)).filter(stops)
-        const hidden = rows.nodes().filter(node => !order.has(node.id))
         let want = typed
-        let next = search(round(from), fold(want)) ?? search(hidden, fold(want))
+        let next = look(want, from)
         // The same letter again and again: the next name with that letter.
         if (!next && typed.length > 1 && [...fold(typed)].every(letter => letter === fold(typed)[0])) {
             want = typed[0]
-            next = search(round(here + 1), fold(want))
+            next = look(want, here + 1)
         }
         if (!next) return
         letters = want

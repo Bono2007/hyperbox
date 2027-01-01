@@ -86,15 +86,17 @@ Item {
             } },
             { what: "the open folder", until: () => listed("Invoices"), then: () => rightClick("Invoices") },
             { what: "its menu", until: () => items().length > 0, then: () => {
-                is(items().map(item => item.text).join(), "Mark all as read,New folder inside…,Rename,Move folder…,Hide folder", "the menu")
-                click(items()[items().length - 1])
+                is(items().map(item => item.text).join(), "Mark all as read,New folder inside…,Rename,Move folder…,Hide folder,Delete folder", "the menu")
+                click(items()[4])
             } },
             { what: "it is hidden, and its mail stays on screen", until: () => toast("Invoices is hidden. Other mail apps can hide it too.") && calm() && row("Show 2 hidden folders") !== null, then: () => {
                 is(names(), "Clients Projects Travel Invoices", "its own row under the line")
                 is(current(), "Invoices", "the open folder")
                 is(shell.mailboxTitle, "Invoices", "the list")
                 is(shell.toast.action, "Undo", "the toast")
-                press("Undo")
+                shell.focusFolders()
+                is(focused(), "Invoices", "the focus in the panel")
+                key(Qt.Key_Z)
             } },
             { what: "Undo", until: () => calm() && names() === "Clients Invoices 2026 Projects Travel", then: () => {
                 is(row("Show 2 hidden folders"), null, "no line")
@@ -103,7 +105,7 @@ Item {
 
             // A folder with folders inside.
             { what: "Travel", until: () => listed("Travel"), then: () => rightClick("Clients") },
-            { what: "the menu of Clients", until: () => items().length > 0, then: () => click(items()[items().length - 1]) },
+            { what: "the menu of Clients", until: () => items().length > 0, then: () => click(items().find(item => item.text === "Hide folder")) },
             { what: "all inside it goes too", until: () => calm() && names() === "Invoices 2026 Projects Travel" && toast("Clients is hidden. Other mail apps can hide it too."), then: () => {
                 const count = work.rows.filter(r => r.hidden).length
                 check(count > 3, "the folders inside are hidden")

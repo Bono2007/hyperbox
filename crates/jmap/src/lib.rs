@@ -180,6 +180,10 @@ impl MailSource for Jmap {
         Box::pin(folders::put_into(&self.api, folder, parent))
     }
 
+    fn trash_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<Option<RemoteFolder>>> {
+        Box::pin(async move { folders::trash(&self.api, folder).await.map(Some) })
+    }
+
     /// One stream for the account (`push.rs`): any change calls `changed` with the Inbox, the
     /// first of `folders`.
     fn watch<'a>(

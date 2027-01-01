@@ -112,12 +112,12 @@ fn is_in(all: &[Rename], rename: &Rename) -> bool {
     all.iter().any(same)
 }
 
-fn is_user(label: &Label) -> bool {
+pub(crate) fn is_user(label: &Label) -> bool {
     labels::folder(label).is_some_and(|f| f.role.is_none()) && !labels::is_system_id(&label.id)
 }
 
 /// Nothing changes this answer, so a second try has no use.
-fn is_final(e: &Error) -> bool {
+pub(crate) fn is_final(e: &Error) -> bool {
     matches!(
         e,
         Error::Rejected(_) | Error::NotFound(_) | Error::Invalid(_)
@@ -125,7 +125,7 @@ fn is_final(e: &Error) -> bool {
 }
 
 impl GmailSource {
-    async fn labels(&self) -> Result<Vec<Label>> {
+    pub(crate) async fn labels(&self) -> Result<Vec<Label>> {
         let list: LabelList = self.api.get(&["labels"], &[]).await?;
         Ok(list.labels)
     }

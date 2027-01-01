@@ -1,8 +1,10 @@
 //! The part of [`create_folder`](crate::contract::source::MailSource::create_folder),
-//! [`rename_folder`](crate::contract::source::MailSource::rename_folder) and
-//! [`move_folder`](crate::contract::source::MailSource::move_folder) that is the same for each
+//! [`rename_folder`](crate::contract::source::MailSource::rename_folder),
+//! [`move_folder`](crate::contract::source::MailSource::move_folder) and
+//! [`trash_folder`](crate::contract::source::MailSource::trash_folder) that is the same for each
 //! provider: never a second Folder with the name, also when the answer of the server is lost.
 
+use crate::contract::model::FolderRole;
 use crate::contract::source::RemoteFolder;
 use crate::contract::{Error, Result};
 
@@ -207,18 +209,8 @@ where
     let Ok(now) = list().await else {
         return Err(refusal);
     };
-    let there = |f: &&RemoteFolder| f.parent.as_deref() == parent;
-    match now.iter().find(|f| f.remote_id == id) {
-        Some(f) if there(&f) => return Ok(moved(id.to_owned())),
-        Some(_) => {}
-        None => {
-            // With a new id it is a Folder that the list before did not have.
-            let is_new = |f: &&RemoteFolder| before.iter().all(|b| b.remote_id != f.remote_id);
-            let mut news = now.iter().filter(there).filter(is_new);
-            if let Some(f) = news.find(|f| f.name == target.name) {
-                return Ok(moved(f.remote_id.clone()));
-            }
-        }
+    if let Some(id) = arrived(&before, &now, id, parent, &target.name) {
+        return Ok(moved(id));
     }
     Err(match refusal {
         // Not every server says which one of the two is gone.
@@ -226,6 +218,118 @@ where
             Err(reason) => reason,
             Ok(_) => Error::Rejected(message),
         },
+        other => other,
+    })
+}
+
+/// The id in `now` of the Folder that was `id` in `before`, when it is in `parent` as `name`.
+fn arrived(
+    before: &[RemoteFolder],
+    now: &[RemoteFolder],
+    id: &str,
+    parent: Option<&str>,
+    name: &str,
+) -> Option<String> {
+    let there = |f: &&RemoteFolder| f.parent.as_deref() == parent;
+    if let Some(f) = now.iter().find(|f| f.remote_id == id) {
+        return there(&f).then(|| id.to_owned());
+    }
+    // With a new id it is a Folder that the list before did not have.
+    let is_new = |f: &&RemoteFolder| before.iter().all(|b| b.remote_id != f.remote_id);
+    let mut news = now.iter().filter(there).filter(is_new);
+    news.find(|f| f.name == name).map(|f| f.remote_id.clone())
+}
+
+/// The Folder `id` of `folders`, when it can be deleted.
+pub fn deletable<'a>(folders: &'a [RemoteFolder], id: &str) -> Result<&'a RemoteFolder> {
+    let Some(target) = folders.iter().find(|f| f.remote_id == id) else {
+        return Err(Error::NotFound(
+            "The server does not have this folder.".into(),
+        ));
+    };
+    if target.role.is_some() || !target.rights.delete {
+        return Err(Error::Rejected("This folder cannot be deleted.".into()));
+    }
+    // Trash itself, or the Folder that Hyperbox sends or archives to.
+    let special = |f: &&RemoteFolder| f.role.is_some();
+    let mut special = folders.iter().filter(special);
+    if special.any(|f| is_inside(folders, &f.remote_id, id)) {
+        return Err(Error::Rejected(
+            "A folder that the account needs is inside it.".into(),
+        ));
+    }
+    Ok(target)
+}
+
+/// `name` or "`name` 2", "`name` 3": the first one that no Folder of `taken` has.
+fn free_name<'a>(name: &str, taken: impl Iterator<Item = &'a RemoteFolder> + Clone) -> String {
+    let free = |wanted: &String| !taken.clone().any(|f| same(&f.name, wanted));
+    std::iter::once(name.to_owned())
+        .chain((2..).map(|n| format!("{name} {n}")))
+        .find(free)
+        .expect("a list of folders ends")
+}
+
+/// [`trash_folder`](crate::contract::source::MailSource::trash_folder) for a provider where Trash
+/// is a Folder: checks the list, sends, and looks again when the answer is an error. `send` gets
+/// the Folder as it is, the id of Trash and the new name that it needs there. It gives the id that
+/// the Folder has now.
+pub async fn trash_once<L, Listed, Sent>(
+    id: &str,
+    list: L,
+    send: impl FnOnce(RemoteFolder, String, Option<String>) -> Sent,
+) -> Result<RemoteFolder>
+where
+    L: Fn() -> Listed,
+    Listed: Future<Output = Result<Vec<RemoteFolder>>>,
+    Sent: Future<Output = Result<String>>,
+{
+    let before = list().await?;
+    let trash = before.iter().find(|f| f.role == Some(FolderRole::Trash));
+    let trash = trash.map(|f| f.remote_id.clone());
+    if let Some(trash) = &trash
+        && trash != id
+        && is_inside(&before, id, trash)
+        && let Some(there) = before.iter().find(|f| f.remote_id == id)
+    {
+        return Ok(there.clone());
+    }
+    let target = deletable(&before, id)?;
+    let trash = trash.ok_or_else(|| Error::Rejected("This account has no Trash.".into()))?;
+    // A server that renames in a request of its own needs a name that is free in both places.
+    let near = |f: &&RemoteFolder| {
+        let parent = f.parent.as_deref();
+        parent == Some(&*trash) || (parent == target.parent.as_deref() && f.remote_id != id)
+    };
+    let in_trash = |f: &&RemoteFolder| f.parent.as_deref() == Some(&*trash);
+    let mut name = free_name(&target.name, before.iter().filter(in_trash));
+    if name != target.name {
+        name = free_name(&target.name, before.iter().filter(near).chain([target]));
+    }
+    let moved = |id: String| RemoteFolder {
+        remote_id: id,
+        name: name.clone(),
+        parent: Some(trash.clone()),
+        ..target.clone()
+    };
+    let new_name = (name != target.name).then(|| name.clone());
+    let refusal = match send(target.clone(), trash.clone(), new_name).await {
+        Ok(id) => return Ok(moved(id)),
+        Err(e @ Error::Auth(_)) => return Err(e),
+        Err(e) => e,
+    };
+    // The server can have done it and then lost the connection.
+    let Ok(now) = list().await else {
+        return Err(refusal);
+    };
+    if let Some(id) = arrived(&before, &now, id, Some(&trash), &name) {
+        return Ok(moved(id));
+    }
+    Err(match refusal {
+        // Not every server says which one of the two is gone.
+        Error::NotFound(message) if now.iter().any(|f| f.remote_id == id) => {
+            Error::Rejected(message)
+        }
         other => other,
     })
 }
@@ -504,6 +608,106 @@ mod tests {
         assert!(matches!(result, Err(Error::Offline(_))));
         // Both are there, so this is no folder that is gone.
         let (result, _) = put("1", Some("5"), None, Err(Error::NotFound("404".into())));
+        assert!(matches!(result, Err(Error::Rejected(_))));
+    }
+
+    /// Puts "Acme" (`1`) of [`tree`] in the Trash of a server that has also `more`. `done` is the
+    /// id that it has after the server did it. Also the name that the request asked for.
+    fn trash(
+        id: &str,
+        more: Vec<RemoteFolder>,
+        done: Option<&str>,
+        answer: Result<()>,
+    ) -> (Result<RemoteFolder>, Option<Option<String>>) {
+        let bin = RemoteFolder::new("t", "Trash", Some(FolderRole::Trash));
+        let server = RefCell::new([tree(), vec![bin], more].concat());
+        let asked = RefCell::new(None);
+        let result = now(trash_once(
+            id,
+            async || Ok(server.borrow().clone()),
+            async |_, trash, name| {
+                *asked.borrow_mut() = Some(name.clone());
+                if let Some(new) = done {
+                    let mut server = server.borrow_mut();
+                    let row = server.iter_mut().find(|f| f.remote_id == id).unwrap();
+                    row.parent = Some(trash);
+                    row.remote_id = new.to_owned();
+                    row.name = name.unwrap_or_else(|| row.name.clone());
+                }
+                answer.map(|()| done.unwrap_or(id).to_owned())
+            },
+        ));
+        (result, asked.into_inner())
+    }
+
+    fn inside(id: &str, name: &str, parent: &str) -> RemoteFolder {
+        RemoteFolder {
+            parent: Some(parent.to_owned()),
+            ..RemoteFolder::new(id, name, None)
+        }
+    }
+
+    #[test]
+    fn a_folder_gets_a_name_that_is_free_in_trash() {
+        let (result, asked) = trash("1", vec![], Some("1"), Ok(()));
+        let there = result.unwrap();
+        assert_eq!((&*there.name, there.parent.as_deref()), ("Acme", Some("t")));
+        assert_eq!(asked, Some(None));
+        // "Acme 2" is free in Trash, and a folder beside the old place has it.
+        let more = vec![
+            inside("6", "acme", "t"),
+            RemoteFolder::new("7", "Acme 2", None),
+        ];
+        let (result, asked) = trash("1", more, Some("1"), Ok(()));
+        assert_eq!(result.unwrap().name, "Acme 3");
+        assert_eq!(asked, Some(Some("Acme 3".into())));
+    }
+
+    #[test]
+    fn a_folder_in_trash_needs_no_request() {
+        let more = vec![inside("6", "Old", "t"), inside("7", "Older", "6")];
+        for id in ["6", "7"] {
+            let (result, asked) = trash(id, more.clone(), Some(id), Ok(()));
+            assert_eq!(result.unwrap().remote_id, id);
+            assert_eq!(asked, None);
+        }
+    }
+
+    #[test]
+    fn a_folder_that_the_account_needs_is_not_deleted() {
+        let mut closed = RemoteFolder::new("8", "Closed", None);
+        closed.rights.delete = false;
+        let archive = RemoteFolder {
+            role: Some(FolderRole::Archive),
+            ..inside("9", "Archive", "5")
+        };
+        for id in ["8", "5", "9", "t"] {
+            let more = vec![closed.clone(), archive.clone()];
+            let (result, asked) = trash(id, more, Some(id), Ok(()));
+            assert!(matches!(result, Err(Error::Rejected(_))), "{id}");
+            assert_eq!(asked, None);
+        }
+        let (result, _) = trash("gone", vec![], None, Ok(()));
+        assert!(matches!(result, Err(Error::NotFound(_))));
+        // Nothing to go to.
+        let folders = async || Ok(tree());
+        let result = now(trash_once("1", folders, async |_, _, _| {
+            panic!("a request")
+        }));
+        assert!(matches!(result, Err(Error::Rejected(_))));
+    }
+
+    #[test]
+    fn a_lost_answer_to_a_delete_looks_at_the_folder() {
+        let lost = || Err(Error::Offline("cut off".into()));
+        for new in ["1", "9"] {
+            let more = vec![inside("6", "Acme", "t")];
+            let there = trash("1", more, Some(new), lost()).0.unwrap();
+            assert_eq!((&*there.remote_id, &*there.name), (new, "Acme 2"));
+        }
+        let (result, _) = trash("1", vec![], None, lost());
+        assert!(matches!(result, Err(Error::Offline(_))));
+        let (result, _) = trash("1", vec![], None, Err(Error::NotFound("404".into())));
         assert!(matches!(result, Err(Error::Rejected(_))));
     }
 

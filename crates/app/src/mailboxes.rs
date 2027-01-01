@@ -55,7 +55,7 @@ use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 use hyperbox_core::contract::Result;
 use hyperbox_core::contract::model::{
-    Account, AccountId, Folder, FolderId, MailBackend, Timestamp,
+    Account, AccountId, Folder, FolderId, FolderRole, MailBackend, Timestamp,
 };
 use hyperbox_core::contract::query::{Clause, Query, State, Term};
 use hyperbox_core::contract::source::DraftMirror;
@@ -188,6 +188,11 @@ fn read(
             account.mail.backend,
             MailBackend::Graph | MailBackend::Jmap { .. }
         ) || account.settings["demo"] == true;
+        // The IMAP client has no delete yet.
+        let deletes = matches!(
+            account.mail.backend,
+            MailBackend::GmailRest | MailBackend::Graph | MailBackend::Jmap { .. }
+        ) && folders.iter().any(|f| f.role == Some(FolderRole::Trash));
         let shown = mailbox::rows(&folders);
         for (at, row) in shown.iter().enumerate() {
             let q = mailbox::row_query(row, account, &folders);
@@ -220,7 +225,7 @@ fn read(
                 "path": row.path,
                 "holdsMail": row.folder.is_none_or(|f| f.holds_mail),
                 "hidden": row.hidden,
-                "menu": folder_menu::commands(&shown, at, renames, moves, can.hides.contains(&account.id)),
+                "menu": folder_menu::commands(&shown, at, renames, moves, can.hides.contains(&account.id), deletes),
                 "place": folder_menu::place(&shown, at, &folders).map_or(-1, |id| id.0),
                 "unopened": mailbox::folder_of(row, &folders).is_some_and(|f| unopened.contains(&f.id)),
                 "empties": folder_menu::empty(row, &folders),
@@ -254,6 +259,7 @@ fn read(
             "new": new,
             "unified": mailbox::in_unified(account),
             "listed": !folders.is_empty(),
+            "labels": account.semantics.no_folder,
             "creates": can.creates.contains(&account.id),
             "separator": separator(account, &folders).map_or_else(String::new, String::from),
             "nameLimit": name_limit(account),
@@ -405,7 +411,6 @@ impl qobject::Mailboxes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hyperbox_core::contract::model::FolderRole;
     use hyperbox_core::contract::source::RemoteFolder;
     use hyperbox_store::SqliteStore;
 
@@ -482,6 +487,32 @@ mod tests {
         };
         store.set_flags(account.id, "after", flags).unwrap();
         assert_eq!(new(&store), 0);
+    }
+
+    #[test]
+    fn a_delete_needs_a_trash() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let account = crate::service::gmail_api_account("me@example.com", "Work", 1);
+        let account = store.add_account(&account).unwrap();
+        let mut list = vec![RemoteFolder::new("Label_1", "Travel", None)];
+        for deletes in [false, true] {
+            store.set_folders(account, &list).unwrap();
+            let read = read(
+                &store,
+                &store.accounts().unwrap(),
+                &Marks::new(),
+                HashMap::new(),
+                &[],
+                &HashSet::new(),
+                &Can::default(),
+            )
+            .unwrap();
+            let rows = read["accounts"][0]["rows"].as_array().unwrap();
+            let travel = rows.iter().find(|r| r["label"] == "Travel").unwrap();
+            let menu = travel["menu"].as_array().unwrap();
+            assert_eq!(menu.iter().any(|c| c["id"] == "delete"), deletes);
+            list.push(RemoteFolder::new("TRASH", "Trash", Some(FolderRole::Trash)));
+        }
     }
 
     #[test]

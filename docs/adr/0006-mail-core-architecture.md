@@ -466,6 +466,33 @@ A move shows at once and works offline. `Engine::move_folder` checks the place o
 - **A rename waits for the moves.** The server compares a name with the folders beside it, so the folder must have its new place there first. `Engine::rename_folder` sends the waiting moves. When one of them must still wait, the rename gives that error and changes nothing.
 - The changes of emails and of `hidden` name the folder by its id, so their order with a move does not matter.
 
+## Contract v32 (2027-01-01, owner-approved)
+The person can delete a folder, with the folders inside.
+- **`MailSource::trash_folder(folder)`** moves the folder to Trash with all its mail and returns it as the next list gives it, also with the name that it has there. `None`: the folders of the account are labels (Gmail), the label is gone for good and its emails stay. The default is `Rejected`. The right `delete` of the folder says where it is possible.
+- A folder that is in Trash already is a success, without a request.
+- It never deletes an email, and it is not "delete forever": the contract has no call for that.
+
+The sources refuse a folder with a role, and a folder that has one inside, because Trash cannot hold the Archive. Outlook and JMAP use `hyperbox_core::new_folder::trash_once`. It reads the list first and gives the folder a free name when Trash has that name ("Clients 2"). After an error without a clear refusal it reads the list again, because the server can have done it.
+
+What each source does:
+- **Microsoft Graph: `PATCH` with the free name when it needs one, then `POST mailFolders/{id}/move`** to Deleted Items. A refused move gives the old name back.
+- **JMAP: one `Mailbox/set update`** with the `parentId` of Trash and the free name. Never `destroy`: that is for good.
+- **Gmail API: `DELETE labels/{id}`, one for each label.** The labels inside go first and the label itself goes last, so a second call after a stop finds the rest. Gmail takes the label from all its emails itself.
+- **IMAP and Proton Bridge** do not have it yet.
+
+**Outlook and JMAP: a delete is a move.** `Engine::delete_folder` writes a row of the kind `Trash` in the table `folder_moves` (queue version 26), and `Engine::restore_folder` (Undo) one of the kind `Restore`. So everything from v31 about the lists, the wait and the errors is true for both. What is different:
+- The row keeps the name and the place from before. Undo moves the folder and then gives it its name back, also when the server changed the name in Trash.
+- When the old place has another folder with this name, the folder stays in Trash and the app gets `Event::FolderStaysInTrash`. When the old place is gone or is in Trash itself, the folder goes to the top level: nothing is lost, and the person sees it.
+- A refused delete puts the folder back and gives `Event::FolderDeleteRefused`.
+- A new folder and a rename first send a waiting delete of a folder with the same name, because the server has the name until then.
+
+**Gmail: Undo is before the request.** A deleted label does not come back with its emails, so the request waits until the person can no longer press Undo (`Engine::end_folder_undo`), 5 minutes at most, or until the next start. The tables `label_deletes` and `label_delete_emails` (`crates/sync/src/label_deletes.rs`) keep the labels and which emails had them.
+- The labels leave the store at once. The lists and the pages of the server lose them too, also those that are older than the delete. A page that comes while the delete waits changes the saved emails, so Undo gives what the server has now.
+- Undo and a refusal put the labels back. They get new ids in the store, and Undo tells the app which ones. After a refusal in the middle only the labels that the server still has come back.
+- The deletes go out in their order, and after each change of an email that names one of the labels.
+
+**What is Trash.** Only the folder with the role `trash` counts as Trash. A folder inside it has no role. So its mail is not in the Unified Inbox, "All mail" lists it, the local search finds it, and its unread number stays at its own row. A delete does not change this rule: mail in a deleted folder is as easy to find as before.
+
 ## Optimistic edits and recovery (HB-118)
 
 - The mail store and the action queue are separate SQLite databases. Before a flag or folder edit becomes visible, the queue saves the intended local result and the server action. Once the mail store has saved that result, the queue merges the action with unsent jobs and clears the intent in one transaction. Repeating an interrupted local write is safe.

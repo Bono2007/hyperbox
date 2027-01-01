@@ -177,7 +177,7 @@ impl Keymap {
     fn of_preset(system: System, preset: &'static Preset) -> Keymap {
         let built_in = actions(system)
             .flat_map(|def| {
-                preset.keys_of(def).iter().map(|text| Binding {
+                preset.keys_of(def, system.os).iter().map(|text| Binding {
                     action: def.id,
                     keys: Sequence::parse(text).expect("a built-in key parses"),
                     built_in: true,
@@ -596,7 +596,7 @@ impl Keymap {
         let keys = Sequence::parse(text).ok()?;
         let has = |preset: &Preset| {
             preset
-                .keys_of(def)
+                .keys_of(def, self.system.os)
                 .iter()
                 .any(|k| Sequence::parse(k).is_ok_and(|k| k.same_press(&keys)))
         };
@@ -728,7 +728,7 @@ mod tests {
         // may use a reserved key.
         for os in [Os::Linux, Os::MacOs, Os::Windows] {
             for def in ACTIONS {
-                for text in def.keys {
+                for text in def.keys_on(os) {
                     let keys = Sequence::parse(text).unwrap();
                     let steps =
                         keys.chords().len() == 1 || def.scopes.iter().all(|s| s.takes_steps());
@@ -775,6 +775,18 @@ mod tests {
                 .is_none()
         );
         assert_eq!(keys(&Keymap::new(MAC), "app.newMessage"), ["Ctrl+N"]);
+    }
+
+    #[test]
+    fn the_folder_list_takes_delete_before_the_thread_and_macos_has_its_own_key() {
+        let (linux, mac) = (Keymap::new(LINUX), Keymap::new(MAC));
+        assert_eq!(keys(&linux, "folders.delete"), ["Del"]);
+        assert_eq!(keys(&mac, "folders.delete"), ["Ctrl+Backspace"]);
+        // Delete deletes the thread too: the folder list claims it, so both can have it.
+        let clash = linux.clashes("folders.delete", &Sequence::parse("Delete").unwrap());
+        assert_eq!(clash.len(), 1, "{clash:?}");
+        assert_eq!(clash[0].action, "mail.delete");
+        assert!(clash[0].kind == ClashKind::Shadow && clash[0].narrower);
     }
 
     #[test]

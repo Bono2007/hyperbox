@@ -40,6 +40,7 @@ mod deletes_tests;
 mod drafts;
 mod error;
 mod http;
+mod label_delete;
 mod labels;
 mod many;
 #[cfg(test)]
@@ -459,6 +460,10 @@ impl MailSource for GmailSource {
         name: &'a str,
     ) -> BoxFuture<'a, Result<RemoteFolder>> {
         Box::pin(self.rename_label(folder, name))
+    }
+
+    fn trash_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<Option<RemoteFolder>>> {
+        Box::pin(async move { self.delete_label(folder).await.map(|()| None) })
     }
 
     fn sync<'a>(

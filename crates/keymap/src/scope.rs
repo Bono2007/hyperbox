@@ -25,6 +25,8 @@ pub enum Scope {
     Editor,
     /// An attachment with the focus, in a message or a composer.
     Attachment,
+    /// The folder list of the sidebar, with the focus on a row of it.
+    Folders,
     /// The attachment previewer.
     Preview,
     /// A dialog (`Dialog`): it is modal, so it takes keys alone.
@@ -44,7 +46,9 @@ impl Scope {
             | Scope::Signature
             | Scope::Original
             | Scope::Booking => 1,
-            Scope::Editor | Scope::Attachment | Scope::Preview | Scope::Dialog => 2,
+            Scope::Editor | Scope::Attachment | Scope::Folders | Scope::Preview | Scope::Dialog => {
+                2
+            }
             Scope::MenuBar => 3,
         }
     }
@@ -63,7 +67,12 @@ impl Scope {
     pub fn takes_steps(self) -> bool {
         !matches!(
             self,
-            Scope::Compose | Scope::Editor | Scope::Attachment | Scope::Preview | Scope::Dialog
+            Scope::Compose
+                | Scope::Editor
+                | Scope::Attachment
+                | Scope::Folders
+                | Scope::Preview
+                | Scope::Dialog
         )
     }
 
@@ -72,7 +81,12 @@ impl Scope {
     pub fn claims_keys(self) -> bool {
         matches!(
             self,
-            Scope::Editor | Scope::Attachment | Scope::Preview | Scope::Dialog | Scope::MenuBar
+            Scope::Editor
+                | Scope::Attachment
+                | Scope::Folders
+                | Scope::Preview
+                | Scope::Dialog
+                | Scope::MenuBar
         )
     }
 
@@ -88,6 +102,7 @@ impl Scope {
             || pair(Editor, Booking)
             || pair(Attachment, Mail)
             || pair(Attachment, Compose)
+            || pair(Folders, Mail)
             || pair(Preview, Mail)
             || pair(Preview, Compose)
             // A part of the message opens in the previewer there.
@@ -109,5 +124,6 @@ mod tests {
         assert!(App.overlaps(Preview) && Preview.overlaps(App));
         assert!(Editor.overlaps(Compose) && Compose.overlaps(Editor));
         assert!(!Editor.overlaps(Mail));
+        assert!(Folders.overlaps(Mail) && !Folders.overlaps(Calendar));
     }
 }

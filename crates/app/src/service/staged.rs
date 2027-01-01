@@ -609,6 +609,10 @@ impl MailSource for Staged {
         self.demo.rename_folder(folder, name)
     }
 
+    fn trash_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<Option<RemoteFolder>>> {
+        self.demo.trash_folder(folder)
+    }
+
     fn sync<'a>(
         &'a self,
         since: Option<&'a SyncCursor>,

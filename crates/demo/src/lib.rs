@@ -73,6 +73,8 @@ pub struct Recorded {
     pub renamed: HashMap<String, String>,
     /// The Folders in another place, and that place: a Folder, or the top.
     pub moved: HashMap<String, Option<String>>,
+    /// The deleted Folders.
+    pub deleted: HashSet<String>,
     /// The Messages deleted for good.
     pub gone: HashSet<String>,
 }
@@ -441,6 +443,7 @@ impl MailSource for DemoSource {
             .folders
             .iter()
             .chain(&record.made)
+            .filter(|f| !record.deleted.contains(&f.remote_id))
             .cloned()
             .map(|f| RemoteFolder {
                 hidden: record.hidden.contains(&f.remote_id),
@@ -515,6 +518,18 @@ impl MailSource for DemoSource {
             || self.folders(),
             send,
         ))
+    }
+
+    /// The label goes with the ones inside, as in Gmail. Its mail stays.
+    fn trash_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<Option<RemoteFolder>>> {
+        Box::pin(async move {
+            let all = self.folders().await?;
+            new_folder::deletable(&all, folder)?;
+            let inside = |f: &&RemoteFolder| new_folder::is_inside(&all, &f.remote_id, folder);
+            let ids = all.iter().filter(inside).map(|f| f.remote_id.clone());
+            self.record().deleted.extend(ids);
+            Ok(None)
+        })
     }
 
     /// A first sync serves the mail newest first, `limit` Messages a call. The demo mail never

@@ -71,7 +71,8 @@ pub struct Script {
     /// changes it.
     pub server: BTreeMap<String, Remote>,
     pub ids: Ids,
-    /// The server has labels (Gmail): a delete takes the whole Message, with its other labels.
+    /// The server has labels (Gmail): a delete takes the whole Message, with its other labels, and
+    /// `trash_folder` removes the label for good.
     /// Else (IMAP, JMAP) a copy in another Folder stays.
     pub labels: bool,
     /// A Message in the trash keeps its labels, except the Inbox, as on Gmail. A label does not
@@ -123,6 +124,12 @@ pub struct Script {
     pub move_answers: VecDeque<Result<()>>,
     /// Every `move_folder` that the server got.
     pub folder_moves: Vec<(String, Option<String>)>,
+    /// As `move_answers`, for `trash_folder`.
+    pub trash_answers: VecDeque<Result<()>>,
+    /// The next refusal of `trash_folder` comes after the server took these Folders away.
+    pub cut_trash: Vec<String>,
+    /// Every `trash_folder` that the server got.
+    pub trashed: Vec<String>,
     /// This many `folders` lists do not have the made Folders yet.
     pub late_lists: usize,
     /// The next `apply` acts, then answers `Offline` (the answer was lost).
@@ -441,6 +448,32 @@ impl Script {
             .collect()
     }
 
+    fn trash(&mut self, folder: &str) -> Result<Option<RemoteFolder>> {
+        new_folder::deletable(&self.folders, folder)?;
+        if self.labels {
+            let all = self.folders.clone();
+            self.folders
+                .retain(|f| !new_folder::is_inside(&all, &f.remote_id, folder));
+            return Ok(None);
+        }
+        let trash = self
+            .folders
+            .iter()
+            .find(|f| f.role == Some(FolderRole::Trash));
+        let trash = trash.expect("the fake has a Trash").remote_id.clone();
+        let near = |f: &&RemoteFolder| f.parent.as_ref() == Some(&trash) && f.remote_id != folder;
+        let names: Vec<String> = (self.folders.iter().filter(near))
+            .map(|f| f.name.clone())
+            .collect();
+        let found = self.folders.iter_mut().find(|f| f.remote_id == folder);
+        let found = found.expect("`deletable` found it");
+        if names.contains(&found.name) {
+            found.name.push_str(" 2");
+        }
+        found.parent = Some(trash);
+        Ok(Some(found.clone()))
+    }
+
     fn note_history(&mut self) {
         if let Some(history) = &mut self.history {
             history.note(&self.server);
@@ -711,6 +744,37 @@ impl MailSource for Fake {
                 return Err(Error::Offline("connection lost".into()));
             }
             Ok(moved)
+        })
+    }
+
+    fn trash_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<Option<RemoteFolder>>> {
+        Box::pin(async move {
+            let delay = self.call("trash_folder")?.apply_delay;
+            if let Some(d) = delay {
+                tokio::time::sleep(d).await;
+            }
+            let (trashed, lost, delay) = {
+                let mut s = self.script();
+                s.trashed.push(folder.to_owned());
+                if let Some(Err(refusal)) = s.trash_answers.pop_front() {
+                    let cut = std::mem::take(&mut s.cut_trash);
+                    s.folders.retain(|f| !cut.contains(&f.remote_id));
+                    return Err(refusal);
+                }
+                let trashed = s.trash(folder)?;
+                (
+                    trashed,
+                    std::mem::take(&mut s.lose_next_answer),
+                    s.answer_delay,
+                )
+            };
+            if let Some(d) = delay {
+                tokio::time::sleep(d).await;
+            }
+            if lost {
+                return Err(Error::Offline("connection lost".into()));
+            }
+            Ok(trashed)
         })
     }
 

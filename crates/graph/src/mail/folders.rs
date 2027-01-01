@@ -346,19 +346,20 @@ impl GraphMail {
     /// The folders inside keep their parent, so one request is all.
     pub(super) async fn rename(&self, id: &str, name: &str) -> contract::Result<RemoteFolder> {
         let list = || async { self.list_folders().await.map_err(|e| self.contract(e)) };
-        let send = || async {
-            let url = self.api.url(&["me", "mailFolders", id]);
-            let change = json!({ "displayName": name });
-            let request = Request::write(Method::PATCH, url, Some(change));
-            let answer = self.api.json(&request).await;
-            // The next list reads every folder again: the last one has the old name.
-            self.folders.lock().unwrap().followed = None;
-            match answer {
-                Ok(_) => Ok(()),
-                Err(e) => Err(new_folder::refused_name(self.contract(e))),
-            }
-        };
-        new_folder::rename_once(id, name, list, send).await
+        new_folder::rename_once(id, name, list, || self.send_name(id, name)).await
+    }
+
+    async fn send_name(&self, id: &str, name: &str) -> contract::Result<()> {
+        let url = self.api.url(&["me", "mailFolders", id]);
+        let change = json!({ "displayName": name });
+        let request = Request::write(Method::PATCH, url, Some(change));
+        let answer = self.api.json(&request).await;
+        // The next list reads every folder again: the last one has the old name.
+        self.folders.lock().unwrap().followed = None;
+        match answer {
+            Ok(_) => Ok(()),
+            Err(e) => Err(new_folder::refused_name(self.contract(e))),
+        }
     }
 
     /// The folders inside go with it, so one request is all.
@@ -368,22 +369,45 @@ impl GraphMail {
         parent: Option<&str>,
     ) -> contract::Result<RemoteFolder> {
         let list = || async { self.list_folders().await.map_err(|e| self.contract(e)) };
-        let send = || async {
-            let url = self.api.url(&["me", "mailFolders", id, "move"]);
-            let place = json!({ "destinationId": parent.unwrap_or(TOP) });
-            let request = Request::write(Method::POST, url, Some(place));
-            let answer = self.api.json(&request).await;
-            // The next list reads every folder again: the last one has the old place.
-            self.folders.lock().unwrap().followed = None;
-            match answer {
-                Ok(moved) => match Row::read(&moved) {
-                    Some(row) => Ok(row.id),
-                    None => Err(self.contract(error::unreadable())),
-                },
-                Err(e) => Err(new_folder::refused_place(self.contract(e))),
-            }
-        };
+        let send = || self.send_place(id, parent.unwrap_or(TOP));
         new_folder::move_once(id, parent, list, send).await
+    }
+
+    /// The id that the folder has in `place`.
+    async fn send_place(&self, id: &str, place: &str) -> contract::Result<String> {
+        let url = self.api.url(&["me", "mailFolders", id, "move"]);
+        let place = json!({ "destinationId": place });
+        let request = Request::write(Method::POST, url, Some(place));
+        let answer = self.api.json(&request).await;
+        // The next list reads every folder again: the last one has the old place.
+        self.folders.lock().unwrap().followed = None;
+        match answer {
+            Ok(moved) => match Row::read(&moved) {
+                Some(row) => Ok(row.id),
+                None => Err(self.contract(error::unreadable())),
+            },
+            Err(e) => Err(new_folder::refused_place(self.contract(e))),
+        }
+    }
+
+    /// Into Deleted Items. Graph has no request that gives a place and a name, and it refuses the
+    /// place when a folder there has the name: so the new name goes first.
+    pub(super) async fn trash(&self, id: &str) -> contract::Result<RemoteFolder> {
+        let list = || async { self.list_folders().await.map_err(|e| self.contract(e)) };
+        let send = async |old: RemoteFolder, trash: String, name: Option<String>| {
+            if let Some(name) = &name {
+                self.send_name(id, name).await?;
+            }
+            let moved = self.send_place(id, &trash).await;
+            if name.is_some()
+                && matches!(moved, Err(contract::Error::Rejected(_)))
+                && let Err(e) = self.send_name(id, &old.name).await
+            {
+                log::warn!("a folder that Outlook did not delete keeps its new name: {e}");
+            }
+            moved
+        };
+        new_folder::trash_once(id, list, send).await
     }
 
     async fn new_place(&self) -> Result<Option<Followed>> {

@@ -161,6 +161,13 @@ impl MailSource for GraphMail {
         Box::pin(self.put_into(folder, parent))
     }
 
+    fn trash_folder<'a>(
+        &'a self,
+        folder: &'a str,
+    ) -> BoxFuture<'a, contract::Result<Option<RemoteFolder>>> {
+        Box::pin(async move { self.trash(folder).await.map(Some) })
+    }
+
     fn sync<'a>(
         &'a self,
         since: Option<&'a SyncCursor>,

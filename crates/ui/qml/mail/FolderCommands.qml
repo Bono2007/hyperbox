@@ -11,8 +11,11 @@ QtObject {
         rename: { label: qsTr("Rename"), icon: "pencil" },
         move: { label: qsTr("Move folder…"), icon: "move" },
         hide: { label: qsTr("Hide folder"), icon: "eye-off" },
-        show: { label: qsTr("Show folder"), icon: "eye" }
+        show: { label: qsTr("Show folder"), icon: "eye" },
+        delete: { label: qsTr("Delete folder"), icon: "trash" }
     })
+    // Why "Delete folder" does nothing in a folder of another person that is for reading only.
+    readonly property string readOnlyText: qsTr("You can only read this folder.")
     // The Unified Inbox has no row, and this one command.
     readonly property var ofUnified: of({ reads: { id: "read" } })
     function of(row) {

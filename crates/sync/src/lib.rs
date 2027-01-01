@@ -52,6 +52,7 @@ mod invitations;
 pub use files::{FileOptions, QUIET, private_dir, safe_name};
 pub use invitations::{Invitation, Outcome as InvitationOutcome};
 mod jobs;
+mod label_deletes;
 pub use jobs::{FailedJob, MAX_ATTEMPTS};
 mod leftovers;
 mod local;
@@ -242,6 +243,17 @@ pub enum CalendarOutcome {
     },
 }
 
+/// What [`Engine::restore_folder`] needs to undo an [`Engine::delete_folder`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DeletedFolder {
+    pub folder: FolderId,
+    pub name: String,
+    /// Where it was; `None`: at the top level.
+    pub parent: Option<FolderId>,
+    /// Folders that are labels (Gmail): the delete that waits for [`Engine::end_folder_undo`].
+    pub labels: Option<i64>,
+}
+
 /// What the app shows. Receive them with [`Engine::events`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -362,6 +374,23 @@ pub enum Event {
         folder: FolderId,
         name: String,
         parent: Option<FolderId>,
+    },
+    /// The server refused for good to delete the Folder with this `name`: it is back in its old
+    /// place. A label comes back with a new id.
+    FolderDeleteRefused {
+        account: AccountId,
+        folder: FolderId,
+        name: String,
+    },
+    /// The server refused for good to take the Folder with this `name` out of Trash and into
+    /// `parent` (`None`: the top level), so it stays there. `taken`: a Folder in `parent` has the
+    /// name already.
+    FolderStaysInTrash {
+        account: AccountId,
+        folder: FolderId,
+        name: String,
+        parent: Option<FolderId>,
+        taken: bool,
     },
     /// A service of the Account is blocked (contract v14d): it waits for
     /// [`Engine::retry_service`]. The other services go on. `help` is the provider's page for
@@ -1930,6 +1959,53 @@ impl Engine {
             self.changed(account);
         }
         Ok(old)
+    }
+
+    /// Deletes a Folder with all that is inside: at once in the store, then on the server. A
+    /// provider with real folders moves it into Trash. Labels (Gmail) go for good, and their
+    /// request waits for [`Self::end_folder_undo`]. An error says that this folder has to stay,
+    /// and nothing changed.
+    pub async fn delete_folder(
+        &self,
+        account: AccountId,
+        folder: FolderId,
+    ) -> Result<DeletedFolder> {
+        let now = self.inner.clock.now_ms();
+        let deleted = self.inner.db.call(move |s| {
+            if label_deletes::has_labels(s, account)? {
+                label_deletes::delete(s, account, folder, now)
+            } else {
+                folder_moves::delete(s, account, folder)
+            }
+        });
+        let deleted = deleted.await?;
+        self.changed(account);
+        Ok(deleted)
+    }
+
+    /// The undo of [`Self::delete_folder`]. Labels come back with new ids: gives `(old, new)` for
+    /// each. An error says why the Folder stays deleted.
+    pub async fn restore_folder(
+        &self,
+        account: AccountId,
+        deleted: &DeletedFolder,
+    ) -> Result<Vec<(FolderId, FolderId)>> {
+        let deleted = deleted.clone();
+        let ids = self.inner.db.call(move |s| match deleted.labels {
+            Some(id) => label_deletes::restore(s, account, id),
+            None => folder_moves::restore(s, account, &deleted).map(|()| Vec::new()),
+        });
+        let ids = ids.await?;
+        self.changed(account);
+        Ok(ids)
+    }
+
+    /// The person can no longer undo this delete ([`DeletedFolder::labels`]), so it can go out.
+    pub async fn end_folder_undo(&self, account: AccountId, labels: i64) -> Result<()> {
+        let released = (self.inner.db).call(move |s| label_deletes::release(s, account, labels));
+        released.await?;
+        self.kick(account);
+        Ok(())
     }
 
     /// A local change: the lists reload, and the Account's loop sends it.

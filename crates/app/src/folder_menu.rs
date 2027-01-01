@@ -10,22 +10,31 @@ use crate::mailbox::{self, Parent, Row};
 /// A command on a Folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Command {
-    /// `create`, `rename`, `move`, `hide`, `show` or `empty`; `FolderCommands.qml` has the words and
-    /// the icon.
+    /// `create`, `rename`, `move`, `hide`, `show`, `delete` or `empty`; `FolderCommands.qml` has the
+    /// words and the icon.
     pub id: &'static str,
     /// The Folders that the command changes, or the one that a new Folder goes in. The undo of the
-    /// command changes the same ones.
+    /// command changes the same ones. Empty when the person may only read the Folder: the menu then
+    /// shows the command and says why it is off.
     pub folders: Vec<FolderId>,
 }
 
-/// The commands for the row at `at`. `renames`, `moves` and `hides`: Hyperbox can do that for this
-/// Account.
-pub fn commands(rows: &[Row], at: usize, renames: bool, moves: bool, hides: bool) -> Vec<Command> {
+/// The commands for the row at `at`. `renames`, `moves`, `hides` and `deletes`: Hyperbox can do that
+/// for this Account. A delete needs a Trash.
+pub fn commands(
+    rows: &[Row],
+    at: usize,
+    renames: bool,
+    moves: bool,
+    hides: bool,
+    deletes: bool,
+) -> Vec<Command> {
     create(rows, at)
         .into_iter()
         .chain(own(&rows[at], "rename", renames))
         .chain(own(&rows[at], "move", moves))
         .chain(visibility(rows, at, hides))
+        .chain(delete(rows, at, deletes))
         .collect()
 }
 
@@ -92,6 +101,23 @@ fn visibility(rows: &[Row], at: usize, hides: bool) -> Option<Command> {
     (!folders.is_empty()).then_some(Command { id, folders })
 }
 
+/// Moves an own Folder into Trash, or deletes the label. Not for a Folder that is in Trash already.
+fn delete(rows: &[Row], at: usize, deletes: bool) -> Option<Command> {
+    let own = |f: &&Folder| !mailbox::is_category(f) && f.role.is_none();
+    let folder = rows[at].folder.filter(own)?;
+    let top = rows[..=at].iter().rfind(|r| r.depth == 0);
+    let thrown = top.is_some_and(|r| r.key == "trash");
+    if !deletes || thrown {
+        return None;
+    }
+    let rights = &folder.rights;
+    let read_only = !(rights.delete || rights.add_mail || rights.remove_mail);
+    (rights.delete || read_only).then(|| Command {
+        id: "delete",
+        folders: rights.delete.then_some(folder.id).into_iter().collect(),
+    })
+}
+
 /// Marks all the mail of a Folder as read, where the row shows one: not in Starred, which has mail
 /// of every Folder, and not in Drafts. `archive`: what Archive lists (`mailbox::archive_folder`).
 pub fn read(row: &Row, folders: &[Folder], archive: Option<&Folder>) -> Option<Command> {
@@ -156,7 +182,14 @@ mod tests {
     fn of(folders: &[Folder], id: i64, hides: bool) -> Option<(&'static str, Vec<i64>)> {
         let rows = mailbox::rows(folders);
         let is = |r: &Row| r.folder.is_some_and(|f| f.id.0 == id);
-        let commands = commands(&rows, rows.iter().position(is).unwrap(), true, true, hides);
+        let commands = commands(
+            &rows,
+            rows.iter().position(is).unwrap(),
+            true,
+            true,
+            hides,
+            false,
+        );
         let mut others = commands
             .into_iter()
             .filter(|c| !["create", "rename", "move"].contains(&c.id));
@@ -209,7 +242,11 @@ mod tests {
         // Also in Clients, which has no mail, and where the provider cannot hide. Not in the
         // hidden Zen, and not in Receipts, which takes none.
         let places: Vec<_> = (0..rows.len())
-            .filter_map(|at| commands(&rows, at, false, false, false).into_iter().next())
+            .filter_map(|at| {
+                commands(&rows, at, false, false, false, false)
+                    .into_iter()
+                    .next()
+            })
             .map(|c| (c.id, c.folders[0].0))
             .collect();
         assert_eq!(places, [("create", 1), ("create", 2), ("create", 3)]);
@@ -225,7 +262,7 @@ mod tests {
             assert!(rows.iter().any(|row| row.label == "Older"));
             for at in 0..rows.len() {
                 assert_eq!(
-                    commands(&rows, at, false, false, false),
+                    commands(&rows, at, false, false, false, false),
                     [],
                     "{}",
                     rows[at].label
@@ -241,7 +278,7 @@ mod tests {
         let rows = mailbox::rows(&all);
         let with = |id, renames, moves| -> Vec<i64> {
             (0..rows.len())
-                .flat_map(|at| commands(&rows, at, renames, moves, true))
+                .flat_map(|at| commands(&rows, at, renames, moves, true, true))
                 .filter(|c| c.id == id)
                 .map(|c| c.folders[0].0)
                 .collect()
@@ -276,6 +313,47 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_with_the_right_can_be_deleted_once() {
+        let special = |id, name, role| Folder {
+            role: Some(role),
+            ..folder(id, None, name)
+        };
+        let of = |all: &[Folder], deletes| -> Vec<(i64, Vec<i64>)> {
+            let rows = mailbox::rows(all);
+            (0..rows.len())
+                .flat_map(|at| {
+                    let id = rows[at].folder.map_or(-1, |f| f.id.0);
+                    let commands = commands(&rows, at, false, false, false, deletes).into_iter();
+                    commands.map(move |c| (id, c))
+                })
+                .filter(|(_, c)| c.id == "delete")
+                .map(|(id, c)| (id, c.folders.iter().map(|f| f.0).collect()))
+                .collect()
+        };
+        let mut all = folders(&[4], &[2]);
+        all.push(special(7, "INBOX", FolderRole::Inbox));
+        all.push(special(8, "Trash", FolderRole::Trash));
+        all.push(folder(9, Some(8), "Old"));
+        // Also Clients, which has no mail, and the hidden Zen. Nothing in Trash, and no system folder.
+        let whole = |ids: &[i64]| ids.iter().map(|id| (*id, vec![*id])).collect::<Vec<_>>();
+        assert_eq!(of(&all, true), whole(&[5, 1, 2, 3, 4]));
+        assert!(of(&all, false).is_empty());
+
+        // Work can only be read, so the menu says it. Receipts takes mail, but cannot be deleted.
+        all[0].rights = FolderRights {
+            add_mail: false,
+            remove_mail: false,
+            add_folder: false,
+            rename: false,
+            delete: false,
+        };
+        all[4].rights.delete = false;
+        let mut found = whole(&[1, 2, 3, 4]);
+        found[0].1.clear();
+        assert_eq!(of(&all, true), found);
+    }
+
+    #[test]
     fn no_command_where_nothing_is_possible() {
         assert_eq!(of(&folders(&[], &[]), 5, false), None);
         // Without mail, and nothing inside.
@@ -290,7 +368,7 @@ mod tests {
         let rows = mailbox::rows(&folders);
         for at in 0..rows.len() {
             assert_eq!(
-                commands(&rows, at, true, true, true),
+                commands(&rows, at, true, true, true, true),
                 [],
                 "{}",
                 rows[at].label

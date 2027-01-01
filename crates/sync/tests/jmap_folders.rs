@@ -17,9 +17,17 @@ use hyperbox_jmap::{Jmap, SignIn};
 use hyperbox_sync::DEFAULT_POLL;
 use serde_json::{Value, json};
 
+/// The days of mail on this computer. Older mail is only on the server.
+const WINDOW: u32 = 30;
+
 /// The fake server with "Clients/2026" and "Private/2026", one email in each, and an engine that
 /// synced it.
 async fn synced() -> (Setup, FakeJmap) {
+    synced_with(|_| ()).await
+}
+
+/// The same, with more on the server from the start.
+async fn synced_with(more: impl FnOnce(&FakeJmap)) -> (Setup, FakeJmap) {
     let server = FakeJmap::start().await;
     {
         let mut state = server.state();
@@ -38,6 +46,7 @@ async fn synced() -> (Setup, FakeJmap) {
     let received = jiff::Timestamp::now().to_string();
     server.add_email(jmap::email("e1", "mb-c26", &received));
     server.add_email(jmap::email("e2", "mb-p26", &received));
+    more(&server);
     let account = Account {
         mail: ServiceConfig::new(
             MailBackend::Jmap {
@@ -54,6 +63,7 @@ async fn synced() -> (Setup, FakeJmap) {
     let t = setup(account, Fake::new(Vec::new())).await;
     let sign_in = SignIn::Bearer(FakeToken::new(TOKEN));
     let source = Jmap::routed(sign_in, SESSION, &[], &server.uri()).unwrap();
+    let source = source.with_window(WINDOW);
     t.engine
         .start(t.account, Session::single(Arc::new(source)), DEFAULT_POLL)
         .unwrap();
@@ -172,4 +182,68 @@ async fn folders_in_a_circle_are_at_the_top_level() {
             "Private/2026"
         ]
     );
+}
+
+/// One request for the folder, the folders inside it and all their mail, also what is not here. And
+/// one more for Undo.
+#[tokio::test]
+async fn a_deleted_folder_and_its_undo_download_no_mail_again() {
+    const HERE: usize = 400;
+    const ON_THE_SERVER: usize = 2_000;
+    let now = jiff::Timestamp::now();
+    let old = now - jiff::SignedDuration::from_hours(24 * 3 * i64::from(WINDOW));
+    let tree = ["mb-clients", "mb-c26", "mb-in-1", "mb-in-2"];
+    let (t, server) = synced_with(|server| {
+        let mut state = server.state();
+        for (id, name) in [("mb-in-1", "In 1"), ("mb-in-2", "In 2")] {
+            let mut mailbox = mailbox(id, name, None);
+            mailbox["parentId"] = json!("mb-clients");
+            state.mailboxes.push(mailbox);
+        }
+        for n in 0..ON_THE_SERVER {
+            let received = if n < HERE { now } else { old }.to_string();
+            state.add_email(jmap::email(&format!("m{n}"), tree[n % 4], &received));
+        }
+    })
+    .await;
+    for _ in 0..800 {
+        if stored(&t.engine, t.account).await.len() == HERE + 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let before = (folders(&t).await, stored(&t.engine, t.account).await);
+    assert_eq!(before.1.len(), HERE + 2);
+    let mail = server.state().emails.clone();
+    let parent = || {
+        let state = server.state();
+        let clients = state.mailboxes.iter().find(|m| m["id"] == "mb-clients");
+        clients.unwrap()["parentId"].clone()
+    };
+    // One `Mailbox/set`, and no email that the store has is read again.
+    let nothing_new = async || {
+        t.engine.wake(t.account);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let calls: Vec<Value> = server.calls().into_iter().flatten().collect();
+        server.state().requests.clear();
+        let count = |name: &str| calls.iter().filter(|call| call[0] == name).count();
+        assert_eq!(count("Mailbox/set"), 1);
+        assert_eq!(count("Email/query"), 0, "{calls:?}");
+        assert!(calls.len() < 30, "{} calls", calls.len());
+        assert!(server.state().emails == mail);
+        assert!(stored(&t.engine, t.account).await == before.1);
+    };
+    server.state().requests.clear();
+
+    let clients = before.0.iter().find(|f| f.remote_id == "mb-clients");
+    let deleted = t.engine.delete_folder(t.account, clients.unwrap().id);
+    let deleted = deleted.await.unwrap();
+    until(&t, |_| parent() == "mb-trash").await;
+    nothing_new().await;
+    assert!(paths(&folders(&t).await).contains(&"Trash/Clients/In 2".to_string()));
+
+    t.engine.restore_folder(t.account, &deleted).await.unwrap();
+    until(&t, |_| parent().is_null()).await;
+    nothing_new().await;
+    assert_eq!(folders(&t).await, before.0);
 }

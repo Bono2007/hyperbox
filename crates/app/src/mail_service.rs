@@ -108,6 +108,56 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "folderMoveRefused"]
         fn folder_move_refused(self: Pin<&mut MailService>, folder: QString);
+        /// Moves a Folder with all that is in it into Trash, or deletes the label (Gmail). The list
+        /// has the change before the server knows it. The answer is `folderDeleted` with the same
+        /// `ask`.
+        #[qinvokable]
+        #[cxx_name = "deleteFolder"]
+        fn delete_folder(self: &MailService, ask: i32, account: f64, folder: f64);
+        /// The Folder is out of its place. `deleted`, for `restoreFolder`: JSON
+        /// `{ folder, name, parent, labels }`, where `labels` (not null only for a label) is for
+        /// `endFolderUndo`. Or it is empty, and `kind` and `reason` say why nothing changed, as in
+        /// `folderCreated`.
+        #[qsignal]
+        #[cxx_name = "folderDeleted"]
+        fn folder_deleted(
+            self: Pin<&mut MailService>,
+            ask: i32,
+            deleted: QString,
+            kind: QString,
+            reason: QString,
+        );
+        /// The undo of `deleteFolder`, with what `folderDeleted` gave. The answer is
+        /// `folderRestored` with the same `ask`.
+        #[qinvokable]
+        #[cxx_name = "restoreFolder"]
+        fn restore_folder(self: &MailService, ask: i32, account: f64, deleted: &QString);
+        /// The Folder is in its place again. `ids`: the Folders that have another id now, as JSON
+        /// `[[old, new]]`.
+        #[qsignal]
+        #[cxx_name = "folderRestored"]
+        fn folder_restored(
+            self: Pin<&mut MailService>,
+            ask: i32,
+            ids: QString,
+            kind: QString,
+            reason: QString,
+        );
+        /// The undo of these deleted `labels` is gone from the screen: the server can delete them.
+        #[qinvokable]
+        #[cxx_name = "endFolderUndo"]
+        fn end_folder_undo(self: &MailService, account: f64, labels: f64);
+        /// The server did not delete the Folder, which is in its place again: JSON
+        /// `{ account, folder, name, provider }`.
+        #[qsignal]
+        #[cxx_name = "folderDeleteRefused"]
+        fn folder_delete_refused(self: Pin<&mut MailService>, folder: QString);
+        /// The server did not take the Folder out of Trash at the undo: JSON
+        /// `{ account, folder, name, parent, taken, provider }`. `taken`: `parent` (-1: the top)
+        /// has a Folder with this name.
+        #[qsignal]
+        #[cxx_name = "folderStaysInTrash"]
+        fn folder_stays_in_trash(self: Pin<&mut MailService>, folder: QString);
         /// Gives a Folder another name on the server. The answer is `folderRenamed` with the same
         /// `ask`.
         #[qinvokable]
@@ -788,6 +838,41 @@ impl cxx_qt::Initialize for qobject::MailService {
                             service.folder_move_refused(QString::from(text.as_str()))
                         })
                     }
+                    Some(Event::FolderDeleteRefused {
+                        account,
+                        folder,
+                        name,
+                    }) => {
+                        let provider = s.account(account);
+                        let provider = provider.as_ref().map_or("", menu_actions::provider);
+                        let text = json!({
+                            "account": account, "folder": folder, "name": name,
+                            "provider": provider,
+                        })
+                        .to_string();
+                        qt.queue(move |service| {
+                            service.folder_delete_refused(QString::from(text.as_str()))
+                        })
+                    }
+                    Some(Event::FolderStaysInTrash {
+                        account,
+                        folder,
+                        name,
+                        parent,
+                        taken,
+                    }) => {
+                        let provider = s.account(account);
+                        let provider = provider.as_ref().map_or("", menu_actions::provider);
+                        let text = json!({
+                            "account": account, "folder": folder, "name": name,
+                            "parent": parent.map_or(-1, |p| p.0), "taken": taken,
+                            "provider": provider,
+                        })
+                        .to_string();
+                        qt.queue(move |service| {
+                            service.folder_stays_in_trash(QString::from(text.as_str()))
+                        })
+                    }
                     // Refresh on changes to either the configured accounts or their sync states.
                     // A sent Message can have switched its Account to Graph (no event says so).
                     Some(
@@ -903,7 +988,7 @@ fn emails_answer(emails: Result<usize>) -> (f64, QString, QString) {
     }
 }
 
-/// Why a Folder was not created or renamed, as `folderCreated` and `folderRenamed` say it.
+/// Why a Folder was not created, changed or deleted, as `folderCreated` says it.
 fn not_done(error: Error) -> (&'static str, String) {
     match error {
         Error::Offline(_) => ("offline", String::new()),
@@ -912,6 +997,25 @@ fn not_done(error: Error) -> (&'static str, String) {
         Error::Rejected(reason) if reason == new_folder::EXISTS => ("exists", String::new()),
         Error::Rejected(reason) | Error::Invalid(reason) => ("refused", reason),
         _ => ("later", String::new()),
+    }
+}
+
+/// The words of `folderDeleted` and `folderRestored`: what was done, the kind and the reason.
+fn json_answer(answer: Result<impl serde::Serialize>) -> (QString, QString, QString) {
+    match answer {
+        Ok(done) => {
+            let done = json!(done).to_string();
+            (QString::from(&done), QString::default(), QString::default())
+        }
+        Err(e) => {
+            log::info!("a folder was not deleted or restored: {e}");
+            let (kind, reason) = not_done(e);
+            (
+                QString::default(),
+                QString::from(kind),
+                QString::from(&reason),
+            )
+        }
     }
 }
 
@@ -1063,6 +1167,44 @@ impl qobject::MailService {
             };
             let (kind, reason) = (QString::from(kind), QString::from(&reason));
             let _ = qt.queue(move |service| service.folder_moved(ask, old, kind, reason));
+        });
+    }
+
+    fn delete_folder(&self, ask: i32, account: f64, folder: f64) {
+        let (account, folder) = (AccountId(account as i64), FolderId(folder as i64));
+        let qt = self.qt_thread();
+        service().spawn(async move {
+            let deleted = service().engine.delete_folder(account, folder).await;
+            let (deleted, kind, reason) = json_answer(deleted);
+            let _ = qt.queue(move |service| service.folder_deleted(ask, deleted, kind, reason));
+        });
+    }
+
+    fn restore_folder(&self, ask: i32, account: f64, deleted: &QString) {
+        let account = AccountId(account as i64);
+        let deleted = serde_json::from_str(&deleted.to_string());
+        let qt = self.qt_thread();
+        service().spawn(async move {
+            let restored = match deleted {
+                Ok(deleted) => service().engine.restore_folder(account, &deleted).await,
+                Err(e) => Err(Error::Invalid(e.to_string())),
+            };
+            let (ids, kind, reason) = json_answer(restored);
+            let _ = qt.queue(move |service| service.folder_restored(ask, ids, kind, reason));
+        });
+    }
+
+    fn end_folder_undo(&self, account: f64, labels: f64) {
+        let account = AccountId(account as i64);
+        service().spawn(async move {
+            // The engine also ends it by itself, later.
+            if let Err(e) = service()
+                .engine
+                .end_folder_undo(account, labels as i64)
+                .await
+            {
+                log::warn!("the undo of deleted labels did not end: {e}");
+            }
         });
     }
 

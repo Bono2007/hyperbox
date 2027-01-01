@@ -635,6 +635,29 @@ pub trait MailSource: Send + Sync {
         })
     }
 
+    /// Puts `folder` (a `RemoteFolder::remote_id`) with everything inside it into the Folder with
+    /// the role Trash (contract v32). `rights.delete` of the Folder says where it is possible.
+    ///
+    /// The answer is the Folder as the server has it now. Its name is another one when Trash has a
+    /// Folder with the old name, and its `remote_id` can be another one too: the caller then treats
+    /// the old one as gone. `None` is Gmail: the label is gone for good with the labels inside it,
+    /// and the emails keep their other labels.
+    ///
+    /// A Folder that is in Trash already is no error and needs no change, so a caller that does not
+    /// know the end of an earlier call calls again. A Folder that the server does not have is
+    /// [`Error::NotFound`](super::Error::NotFound). Every other reason is `Rejected`, and then a
+    /// part of the labels can be gone: a list of the Folders says which ones. When the answer of
+    /// the server is lost, the source looks at the Folder before it gives the error. The default is
+    /// `Rejected`.
+    fn trash_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<Option<RemoteFolder>>> {
+        let _ = folder;
+        Box::pin(async {
+            Err(super::Error::Rejected(
+                "This account cannot delete a folder.".into(),
+            ))
+        })
+    }
+
     /// Does `action` on the server and says what became of the Message's `remote_id`:
     /// [`Applied::Renamed`] when it changed (an IMAP move: UIDPLUS COPYUID gives the new UID),
     /// [`Applied::Unchanged`] when it did not (a flag change, any action on a source whose ids

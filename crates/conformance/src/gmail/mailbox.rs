@@ -237,6 +237,7 @@ impl Mailbox {
             }
             ("POST", ["labels"]) => (5, self.create_label(&request.body)),
             ("PATCH", ["labels", id]) => (5, self.patch_label(id, &request.body)),
+            ("DELETE", ["labels", id]) => (5, self.delete_label(id)),
             ("GET", ["history"]) => (2, (200, self.read_history(request))),
             ("GET", ["messages"]) => (5, self.list(request)),
             ("GET", ["messages", id]) => {
@@ -328,6 +329,23 @@ impl Mailbox {
         let settings = self.label_settings.entry(id.into()).or_default();
         settings.extend(fields.as_object().cloned().unwrap_or_default());
         (200, json!({"id": id}))
+    }
+
+    /// Only this label: one with a longer path stays. The emails stay too, without it.
+    fn delete_label(&mut self, id: &str) -> (u16, Value) {
+        if SYSTEM.contains(&id) {
+            return invalid("Invalid delete request");
+        }
+        if !self.labels.remove(id) {
+            return (404, json!({}));
+        }
+        self.label_settings.remove(id);
+        let of_label = self.messages.iter().filter(|(_, l)| l.contains(id));
+        let of_label: Vec<String> = of_label.map(|(id, _)| id.clone()).collect();
+        for message in of_label {
+            self.change(&message, &[], &[id]);
+        }
+        (204, Value::Null)
     }
 
     fn read_history(&self, request: &Request) -> Value {

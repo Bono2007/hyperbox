@@ -217,6 +217,15 @@ impl Api {
             .map(drop)
     }
 
+    /// `DELETE users/me/<path>`.
+    pub(crate) async fn delete(&self, path: &[&str]) -> Result<()> {
+        let cost = Cost::new(quota::cost(&Method::DELETE, path, &[]), Lane::Now);
+        let req = self.request(Method::DELETE, path);
+        self.send(req, cost, RequestKind::Normal, false, None)
+            .await
+            .map(drop)
+    }
+
     async fn post_request(&self, lane: Lane, path: &[&str], req: RequestBuilder) -> Result<()> {
         let cost = Cost::new(quota::cost(&Method::POST, path, &[]), lane);
         self.send(req, cost, RequestKind::Normal, false, None)

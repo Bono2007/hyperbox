@@ -27,6 +27,7 @@ mod push;
 mod rename;
 mod submit;
 mod sync;
+mod trash_folder;
 
 fn client(fake: &FakeJmap) -> Jmap {
     Jmap::routed(

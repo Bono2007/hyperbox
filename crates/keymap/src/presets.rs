@@ -4,6 +4,7 @@
 //! entry of `PRESETS`: the tests below hold it to the rules of the built-in keys.
 
 use crate::actions::ActionDef;
+use crate::system::Os;
 
 #[derive(Debug)]
 pub struct Preset {
@@ -91,12 +92,12 @@ impl Preset {
             .expect("the default preset is in the list")
     }
 
-    /// The built-in keys of `def` in this preset.
-    pub fn keys_of(&self, def: &ActionDef) -> &'static [&'static str] {
+    /// The built-in keys of `def` in this preset on `os`.
+    pub fn keys_of(&self, def: &ActionDef, os: Os) -> &'static [&'static str] {
         self.keys
             .iter()
             .find(|(action, _)| *action == def.id)
-            .map_or(def.keys, |(_, keys)| keys)
+            .map_or_else(|| def.keys_on(os), |(_, keys)| keys)
     }
 }
 
@@ -108,7 +109,6 @@ mod tests {
     use crate::actions::ACTIONS;
     use crate::key::Sequence;
     use crate::keymap::{Keymap, System};
-    use crate::system::Os;
 
     const SYSTEMS: [System; 3] = [
         System {
@@ -196,7 +196,7 @@ mod tests {
         for os in SYSTEMS.map(|s| s.os) {
             for preset in PRESETS {
                 for def in ACTIONS {
-                    for text in preset.keys_of(def) {
+                    for text in preset.keys_of(def, os) {
                         let keys = Sequence::parse(text).unwrap();
                         let name = format!("{} {os:?} {} {text}", preset.id, def.id);
                         assert!(

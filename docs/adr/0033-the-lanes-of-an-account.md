@@ -42,6 +42,7 @@ A read can begin before a change and end after it. Each place that saves an answ
 | A folder list and a hidden folder | The hides that ended since the request go on top of the list (`DoneHides`), then the ones that wait. |
 | A folder list and a rename of a folder | The folder keeps its id (ADR 0006), so a rename needs no lock. A rename that waits is tried once in each round of the Read lane, before the list, and the store keeps the names until it ends (`renames.rs`). |
 | A folder list and a move of a folder | The moves that ended go on top of the list (`DoneMoves`), then the ones that wait. Two minutes count from the request of the list, not from its answer. Only one task at a time sends the moves (`move_turn`), and a rename waits for them. A folder that gets a new id with its move is read again. |
+| A folder list and a delete of a folder | In Trash: as a move, with the name too. A deleted label (Gmail): the lists and the pages lose it until the app closes, and the ids of labels that came back with Undo are corrected (`label_deletes.rs`). One task at a time sends the deletes and the moves (`move_turn`). |
 | The list of a whole folder | Both locks. |
 | The progress of a large change | One lane at a time, from the read of the numbers to the last event (`progress.rs`). |
 | A blocked account, or a refused sign-in | Both lanes wait. The jobs stay in the queue. |

@@ -364,3 +364,62 @@ async fn a_label_for_many_threads_waits_for_the_connection() {
     assert!(sizes.len() <= 40, "{sizes:?}");
     t.engine.shutdown().await;
 }
+
+/// One request for each label, however many emails have it, also the ones that are not here. The
+/// sync after it reads no email again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_label_with_many_emails_is_one_request_for_each_label() {
+    const HERE: u32 = 400;
+    const AT_GMAIL: u32 = 2_000;
+    let tree = ["Label_w", "Label_w1", "Label_w2", "Label_w3"];
+    let (t, gmail) = synced(HERE).await;
+    {
+        let mut mailbox = gmail.mailbox();
+        for (id, name) in tree.iter().zip(["Work", "Work/1", "Work/2", "Work/3"]) {
+            mailbox.labels.insert((*id).into());
+            let name = [("name".to_owned(), name.into())];
+            (mailbox.label_settings).insert((*id).into(), name.into_iter().collect());
+        }
+        for n in 1..=AT_GMAIL {
+            let label = tree[n as usize % 4];
+            if n <= HERE {
+                mailbox.change(&format!("m{n}"), &[label], &[]);
+            } else {
+                // From before the sync, so Hyperbox does not hear of it.
+                let labels = ["STARRED", label].map(String::from);
+                mailbox.messages.insert(format!("m{n}"), labels.into());
+            }
+        }
+    }
+    let mut without: State = server(&gmail);
+    for labels in without.values_mut() {
+        labels.retain(|label| !tree.contains(&label.as_str()));
+    }
+    let here = |all: &State| -> State {
+        let here = |id: &str| id[1..].parse::<u32>().unwrap() <= HERE;
+        let all = all.iter().filter(|(id, _)| here(id));
+        all.map(|(id, labels)| (id.clone(), labels.clone()))
+            .collect()
+    };
+    connect(&t, &gmail);
+    until(async || state(&t).await == here(&server(&gmail))).await;
+    gmail.mailbox().count_from_now();
+
+    let work = t.folder_id("Label_w").await;
+    let deleted = t.engine.delete_folder(t.account, work).await.unwrap();
+    assert!(state(&t).await == here(&without), "at once");
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(gmail.mailbox().count("DELETE labels/*"), 0);
+    let labels = deleted.labels.unwrap();
+    t.engine.end_folder_undo(t.account, labels).await.unwrap();
+    until(async || server(&gmail) == without).await;
+    t.engine.wake(t.account);
+    sleep(Duration::from_secs(1)).await;
+    let requests = gmail.mailbox().requests.clone();
+    let count = |start: &str| requests.iter().filter(|r| r.starts_with(start)).count();
+    assert_eq!(count("DELETE labels/"), 4);
+    assert_eq!(count("GET messages"), 0, "{requests:?}");
+    assert!(requests.len() < 40, "{requests:?}");
+    assert!(state(&t).await == here(&without));
+    t.engine.shutdown().await;
+}

@@ -27,7 +27,7 @@ pub fn cost(method: &Method, path: &[&str], query: &[(&str, &str)]) -> u32 {
         (&Method::GET, ["labels", ..]) => 1,
         // Google's table has `labels.update` and does not name `labels.patch`.
         (&Method::PATCH, ["labels", _]) => 5,
-        (&Method::POST, ["labels"]) => 5,
+        (&Method::POST, ["labels"]) | (&Method::DELETE, ["labels", _]) => 5,
         (&Method::GET, ["drafts"]) => 5,
         (&Method::GET, ["drafts", _]) if with_body => 60,
         (&Method::GET, ["drafts", _]) => 20,
@@ -65,6 +65,7 @@ mod tests {
         assert_eq!(cost(&Method::GET, &["labels"], &[]), 1);
         assert_eq!(cost(&Method::PATCH, &["labels", "Label_1"], &[]), 5);
         assert_eq!(cost(&Method::POST, &["labels"], &[]), 5);
+        assert_eq!(cost(&Method::DELETE, &["labels", "Label_1"], &[]), 5);
         assert_eq!(cost(&Method::POST, &["messages", "send"], &[]), 100);
         assert_eq!(cost(&Method::POST, &["messages"], &[]), 25);
         assert_eq!(cost(&Method::POST, &["messages", "abc", "trash"], &[]), 20);

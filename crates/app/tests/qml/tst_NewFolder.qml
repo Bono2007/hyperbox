@@ -91,7 +91,7 @@ Item {
 
             // Inside a folder, from its menu.
             { what: "its menu", until: () => items().length > 0, then: () => {
-                is(items().map(item => item.text).join(), "Mark all as read,New folder inside…,Rename,Move folder…,Hide folder", "the menu")
+                is(items().map(item => item.text).join(), "Mark all as read,New folder inside…,Rename,Move folder…,Hide folder,Delete folder", "the menu")
                 check(items().every(item => item.implicitWidth <= item.width), "each row of the menu shows all its words")
                 click(items()[1])
             } },

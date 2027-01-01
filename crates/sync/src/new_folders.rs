@@ -86,6 +86,7 @@ impl Worker {
             None => None,
             Some(id) => Some(self.db.call(move |s| remote_id(s, account, id)).await?),
         };
+        self.free_the_name(above.clone(), name).await?;
         let made = self.source.create_folder(above.as_deref(), name).await?;
         let (made_at, waiting) = (Instant::now(), self.new_folders.clone());
         let folder = self

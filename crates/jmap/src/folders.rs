@@ -142,6 +142,21 @@ pub(crate) async fn put_into(api: &Api, id: &str, parent: Option<&str>) -> Resul
     .await
 }
 
+/// The new name goes in the same change, so the server never has the one without the other.
+pub(crate) async fn trash(api: &Api, id: &str) -> Result<RemoteFolder> {
+    let list = || folders(api, Lane::Now);
+    new_folder::trash_once(id, list, |_, trash, name| async move {
+        let mut change = json!({ "parentId": trash });
+        if let Some(name) = name {
+            change["name"] = name.into();
+        }
+        let answer = update(api, &[id], &change).await?.remove(0);
+        answer.map_err(new_folder::refused_place)?;
+        Ok(id.to_owned())
+    })
+    .await
+}
+
 /// Hides one folder, or shows it. Each other one stays as it is for the user.
 pub(crate) async fn set_hidden(api: &Api, id: &str, hidden: bool) -> Result<()> {
     let listed = listed(api, Lane::Now).await?;

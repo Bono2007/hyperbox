@@ -144,7 +144,7 @@ Item {
                 is(shell.mailboxTitle, "Invoices", "the open folder stays open")
                 is(loads, 0, "its list does not load again")
                 check(branches() !== before, "the parents are open")
-                press("Undo")
+                key(Qt.Key_Z)
             } },
             { what: "Undo", until: () => done() && at("Invoices") !== null && row("North") === null, then: () => {
                 is(branches(), before, "the parents are closed again")

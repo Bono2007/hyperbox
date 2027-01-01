@@ -117,6 +117,13 @@ Item {
     function without(way) { return work.filter(([other]) => other !== way && !other.startsWith(way + "/")) }
 
     TestEvent { id: events }
+    // Undo, as the page and as the panel ask for it.
+    property int undone: 0
+    KeyAction { action: "app.undo"; enabled: panel.undoOffered; onActivated: ++test.undone }
+    Connections {
+        target: panel
+        function onUndoAsked() { ++test.undone }
+    }
     readonly property string closed: "Clients École Projects Taxes"
     StepDriver {
         id: driver
@@ -340,6 +347,17 @@ Item {
             } },
             { what: "a click on the folder that is gone shows the new list", until: () => names("Clients") === "Clients Projects Taxes", then: () => {
                 is(chosen.length, 0, "and opens nothing")
+                // Undo by its key, with the focus in the panel.
+                tree.focusLine(folder("Clients").line.id)
+                type("z")
+                is(undone, 0, "without a toast the key is a letter")
+                panel.undoOffered = true
+                type("z")
+                is(undone, 1, "no folder starts with z: at once")
+                is(focused(), "Clients", "the focus stays")
+                type("tz")
+                is(undone, 1, "not while letters are typed")
+                key(Qt.Key_Escape)
                 work = work.concat([["Zoo", 0]])
             } },
             { what: "the next change waits too", then: () => {
@@ -347,6 +365,24 @@ Item {
                 away()
             } },
             { what: "until the pointer leaves", until: () => names("Clients") === "Clients Projects Taxes Zoo", then: () => {
+                type("z")
+                is(undone, 1, "a folder starts with z: the key waits")
+                type("o")
+                is(focused(), "Zoo", "a second letter finds it")
+                is(undone, 1, "no Undo")
+                key(Qt.Key_Escape)
+                type("z")
+                key(Qt.Key_Home)
+                is(undone, 2, "another key ends the wait")
+                is(focused(), "Inbox", "and does its own work")
+                type("z")
+            } },
+            { what: "no second letter", until: () => undone === 3, then: () => {
+                is(focused(), "Inbox", "Undo after the wait, and the focus stays")
+                panel.undoOffered = false
+                type("z")
+                is(focused(), "Zoo", "no toast: z finds the folder")
+                key(Qt.Key_Escape)
                 events.mouseMove(folder("Clients"), 20, 10, -1, Qt.NoButton, Qt.NoModifier)
                 tree.longestWait = 200
                 work = without("Zoo")

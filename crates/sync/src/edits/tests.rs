@@ -275,7 +275,7 @@ fn an_open_row_of_the_old_journal_survives_the_update() {
         "after_send":false}"#;
     let conn = &w.s.queue.conn;
     conn.execute_batch(
-        "DROP TABLE folder_moves; DROP TABLE folder_renames; DROP INDEX actions_by_change; ALTER TABLE actions DROP COLUMN change; DROP TABLE hidden_changes; DROP TABLE folder_changes; DROP TABLE folder_change_items; DROP TABLE finished;
+        "DROP TABLE label_deletes; DROP TABLE label_delete_emails; DROP TABLE folder_moves; DROP TABLE folder_renames; DROP INDEX actions_by_change; ALTER TABLE actions DROP COLUMN change; DROP TABLE hidden_changes; DROP TABLE folder_changes; DROP TABLE folder_change_items; DROP TABLE finished;
          DROP TABLE action_edits;
          CREATE TABLE action_edits (
              id INTEGER PRIMARY KEY CHECK (id = 1),

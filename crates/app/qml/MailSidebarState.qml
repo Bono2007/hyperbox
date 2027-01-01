@@ -106,7 +106,7 @@ QtObject {
         saved[markKey(entry)] = Object.keys(now)
         branches.open = JSON.stringify(saved)
     }
-    // The folder that the person hides, shows, creates, renames or moves, for the panel (`Sidebar.asked`).
+    // The folder that the person hides, shows, creates, renames, moves or deletes, for the panel (`Sidebar.asked`).
     property var asked: null
     // Opens what this folder is in, so its row shows: a hidden one is in the block of the hidden ones.
     function reveal(account, folder) {

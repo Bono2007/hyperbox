@@ -91,6 +91,9 @@ T.Pane {
     // A command from the menu of a folder: one of FolderCommands.of(row). A null row: `create`, at the
     // top level, or `read`, for the Unified Inbox.
     signal folderCommand(real account, var row, var command)
+    // The Undo key undoes also in the panel while this is true; else its letter finds a folder.
+    property bool undoOffered: false
+    signal undoAsked()
 
     // The mailbox list's one Tab stop takes the focus (F6), else Compose.
     function focusCurrent(reason = Qt.TabFocusReason) {
