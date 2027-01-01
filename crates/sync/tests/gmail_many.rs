@@ -410,8 +410,8 @@ async fn a_deleted_label_with_many_emails_is_one_request_for_each_label() {
     assert!(state(&t).await == here(&without), "at once");
     sleep(Duration::from_millis(500)).await;
     assert_eq!(gmail.mailbox().count("DELETE labels/*"), 0);
-    let labels = deleted.labels.unwrap();
-    t.engine.end_folder_undo(t.account, labels).await.unwrap();
+    let over = t.engine.end_folder_undo(t.account, &deleted);
+    over.await.unwrap();
     until(async || server(&gmail) == without).await;
     t.engine.wake(t.account);
     sleep(Duration::from_secs(1)).await;

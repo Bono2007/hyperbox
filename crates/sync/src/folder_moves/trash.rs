@@ -11,10 +11,12 @@ use hyperbox_core::contract::{Error, Result};
 use hyperbox_core::new_folder::{EXISTS, deletable, is_inside, same};
 use rusqlite::params;
 
-use super::{Answer, FolderMove, Kind};
+use super::groups::{DeleteWay, way};
+use super::{Answer, FolderMove, Kind, groups, not_finished};
 use crate::DeletedFolder;
 use crate::account::Worker;
 use crate::db::State;
+use crate::label_deletes::after_undo;
 use crate::new_folders::as_remote;
 use crate::queue::{Db as _, Queue};
 
@@ -26,6 +28,12 @@ impl FolderMove {
         Self {
             kind: if in_trash { Kind::Restore } else { Kind::Move },
             attempts: 0,
+            // The delete in groups waited for its undo.
+            next_at: if self.kind == Kind::Groups {
+                0
+            } else {
+                self.next_at
+            },
             ..self
         }
     }
@@ -43,20 +51,35 @@ impl Queue {
         remote_id: &str,
         (old, parent): (Option<&str>, Option<&str>),
         (kind, name): (Kind, &str),
+        next_at: i64,
     ) -> Result<()> {
         self.conn
             .execute(
-                "INSERT INTO folder_moves (account, remote_id, old_parent, parent, kind, name, back)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?3)",
-                params![account.0, remote_id, old, parent, kind as i64, name],
+                "INSERT INTO folder_moves (account, remote_id, old_parent, parent, kind, name, back, next_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?3, ?7)",
+                params![
+                    account.0,
+                    remote_id,
+                    old,
+                    parent,
+                    kind as i64,
+                    name,
+                    next_at
+                ],
             )
             .db()
             .map(drop)
     }
 }
 
-/// Puts a folder into Trash in the store and lets it wait for the server.
-pub(crate) fn delete(s: &mut State, account: AccountId, folder: FolderId) -> Result<DeletedFolder> {
+/// Puts a folder into Trash in the store and lets it wait for the server, or for the end of its
+/// undo ([`groups`]).
+pub(crate) fn delete(
+    s: &mut State,
+    account: AccountId,
+    folder: FolderId,
+    now_ms: i64,
+) -> Result<DeletedFolder> {
     let folders = s.store.folders(account)?;
     let now = folders.iter().find(|f| f.id == folder);
     let now = now.ok_or_else(|| Error::NotFound("The folder is not there any more.".into()))?;
@@ -69,18 +92,32 @@ pub(crate) fn delete(s: &mut State, account: AccountId, folder: FolderId) -> Res
         return Err(Error::Rejected("This folder is in Trash already.".into()));
     }
 
+    let refuses = s.queue.without_folders_in_trash()?.contains(&account);
+    let record = crate::local::account(s.store.as_ref(), account)?;
+    let in_groups = way(&record, &folders, now, refuses) == DeleteWay::Groups;
+    let (kind, next_at) = if in_groups {
+        (Kind::Groups, after_undo(now_ms))
+    } else {
+        (Kind::Trash, 0)
+    };
     // The queue first: after a stop between the two, the next sync puts the folder into Trash.
     match s.queue.folder_move(account, &now.remote_id)? {
         // The undo of an earlier delete did not go out.
         Some(row) if !row.sent && row.old_parent.as_ref() == Some(&trash) => {
             s.queue.end_folder_move(row.id)?;
         }
+        // Nobody knows the place of the folder on the server, and the row would forget what went
+        // out.
+        Some(row) if row.sent && (in_groups || row.kind == Kind::Detour) => {
+            return Err(not_finished());
+        }
         Some(row) => s.queue.save_folder_move(
             account,
             &FolderMove {
                 parent: Some(trash.clone()),
                 attempts: 0,
-                kind: Kind::Trash,
+                next_at,
+                kind,
                 name: Some(now.name.clone()),
                 back: place,
                 ..row
@@ -90,9 +127,14 @@ pub(crate) fn delete(s: &mut State, account: AccountId, folder: FolderId) -> Res
             account,
             &now.remote_id,
             (place.as_deref(), Some(&trash)),
-            (Kind::Trash, &now.name),
+            (kind, &now.name),
+            next_at,
         )?,
     }
+    let groups = match in_groups {
+        true => (s.queue.folder_move(account, &now.remote_id)?).map(|row| row.id),
+        false => None,
+    };
     let row = list.iter_mut().find(|f| f.remote_id == now.remote_id);
     row.expect("`deletable` found it").parent = Some(trash);
     s.store.set_folders(account, &list)?;
@@ -101,6 +143,7 @@ pub(crate) fn delete(s: &mut State, account: AccountId, folder: FolderId) -> Res
         name: now.name.clone(),
         parent: now.parent,
         labels: None,
+        groups,
     })
 }
 
@@ -128,6 +171,7 @@ pub(crate) fn restore(s: &mut State, account: AccountId, deleted: &DeletedFolder
     }
 
     match s.queue.folder_move(account, &now.remote_id)? {
+        Some(row) if row.kind == Kind::Emptying => return Err(groups::goes()),
         Some(row) if !row.sent && row.old_parent == place => s.queue.end_folder_move(row.id)?,
         Some(row) => s.queue.save_folder_move(
             account,
@@ -144,6 +188,7 @@ pub(crate) fn restore(s: &mut State, account: AccountId, deleted: &DeletedFolder
                 &now.remote_id,
                 (here.and_then(|f| f.parent.as_deref()), place.as_deref()),
                 (Kind::Restore, &deleted.name),
+                0,
             )?;
         }
     }

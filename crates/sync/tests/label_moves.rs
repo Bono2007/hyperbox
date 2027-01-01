@@ -124,8 +124,8 @@ impl App {
     async fn delete(&self, id: &str) -> DeletedFolder {
         let id = self.ids().await[id];
         let deleted = self.engine.delete_folder(self.account, id).await.unwrap();
-        let labels = deleted.labels.expect("a label");
-        let over = self.engine.end_folder_undo(self.account, labels);
+        assert!(deleted.labels.is_some(), "a label");
+        let over = self.engine.end_folder_undo(self.account, &deleted);
         over.await.unwrap();
         deleted
     }

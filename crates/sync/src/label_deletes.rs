@@ -186,6 +186,12 @@ fn end(tx: &rusqlite::Connection, account: AccountId, row: &LabelDelete) -> Resu
         .map(drop)
 }
 
+/// When a delete goes out that nobody releases.
+pub(crate) fn after_undo(now: i64) -> i64 {
+    let wait = i64::try_from(LONGEST_UNDO.as_millis()).unwrap_or(i64::MAX);
+    now.saturating_add(wait)
+}
+
 /// Takes a folder and the ones inside it out of the store. The request waits for [`release`].
 pub(crate) fn delete(
     s: &mut State,
@@ -216,11 +222,10 @@ pub(crate) fn delete(
     let deleted: HashSet<&str> = labels.iter().map(|l| &*l.folder.remote_id).collect();
 
     // The queue first: after a stop between the two, the next list leaves the labels out.
-    let wait = i64::try_from(LONGEST_UNDO.as_millis()).unwrap_or(i64::MAX);
     let tx = s.queue.conn.transaction().db()?;
     tx.execute(
         "INSERT INTO label_deletes (account, labels, next_at) VALUES (?, ?, ?)",
-        params![account.0, json(&labels)?, now.saturating_add(wait)],
+        params![account.0, json(&labels)?, after_undo(now)],
     )
     .db()?;
     let id = tx.last_insert_rowid();
@@ -241,6 +246,7 @@ pub(crate) fn delete(
         name: root.name.clone(),
         parent: root.parent,
         labels: Some(id),
+        groups: None,
     })
 }
 
@@ -642,6 +648,14 @@ impl Worker {
         if moves {
             self.finish_folder_moves().await?;
         }
+        let (place, wanted) = (parent.clone(), name.clone());
+        let in_groups = self.db.call(move |s| {
+            crate::folder_moves::release_name(s, account, place.as_deref(), &wanted)
+        });
+        if in_groups.await? {
+            self.signals.kick();
+            return Err(name_waits());
+        }
         if !labels {
             return Ok(());
         }
@@ -652,11 +666,15 @@ impl Worker {
             .await?;
         match waits {
             None => Ok(()),
-            Some(_) => Err(Error::Server {
-                message: "The delete of a folder with this name is not finished.".into(),
-                retry_after: None,
-            }),
+            Some(_) => Err(name_waits()),
         }
+    }
+}
+
+fn name_waits() -> Error {
+    Error::Server {
+        message: "The delete of a folder with this name is not finished.".into(),
+        retry_after: None,
     }
 }
 

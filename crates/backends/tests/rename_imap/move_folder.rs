@@ -20,17 +20,17 @@ impl App {
         moved.unwrap_or_else(|e| panic!("{path}: {e}"))
     }
 
-    fn queue(&self) -> rusqlite::Connection {
+    pub(super) fn queue(&self) -> rusqlite::Connection {
         rusqlite::Connection::open(self.files.path().join("queue.sqlite")).unwrap()
     }
 
-    fn moves(&self) -> i64 {
+    pub(super) fn moves(&self) -> i64 {
         let sql = "SELECT count(*) FROM folder_moves";
         self.queue().query_row(sql, [], |r| r.get(0)).unwrap()
     }
 
     /// Nothing waits, and the store says the same as the server.
-    async fn settled(&self) {
+    pub(super) async fn settled(&self) {
         let end = Instant::now() + WAIT;
         loop {
             self.sync().await;
@@ -49,7 +49,7 @@ impl App {
         assert_eq!(stored, server);
     }
 
-    fn paths(&self) -> Vec<String> {
+    pub(super) fn paths(&self) -> Vec<String> {
         let s = self.imap.lock();
         let opens = |m: &&hyperbox_conformance::imap::Mailbox| {
             !m.attributes.iter().any(|a| a == "\\Noselect")
@@ -59,7 +59,7 @@ impl App {
     }
 
     /// The name of the folder around `path`.
-    async fn around(&self, path: &str) -> Option<String> {
+    pub(super) async fn around(&self, path: &str) -> Option<String> {
         let parent = self.folder(path).await.parent?;
         let all = self.folders().await;
         all.into_iter()
@@ -67,7 +67,7 @@ impl App {
             .map(|f| f.remote_id)
     }
 
-    fn renames(&self) -> usize {
+    pub(super) fn renames(&self) -> usize {
         self.imap.lock().logged("RENAME").len()
     }
 
@@ -96,7 +96,7 @@ fn refusals(events: &mut tokio::sync::broadcast::Receiver<Event>) -> Vec<String>
 }
 
 /// What a person knows an email by.
-fn known(rows: &[Row]) -> Vec<(i64, i64, String, Option<String>)> {
+pub(super) fn known(rows: &[Row]) -> Vec<(i64, i64, String, Option<String>)> {
     let row = |r: &Row| (r.id, r.thread, r.subject.clone(), r.text.clone());
     rows.iter().map(row).collect()
 }

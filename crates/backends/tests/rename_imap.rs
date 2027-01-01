@@ -25,6 +25,8 @@ use hyperbox_imap::Fingerprint;
 use hyperbox_store::SqliteStore;
 use hyperbox_sync::{AccountState, Change, DEFAULT_POLL, Engine, FolderChange, Mark};
 
+#[path = "rename_imap/delete_folder.rs"]
+mod delete_folder;
 #[path = "rename_imap/move_folder.rs"]
 mod move_folder;
 

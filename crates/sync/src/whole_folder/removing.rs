@@ -25,7 +25,7 @@ use tokio::time::Instant;
 
 use super::*;
 use crate::Event;
-use crate::folder_moves::After;
+use crate::folder_moves::{After, check_not_in_groups};
 use crate::new_folders::as_remote;
 
 /// Version 28. `folders`: the `remote_id`s, the one that the person deleted first. `change`: the
@@ -428,10 +428,17 @@ fn finish(s: &mut State, account: AccountId, row: &Removal) -> Result<()> {
     }
     crate::departed::note(s, account, &before, &list)?;
     s.store.set_folders(account, &list)?;
+    // Where the id is the path, the next folder with the same name has it too.
+    if !crate::folder_moves::has_paths(s, account)? {
+        remember_gone(&mut s.queue, account, row);
+    }
+    s.queue.end_folder_removal(row.id)
+}
+
+fn remember_gone(queue: &mut Queue, account: AccountId, row: &Removal) {
     let now = Instant::now();
     let gone = row.folders.iter().map(|id| (account, now, id.clone()));
-    s.queue.removed.0.extend(gone);
-    s.queue.end_folder_removal(row.id)
+    queue.removed.0.extend(gone);
 }
 
 impl Worker {
@@ -439,6 +446,8 @@ impl Worker {
     async fn tree(&self, folder: FolderId, turn: &OwnedMutexGuard<()>) -> Result<Tree> {
         let account = self.account;
         self.reachable("Sign in to refresh this folder.")?;
+        let check = move |s: &mut State| check_not_in_groups(s, account, folder);
+        self.db.call(check).await?;
         // The server deletes an email only while its Folder is in Trash there.
         self.finish_folder_moves().await?;
         self.refresh_folders(Some(turn)).await?;
@@ -562,6 +571,10 @@ impl Worker {
                 Ok(true) => {
                     self.db.call(move |s| finish(s, account, &row)).await?;
                     self.emit(Event::ThreadsChanged { account });
+                    if self.paths.is_some() {
+                        // `finish` does not guard against a late list there: the next one is right.
+                        self.signals.wake.notify_one();
+                    }
                     continue;
                 }
                 Ok(false) => None,
@@ -664,8 +677,8 @@ impl Worker {
 
 impl Mail {
     fn is_in(&mut self, folders: &[FolderId]) {
-        let lists = std::iter::once(&mut self.meta.folders).chain(&mut self.on_server);
-        for list in lists {
+        let known = [Some(&mut self.meta.folders), self.on_server.as_mut()];
+        for list in known.into_iter().flatten() {
             let new = folders.iter().filter(|f| !list.contains(f));
             let new: Vec<FolderId> = new.copied().collect();
             list.extend(new);

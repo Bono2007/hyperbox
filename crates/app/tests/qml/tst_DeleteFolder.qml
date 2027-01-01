@@ -100,7 +100,7 @@ Item {
         timeout: 5000
         steps: [
             { what: "the demo", until: () => work !== null && folderRow("Signed") !== null, then: () => {
-                deleting.endUndo = (account, labels) => { ended = ended.concat(labels) }
+                deleting.endUndo = (account, deleted) => { ended = ended.concat(deleted.labels ?? deleted.groups) }
                 shell.openAccounts = {}
                 shell.setBranches(work.id, Object.keys(shell.openFolders[work.id]), false)
                 shell.setBranches(work.id, [String(at("Invoices").id)], true)
@@ -336,7 +336,40 @@ Item {
                 throwIn(sent[13].folder)
                 yes(13)
             } },
-            { what: "the next folder on the page", until: () => done() && focused() === "Projects" && shell.toast.visible, then: () => is(shell.page, 0, "the page stays") }
+            { what: "the next folder on the page", until: () => done() && focused() === "Projects" && shell.toast.visible, then: () => {
+                is(shell.page, 0, "the page stays")
+                shell.toast.dismiss()
+
+                // A server that takes no folder into Trash: the question comes first.
+                stored = Object.assign({}, stored, { accounts: stored.accounts.map(a => a.name !== "Work" ? a
+                    : Object.assign({}, a, { rows: a.rows.map(r => r.label === "Projects" ? Object.assign({}, r, { deleteWay: "groups" }) : r) })) })
+                throwIn()
+            } },
+            { what: "a server without folders in Trash", until: () => done() && !shell.toast.visible && at("Projects")?.deleteWay === "groups", then: () => deleting.start(work.id, at("Projects").id) },
+            { what: "the question before the delete", until: () => deleting.dialog?.opened ?? false, then: () => {
+                is(deleting.dialog.title, "Delete “Projects”?", "its title")
+                is(deleting.dialog.body, "Gmail allows no folders in Trash, so Hyperbox moves only the emails there. The folder and the one inside it are deleted forever.", "its words")
+                is(sent.length, 14, "nothing goes yet")
+                key(Qt.Key_Return)
+            } },
+            { what: "Enter cancels", until: () => !deleting.dialog.visible, then: () => {
+                is(sent.length, 14, "nothing went")
+                deleting.start(work.id, at("Projects").id)
+            } },
+            { what: "the question again", until: () => deleting.dialog.opened, then: () => deleting.dialog.confirm() },
+            { what: "the delete in groups", until: () => !deleting.dialog.visible && sent.length === 15, then: () => {
+                throwIn(sent[14].folder)
+                deleting.answer(sent[14].ask, { folder: sent[14].folder, name: "Projects", parent: null, labels: null, groups: 7 }, "")
+                check(toast("Projects moved to Trash"), "the toast: " + shell.toast.message)
+                check(!ended.includes(7), "the undo time runs")
+                shell.toast.dismiss()
+            } },
+            { what: "the end of its undo time", until: () => !shell.toast.visible, then: () => {
+                is(ended[ended.length - 1], 7, "the server hears of it now")
+                deleting.undo({ items: [{ account: work.id, folder: 1, key: "1", name: "Travel", open: [], view: null, focus: false, left: "", deleted: { folder: 1, name: "Travel", parent: null, labels: null, groups: 7 } }] })
+                deleting.restored(sent[15].ask, [], "refused")
+                check(toast("Travel is deleted already. Its emails are in Trash."), "too late: " + shell.toast.message)
+            } }
         ]
     }
 }

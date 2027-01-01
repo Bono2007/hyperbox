@@ -77,6 +77,9 @@ pub enum FolderChange {
     /// The ones that are in the Inbox leave it.
     Archive,
     Trash,
+    /// Each email to Trash, drafts too, and only its copy in this Folder: the Folder itself goes
+    /// then (`folder_moves/groups.rs`).
+    Empty,
     /// For good, with no Undo. Only from the trash, a Folder inside it, and Spam.
     DeleteForever,
 }
@@ -161,6 +164,8 @@ enum Act {
         to: Option<Folder>,
     },
     Trash,
+    /// Out of this Folder, into the trash.
+    Empty(Folder),
     Delete,
 }
 
@@ -223,6 +228,10 @@ impl Rules {
                 return invalid("The mail is in Trash already.");
             }
             FolderChange::Trash => Act::Trash,
+            FolderChange::Empty => match mailbox.role(FolderRole::Trash) {
+                Some(trash) if trash.id != from.id => Act::Empty(trash.clone()),
+                _ => return invalid("This account has no Trash."),
+            },
             FolderChange::DeleteForever if !mailbox.places().is_bin(&from) => {
                 return invalid("Hyperbox deletes mail for good only from Trash and Spam.");
             }
@@ -300,6 +309,7 @@ impl Rules {
                     }
                 }
             }
+            Act::Empty(trash) => moved(local::step(m, &[trash], &[&self.from])),
             Act::Delete => return None,
         };
         Some(Planned {
@@ -336,6 +346,7 @@ impl Rules {
                 Goes::Folders(to.as_ref().filter(|f| !is_all(f)).map(|f| f.id))
             }
             Act::Trash => Goes::Folders(self.mailbox.role(FolderRole::Trash).map(|f| f.id)),
+            Act::Empty(trash) => Goes::Folders(Some(trash.id)),
             Act::Delete => return None,
         })
     }
@@ -488,7 +499,11 @@ impl Worker {
             .db
             .read(move |s| Rules::new(Mailbox::of(s, account)?, folder, unread_only, change))
             .await?;
-        self.reachable("Sign in to refresh this folder.")?;
+        // The loop that empties a Folder heard the server a moment ago, and its state can still be
+        // the one from before.
+        if change != FolderChange::Empty {
+            self.reachable("Sign in to refresh this folder.")?;
+        }
         let to_read = rules.marks(|c| c.seen);
         if unread_only && to_read == Some(false) {
             return Ok(Default::default());
@@ -956,7 +971,7 @@ impl Worker {
                 let places = rules.mailbox.places();
                 others.extend(rules.mailbox.folders.iter().filter(|f| places.is_bin(f)));
             }
-            Act::Move { .. } | Act::Archive { .. } | Act::Trash | Act::Delete => {}
+            Act::Move { .. } | Act::Archive { .. } | Act::Trash | Act::Empty(_) | Act::Delete => {}
         }
         if let Some(unread) = &mut facts.unread {
             for source in &sources {

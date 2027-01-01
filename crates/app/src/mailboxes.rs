@@ -61,7 +61,7 @@ use hyperbox_core::contract::query::{Clause, Query, State, Term};
 use hyperbox_core::contract::source::DraftMirror;
 use hyperbox_core::contract::store::Store;
 use hyperbox_core::folder_path::Paths;
-use hyperbox_sync::{Event, OutboxItem, OutboxState};
+use hyperbox_sync::{DeleteWay, Event, OutboxItem, OutboxState, delete_way};
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
@@ -172,6 +172,8 @@ struct Can {
     hides: HashSet<AccountId>,
     /// The Accounts that take a new Folder at the top level.
     creates: HashSet<AccountId>,
+    /// The Accounts whose server refused a Folder in Trash.
+    refuses_in_trash: HashSet<AccountId>,
     /// The Folders that Hyperbox deletes for good now: nothing shows them.
     deleted: HashSet<FolderId>,
 }
@@ -201,11 +203,13 @@ fn read(
         let mut rows = Vec::new();
         let mut inbox = 0;
         let archive = mailbox::archive_folder(account, &folders);
-        // The IMAP client has no delete yet.
-        let deletes = matches!(
-            account.mail.backend,
-            MailBackend::GmailRest | MailBackend::Graph | MailBackend::Jmap { .. }
-        ) && folders.iter().any(|f| f.role == Some(FolderRole::Trash));
+        let deletes = folders.iter().any(|f| f.role == Some(FolderRole::Trash));
+        let refuses = can.refuses_in_trash.contains(&account.id);
+        let delete_way = |folder: &Folder| match delete_way(account, &folders, folder, refuses) {
+            DeleteWay::Move => "move",
+            DeleteWay::Groups => "groups",
+            DeleteWay::Label => "label",
+        };
         let forever = folder_menu::deletes_forever(account);
         let shown = mailbox::rows(&folders);
         for (at, row) in shown.iter().enumerate() {
@@ -249,6 +253,9 @@ fn read(
                 "holdsMail": row.folder.is_none_or(|f| f.holds_mail),
                 "hidden": row.hidden,
                 "menu": menu,
+                // What a delete does: "move" into Trash, "groups" when only the emails can go there
+                // (QML asks first), or "label".
+                "deleteWay": row.folder.map_or("", delete_way),
                 "inTrash": row.folder.is_some_and(|f| bins.is_in_trash(&f.remote_id)),
                 "place": folder_menu::place(&shown, at, &folders).map_or(-1, |id| id.0),
                 "unopened": mailbox::folder_of(row, &folders).is_some_and(|f| unopened.contains(&f.id)),
@@ -382,6 +389,7 @@ async fn load(s: &'static Service, marks: Marks) -> String {
         let can = Can {
             hides: of(&|id| s.engine.hides_folders(id)),
             creates: of(&|id| s.engine.creates_folders(id)),
+            refuses_in_trash: s.engine.without_folders_in_trash().await?,
             deleted: s
                 .engine
                 .folders_being_deleted(accounts.iter().map(|a| a.id).collect())
@@ -439,7 +447,7 @@ impl qobject::Mailboxes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hyperbox_core::contract::model::ProfileId;
+    use hyperbox_core::contract::model::{MailSemantics, ProfileId};
     use hyperbox_core::contract::source::RemoteFolder;
     use hyperbox_store::SqliteStore;
 
@@ -773,6 +781,58 @@ mod tests {
     }
 
     #[test]
+    fn a_row_says_what_a_delete_does() {
+        let endpoint = hyperbox_core::contract::model::Endpoint {
+            host: "mail.example.com".into(),
+            port: 993,
+            security: hyperbox_core::contract::model::Security::Tls,
+            user: "me@example.com".into(),
+        };
+        let way = |profile: ProfileId, trash_takes: bool, refuses: bool, path: &str| {
+            let mut store = SqliteStore::in_memory().unwrap();
+            let account = crate::service::google_account("me@example.com".into(), "Work".into(), 1);
+            let id = store.add_account(&account).unwrap();
+            let mut trash = RemoteFolder::new("Trash", "Trash", Some(FolderRole::Trash));
+            trash.rights.add_folder = trash_takes;
+            let travel = RemoteFolder::new(path, "Travel", None);
+            store.set_folders(id, &[trash, travel]).unwrap();
+            let mut accounts = store.accounts().unwrap();
+            accounts[0].mail.backend = MailBackend::Imap(endpoint.clone());
+            accounts[0].semantics = MailSemantics::folders();
+            accounts[0].profile = profile;
+            let mut can = Can::default();
+            can.refuses_in_trash.extend(refuses.then_some(id));
+            let (marks, drafts) = (Marks::new(), HashMap::new());
+            let read = read(
+                &store,
+                &accounts,
+                &marks,
+                drafts,
+                &[],
+                &HashSet::new(),
+                &can,
+            );
+            let read = read.unwrap();
+            let rows = read["accounts"][0]["rows"].as_array().unwrap();
+            let row = rows.iter().find(|r| r["label"] == "Travel").unwrap();
+            let menu = row["menu"].as_array().unwrap();
+            assert!(menu.iter().any(|c| c["id"] == "delete"), "{menu:?}");
+            row["deleteWay"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(way(ProfileId::Generic, true, false, "Travel"), "move");
+        assert_eq!(way(ProfileId::Generic, false, false, "Travel"), "groups");
+        assert_eq!(way(ProfileId::Generic, true, true, "Travel"), "groups");
+        assert_eq!(
+            way(ProfileId::Proton, true, false, "Folders/Travel"),
+            "groups"
+        );
+        assert_eq!(
+            way(ProfileId::Proton, true, false, "Labels/Travel"),
+            "label"
+        );
+    }
+
+    #[test]
     fn each_provider_moves_folders_and_proton_no_label() {
         let imap = MailBackend::Imap(hyperbox_core::contract::model::Endpoint {
             host: "mail.example.com".into(),
@@ -806,7 +866,7 @@ mod tests {
             let can = Can {
                 hides: HashSet::new(),
                 creates: HashSet::new(),
-                deleted: HashSet::new(),
+                ..Can::default()
             };
             let read = read(
                 &store,
@@ -850,7 +910,7 @@ mod tests {
         let can = Can {
             hides: HashSet::from([accounts[0].id]),
             creates: HashSet::from([accounts[1].id]),
-            deleted: HashSet::new(),
+            ..Can::default()
         };
         let read = read(
             &store,

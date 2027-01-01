@@ -452,6 +452,7 @@ fn finish(s: &mut State, account: AccountId) -> Result<()> {
         "label_deletes",
         "label_delete_emails",
         "folder_removals",
+        "no_folder_in_trash",
     ] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE account = ?"),

@@ -4,6 +4,7 @@
 mod change_connection;
 mod connect;
 mod create;
+mod delete_folder;
 mod delete_forever;
 mod deletes_many;
 mod hardening;

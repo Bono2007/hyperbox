@@ -122,12 +122,12 @@ fn delete(rows: &[Row], at: usize, deletes: bool) -> Option<Command> {
 
 /// Whether Hyperbox can delete a Folder for good for this Account.
 pub fn deletes_forever(account: &Account) -> bool {
-    // The IMAP client has no delete yet, and Gmail has no Folder in Trash. The demo, a Gmail
-    // account, can have one.
-    let client = matches!(
-        account.mail.backend,
-        MailBackend::Graph | MailBackend::Jmap { .. }
-    );
+    // Gmail has no Folder in Trash, over IMAP too. The demo, a Gmail account, can have one.
+    let client = match account.mail.backend {
+        MailBackend::Graph | MailBackend::Jmap { .. } => true,
+        MailBackend::Imap(_) => !account.semantics.no_folder,
+        _ => false,
+    };
     client || account.settings["demo"] == true
 }
 
@@ -174,7 +174,7 @@ pub fn empty(row: &Row, folders: &[Folder]) -> Option<Command> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hyperbox_core::contract::model::{AccountId, FolderRole};
+    use hyperbox_core::contract::model::{AccountId, FolderRole, MailSemantics};
     use hyperbox_core::contract::source::FolderRights;
 
     fn folder(id: i64, parent: Option<i64>, name: &str) -> Folder {
@@ -435,7 +435,10 @@ mod tests {
         };
         assert!(deletes_forever(&account(Some(MailBackend::Graph))));
         assert!(!deletes_forever(&account(Some(MailBackend::GmailRest))));
-        assert!(!deletes_forever(&account(None)), "IMAP");
+        let mut imap = account(None);
+        assert!(!deletes_forever(&imap), "Gmail over IMAP");
+        imap.semantics = MailSemantics::folders();
+        assert!(deletes_forever(&imap));
         let mut demo = account(Some(MailBackend::GmailRest));
         demo.settings = serde_json::json!({ "demo": true });
         assert!(deletes_forever(&demo));

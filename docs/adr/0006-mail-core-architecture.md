@@ -492,13 +492,22 @@ What each source does:
 - **Microsoft Graph: `PATCH` with the free name when it needs one, then `POST mailFolders/{id}/move`** to Deleted Items. A refused move gives the old name back.
 - **JMAP: one `Mailbox/set update`** with the `parentId` of Trash and the free name. Never `destroy`: that is for good.
 - **Gmail API: `DELETE labels/{id}`, one for each label.** The labels inside go first and the label itself goes last, so a second call after a stop finds the rest. Gmail takes the label from all its emails itself.
-- **IMAP and Proton Bridge** do not have it yet.
+- **IMAP: one `RENAME`** to a free name in Trash (`crates/imap/src/delete_folder.rs`), which takes the folders inside along. A label of Gmail over IMAP goes with `DELETE`, one for each label, and a label of Proton (in `Labels`) too. No command names an email there: no `EXPUNGE`, no `\Deleted`. `DELETE` is possible only in the person's own namespace.
 
-**Outlook and JMAP: a delete is a move.** `Engine::delete_folder` writes a row of the kind `Trash` in the table `folder_moves` (queue version 26), and `Engine::restore_folder` (Undo) one of the kind `Restore`. So everything from v31 about the lists, the wait and the errors is true for both. What is different:
+**Outlook, JMAP and IMAP: a delete is a move.** `Engine::delete_folder` writes a row of the kind `Trash` in the table `folder_moves` (queue version 26), and `Engine::restore_folder` (Undo) one of the kind `Restore`. So everything from v31 about the lists, the wait and the errors is true for both. What is different:
 - The row keeps the name and the place from before. Undo moves the folder and then gives it its name back, also when the server changed the name in Trash.
 - When the old place has another folder with this name, the folder stays in Trash and the app gets `Event::FolderStaysInTrash`. When the old place is gone or is in Trash itself, the folder goes to the top level: nothing is lost, and the person sees it.
 - A refused delete puts the folder back and gives `Event::FolderDeleteRefused`.
 - A new folder and a rename first send a waiting delete of a folder with the same name, because the server has the name until then.
+
+**On IMAP the folder gets new ids in Trash, and again with the Undo**, with the saved steps of a move (`crates/sync/src/folder_moves/by_path.rs`). After a stop nobody knows what the server did, so the engine first looks for a new folder in Trash with this name, or this name and a number, that the server moved from the old path.
+
+**A server that takes no folder into Trash** (Proton Bridge, a Trash with `\Noinferiors`, some servers that say nothing before the first try): `crates/sync/src/folder_moves/groups.rs`.
+- All emails of the folder and of the folders inside go to Trash, also the ones that are not on this computer, and then the empty folders go for good. The person loses the folders and no email, so the app asks first (`hyperbox_sync::delete_way`).
+- The row in `folder_moves` has the kind `Groups` while the person can press Undo, which is before the first request, as for Gmail. Then it has the kind `Emptying`, and there is no Undo: an email in Trash does not say from which folder it came.
+- The work goes in rounds, and each round starts with the list of the server. So a stop has no state of its own: a folder that is gone is done, and an email that came meanwhile goes in the next round. A round waits for each job that names one of the folders. After 10 rounds that delete nothing, the folder comes back with `Event::FolderDeleteRefused` and with the emails that are left in it.
+- Only `MailSource::delete_folder` (v34) takes a folder away, the inner ones first. IMAP has no `DELETE` that refuses a mailbox with mail. So the source counts the emails two times, and the second count (`STATUS`) is the last request before the `DELETE`. An email that comes between these two goes with the folder. A message with the flag `\Deleted` counts as an email.
+- When the server refuses the `RENAME` into Trash, the folder comes back and the app says it. The table `no_folder_in_trash` (queue version 29) keeps that account, so the next delete asks the person and goes in groups.
 
 **Gmail: Undo is before the request.** A deleted label does not come back with its emails, so the request waits until the person can no longer press Undo (`Engine::end_folder_undo`), 5 minutes at most, or until the next start. The tables `label_deletes` and `label_delete_emails` (`crates/sync/src/label_deletes.rs`) keep the labels and which emails had them.
 - The labels leave the store at once. The lists and the pages of the server lose them too, also those that are older than the delete. A page that comes while the delete waits changes the saved emails, so Undo gives what the server has now.

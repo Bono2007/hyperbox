@@ -74,6 +74,7 @@ impl Model {
                 folders.insert(trash.into());
             }
             FolderChange::Trash => *folders = BTreeSet::from([trash.into()]),
+            FolderChange::Empty => go(from, Some(trash)),
             FolderChange::DeleteForever => drop(self.mail.remove(&n)),
         }
         self.mail.get(&n) != Some(&old)
@@ -121,7 +122,9 @@ impl Model {
                         folders.extend(was.iter().cloned());
                     }
                 }
-                FolderChange::DeleteForever => unreachable!("it has no Undo"),
+                FolderChange::Empty | FolderChange::DeleteForever => {
+                    unreachable!("it has no Undo")
+                }
             }
             changed += usize::from((folders.clone(), *seen, *starred) != old);
         }

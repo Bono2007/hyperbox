@@ -646,6 +646,7 @@ impl Worker {
     /// be ready.
     pub(crate) async fn slice(&self, batch: &mut Batch) -> Result<bool> {
         self.signals.take_kick();
+        self.delete_in_groups().await?;
         if self.two_lanes() {
             self.slice_of_drafts().await?;
             return Ok(false);
@@ -690,7 +691,7 @@ impl Worker {
     /// One slice of the lane of the changes.
     pub(crate) async fn slice_of_changes(&self, batch: &mut Batch) -> Result<bool> {
         if self.paths.is_some() {
-            self.send_moves_by_path().await?;
+            self.send_folders_by_path().await?;
         }
         let _guard = self.changes_on_sure_paths().await?;
         self.slice_of_jobs(batch).await
@@ -699,12 +700,15 @@ impl Worker {
     async fn slice_of_jobs(&self, batch: &mut Batch) -> Result<bool> {
         self.retire_drafts().await?;
         self.send_hidden_changes().await?;
-        // A move by path waits for the next slice: this one does not hold the lock of the reads.
-        if self.paths.is_none() || !self.two_lanes() {
+        // A change of a path waits for the next slice: this one does not hold the lock of the reads.
+        let has_locks = self.paths.is_none() || !self.two_lanes();
+        if has_locks {
             self.send_folder_moves().await?;
         }
         self.send_label_deletes().await?;
-        self.send_folder_removals().await?;
+        if has_locks {
+            self.send_folder_removals().await?;
+        }
         self.flush_queue(batch).await
     }
 
@@ -756,12 +760,16 @@ impl Worker {
         if self.is_blocked(Service::Mail) {
             return Ok(None);
         }
+        let account = self.account;
+        let rounds = move |s: &mut State| crate::folder_moves::next_round_due(s, account);
+        let rounds = self.db.call(rounds).await?;
         let drafts = self.next_draft().await?;
+        let mine = [rounds, drafts].into_iter().flatten().min();
         if self.two_lanes() {
-            return Ok(drafts);
+            return Ok(mine);
         }
         let jobs = self.next_change().await?;
-        Ok([jobs, drafts].into_iter().flatten().min())
+        Ok([jobs, mine].into_iter().flatten().min())
     }
 
     /// The next due server draft.
@@ -1118,7 +1126,7 @@ impl Worker {
                 .call(move |s| refuse_stuck_deletes(s, account))
                 .await?;
             batch.deletes_refused |= stuck.is_some();
-            self.report_failure(&queued.job, error);
+            self.report_failure(&queued.job, error).await;
         }
         Ok(())
     }
@@ -1200,7 +1208,7 @@ impl Worker {
             _ => false,
         };
         if delete || !told {
-            self.report_failure(&first.job, error.clone());
+            self.report_failure(&first.job, error.clone()).await;
         }
         if let Job::Apply(action) = &first.job {
             batch.refused = Some(action.clone());
@@ -1241,11 +1249,15 @@ impl Worker {
     }
 
     /// The person hears that a job does not happen.
-    fn report_failure(&self, job: &Job, error: Error) {
+    async fn report_failure(&self, job: &Job, error: Error) {
+        let (account, sent) = (self.account, job.clone());
         if is_delete(job) {
             self.refused().get_or_insert(error);
-        } else {
-            let account = self.account;
+            return;
+        }
+        // The delete of the folder asks again, and its own refusal is the one that the person hears.
+        let empties = move |s: &mut State| crate::folder_moves::empties(s, account, &sent);
+        if !self.db.call(empties).await.unwrap_or(false) {
             self.emit(Event::ActionFailed { account, error });
         }
     }

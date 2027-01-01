@@ -339,7 +339,7 @@ async fn a_sync_before_the_end_of_the_delete_does_not_hide_the_shared_copy() {
         s.copy("INBOX", 1, "Trash");
         s.expunge("INBOX", 1);
         s.log.clear();
-        s.fail_next("NAMESPACE", "NO [UNAVAILABLE] busy");
+        s.fail_next("SELECT", "NO [UNAVAILABLE] busy");
     }
 
     let mut app = world.start(Some(app.id)).await;
@@ -347,7 +347,8 @@ async fn a_sync_before_the_end_of_the_delete_does_not_hide_the_shared_copy() {
     assert_eq!(world.copies(), [0, 1, 1]);
     app.nothing_special();
     let log = world.imap.lock().log.clone();
-    let tries = |line: &&String| *line == "NAMESPACE";
+    // Only the delete opens a mailbox to change it.
+    let tries = |line: &&String| line.starts_with("SELECT ");
     let between = log.split(|line| tries(&line)).nth(1).unwrap();
     assert!(
         between.iter().any(|line| line.starts_with("EXAMINE Trash")),

@@ -52,6 +52,7 @@ mod folder_moves;
 mod hidden_changes;
 mod invitations;
 pub use files::{FileOptions, QUIET, private_dir, safe_name};
+pub use folder_moves::{DeleteWay, way as delete_way};
 pub use invitations::{Invitation, Outcome as InvitationOutcome};
 mod jobs;
 mod label_deletes;
@@ -260,6 +261,9 @@ pub struct DeletedFolder {
     pub parent: Option<FolderId>,
     /// Folders that are labels (Gmail): the delete that waits for [`Engine::end_folder_undo`].
     pub labels: Option<i64>,
+    /// The emails go to Trash in groups ([`DeleteWay::Groups`]): the delete that waits for
+    /// [`Engine::end_folder_undo`].
+    pub groups: Option<i64>,
 }
 
 /// What the app shows. Receive them with [`Engine::events`].
@@ -2107,9 +2111,10 @@ impl Engine {
     }
 
     /// Deletes a Folder with all that is inside: at once in the store, then on the server. A
-    /// provider with real folders moves it into Trash. Labels (Gmail) go for good, and their
-    /// request waits for [`Self::end_folder_undo`]. An error says that this folder has to stay,
-    /// and nothing changed.
+    /// provider with real folders moves it into Trash. Labels (Gmail) go for good, and where Trash
+    /// takes no folder the emails go there and the folder goes for good ([`DeleteWay`]): the first
+    /// request of these two waits for [`Self::end_folder_undo`]. An error says that this folder has
+    /// to stay, and nothing changed.
     pub async fn delete_folder(
         &self,
         account: AccountId,
@@ -2118,10 +2123,16 @@ impl Engine {
         let now = self.inner.clock.now_ms();
         let deleted = self.inner.db.call(move |s| {
             check_not_deleted(s, account, folder)?;
-            if label_deletes::has_labels(s, account)? {
-                label_deletes::delete(s, account, folder, now)
-            } else {
-                folder_moves::delete(s, account, folder)
+            let record = local::account(s.store.as_ref(), account)?;
+            let folders = s.store.folders(account)?;
+            let gone = || Error::NotFound("The folder is not there any more.".into());
+            let found = folders.iter().find(|f| f.id == folder).ok_or_else(gone)?;
+            // The refusals of the server make no label.
+            match folder_moves::way(&record, &folders, found, false) {
+                DeleteWay::Label => label_deletes::delete(s, account, folder, now),
+                DeleteWay::Move | DeleteWay::Groups => {
+                    folder_moves::delete(s, account, folder, now)
+                }
             }
         });
         let deleted = deleted.await?;
@@ -2149,9 +2160,25 @@ impl Engine {
         Ok(ids)
     }
 
-    /// The person can no longer undo this delete ([`DeletedFolder::labels`]), so it can go out.
-    pub async fn end_folder_undo(&self, account: AccountId, labels: i64) -> Result<()> {
-        let released = (self.inner.db).call(move |s| label_deletes::release(s, account, labels));
+    /// The accounts whose server refused a folder in Trash, for [`delete_way`].
+    pub async fn without_folders_in_trash(&self) -> Result<HashSet<AccountId>> {
+        let refused = self.inner.db.call(|s| s.queue.without_folders_in_trash());
+        refused.await
+    }
+
+    /// The person can no longer undo this delete, so it can go out. Nothing for one that went out
+    /// at once.
+    pub async fn end_folder_undo(&self, account: AccountId, deleted: &DeletedFolder) -> Result<()> {
+        let (labels, groups) = (deleted.labels, deleted.groups);
+        let released = self.inner.db.call(move |s| {
+            if let Some(id) = labels {
+                label_deletes::release(s, account, id)?;
+            }
+            if let Some(id) = groups {
+                folder_moves::release(s, account, id)?;
+            }
+            Ok(())
+        });
         released.await?;
         self.kick(account);
         Ok(())

@@ -62,8 +62,9 @@ async fn delete(t: &Setup, id: &str) -> DeletedFolder {
 
 /// The person can no longer press Undo.
 async fn over(t: &Setup, deleted: &DeletedFolder) {
-    let id = deleted.labels.expect("a label");
-    t.engine.end_folder_undo(t.account, id).await.unwrap();
+    assert!(deleted.labels.is_some(), "a label");
+    let over = t.engine.end_folder_undo(t.account, deleted);
+    over.await.unwrap();
     run_for(1).await;
 }
 

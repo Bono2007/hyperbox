@@ -468,6 +468,17 @@ async fn a_message_goes_out_of_a_folder_inside_the_trash() {
     assert_eq!(left(&world), ["Archive:1", "Trash/Old:2"]);
 }
 
+/// The folder that the person deleted was only a place for other ones.
+#[tokio::test]
+async fn a_message_goes_out_of_a_folder_below_a_place_without_mail() {
+    let world = world(PLAIN).await;
+    world.imap.lock().add_mailbox("Trash/Work/Plans", &[], 120);
+    put(&world, "one", &["Trash/Work/Plans"]);
+    let applied = delete(&world, "Trash/Work/Plans/120:1").await;
+    assert_eq!(applied.unwrap(), Applied::Gone);
+    assert_eq!(left(&world), [""; 0]);
+}
+
 /// "Empty Trash" keeps what is in the folders inside.
 #[tokio::test]
 async fn a_delete_from_the_trash_keeps_the_copy_in_a_folder_inside() {

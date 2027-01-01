@@ -293,8 +293,8 @@ fn the_jobs_and_what_is_finished_name_the_new_ids() {
     };
     let labels = json(&[label("Work/A", "Work"), label("Work2/A", "Work2")]).unwrap();
     insert(&s, "label_deletes", &[("labels", &labels)]);
-    let removed = json(&["Work", "Work/A", "Work2"]).unwrap();
-    insert(&s, "folder_removals", &[("folders", &removed)]);
+    let removal = json(&["Work", "Work/A", "Work2"]).unwrap();
+    insert(&s, "folder_removals", &[("folders", &removal)]);
 
     plan(
         &mut s,
@@ -334,8 +334,8 @@ fn the_jobs_and_what_is_finished_name_the_new_ids() {
     assert_eq!(kept.0.remote_id, "Home/1");
     let labels = json(&[label("Home/A", "Home"), label("Work2/A", "Work2")]).unwrap();
     assert_eq!(column(&s, "label_deletes", "labels"), [labels]);
-    let removed = json(&["Home", "Home/A", "Work2"]).unwrap();
-    assert_eq!(column(&s, "folder_removals", "folders"), [removed]);
+    let removal = json(&["Home", "Home/A", "Work2"]).unwrap();
+    assert_eq!(column(&s, "folder_removals", "folders"), [removal]);
 }
 
 /// The store knows a Folder `Work2` from before, which is gone on the server.
@@ -397,8 +397,8 @@ fn the_ids_change_only_with_the_plan() {
 #[test]
 fn a_waiting_rename_of_an_older_version_stays() {
     let (s, _, dir) = world();
-    let old = "DROP TABLE folder_removals; ALTER TABLE folder_renames DROP COLUMN plan;
-               PRAGMA user_version = 26;";
+    let old = "DROP TABLE no_folder_in_trash; DROP TABLE folder_removals;
+               ALTER TABLE folder_renames DROP COLUMN plan; PRAGMA user_version = 26;";
     s.queue.conn.execute_batch(old).unwrap();
     drop(s);
     let queue = Queue::open(&dir.path().join("q.sqlite3")).unwrap();

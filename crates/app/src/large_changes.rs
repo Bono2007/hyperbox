@@ -120,7 +120,7 @@ pub fn facts(change: &LargeChange) -> Value {
         FolderChange::Unstar => ("unstar", -1),
         FolderChange::Move(to) => ("move", to.0),
         FolderChange::Archive => ("archive", -1),
-        FolderChange::Trash => ("trash", -1),
+        FolderChange::Trash | FolderChange::Empty => ("trash", -1),
         FolderChange::DeleteForever => ("delete", -1),
     };
     json!({

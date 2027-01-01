@@ -18,6 +18,7 @@ use hyperbox_mime::headers;
 
 use crate::actions::open_mailbox;
 use crate::cursor::parse_remote_id;
+use crate::folders::Tree;
 use crate::gmail;
 use crate::marks::of_server;
 use crate::session::{Session, has_code};
@@ -70,13 +71,18 @@ async fn run(session: &mut Session, remote_ids: &[&str], results: &mut Results) 
         ))));
         return Ok(());
     }
-    let folders = session.list().await?;
+    let Tree {
+        mailboxes, no_mail, ..
+    } = session.tree().await?;
     let namespaces = session.namespaces().await?;
-    let (own, others): (Vec<_>, Vec<_>) = folders.into_iter().partition(|f| namespaces.own(f));
+    let (mut own, others): (Vec<_>, Vec<_>) =
+        mailboxes.into_iter().partition(|f| namespaces.own(f));
     let shared: Vec<_> = others
         .iter()
         .filter(|f| matches!(f.role, Some(FolderRole::Trash | FolderRole::Spam)))
         .collect();
+    // A place that holds no mail can be between Trash and a Folder in it.
+    own.extend(no_mail);
     let Bins { special, in_trash } = Bins::of(&own);
     let bins: Vec<&str> = special.iter().map(String::as_str).collect();
     let is_in_trash = |path: &str| in_trash.iter().any(|f| f == path);

@@ -689,6 +689,19 @@ impl Session {
         Ok(())
     }
 
+    /// Deletes a mailbox with the mail in it (RFC 3501 6.3.4). The mailboxes inside it stay.
+    pub(crate) async fn delete_mailbox(&mut self, path: &str) -> Result<()> {
+        // Some servers refuse it for an open mailbox, or close the connection after it.
+        let open = self.selected.as_deref();
+        if open.is_some_and(|open| !same_mailbox(open, "INBOX")) {
+            self.examine("INBOX").await?;
+        }
+        let command = Command::new("DELETE").mailbox(path)?;
+        self.run(command, |_| false).await?;
+        self.statuses.clear();
+        Ok(())
+    }
+
     /// The delimiter of the server; `None` when it has one level of mailboxes.
     pub(crate) async fn delimiter(&mut self) -> Result<Option<String>> {
         let list = Command::new("LIST").string("").string("");

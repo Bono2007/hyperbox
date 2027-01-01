@@ -73,10 +73,11 @@ impl Paths {
         })
     }
 
-    /// The Folder `id` with its name after `above`, which ends with the delimiter. The name stays
-    /// as the server wrote it.
+    /// The Folder `id` with its name, or with `name`, after `above`, which ends with the delimiter.
+    /// A name that does not change stays as the server wrote it.
     fn moved_to(
         id: &str,
+        name: Option<&str>,
         above: String,
         delimiter: Option<String>,
         gmail: bool,
@@ -92,10 +93,14 @@ impl Paths {
                 around.map_or(old.as_str(), |(at, d)| &old[at + d.len()..])
             }
         };
+        let (level, name) = match (name, shown(level)) {
+            (Some(name), now) if name != now => (encode_utf7(name), name.to_owned()),
+            (_, now) => (level.to_owned(), now),
+        };
         Self {
             new: format!("{above}{level}"),
             above,
-            name: shown(level),
+            name,
             delimiter,
             old,
         }
@@ -119,6 +124,14 @@ impl Paths {
                 .is_some_and(|d| rest.starts_with(d))
         };
         (rest.is_empty() || inside()).then(|| format!("{to}{rest}"))
+    }
+}
+
+/// The name that a move gives, when it gives one.
+fn new_name(change: Change<'_>) -> Option<&str> {
+    match change {
+        Change::Into { name, .. } => Some(name),
+        Change::Name(_) | Change::Parent(_) => None,
     }
 }
 
@@ -167,7 +180,7 @@ impl ImapSource {
         // The list can show the top level as the inside of a Folder (`around`).
         let done = |folder: RemoteFolder| match change {
             Change::Name(_) => folder,
-            Change::Parent(asked) => RemoteFolder {
+            Change::Parent(asked) | Change::Into { parent: asked, .. } => RemoteFolder {
                 parent: asked.map(str::to_owned),
                 ..folder
             },
@@ -193,10 +206,12 @@ impl ImapSource {
             Change::Name(name) => {
                 new_folder::renamable(&others, &target.remote_id, name)?;
             }
-            Change::Parent(parent) => {
+            Change::Parent(parent) | Change::Into { parent, .. } => {
                 let parent = self.around(&listed, parent, &at);
-                new_folder::movable(&others, &target.remote_id, parent)?;
-                if target.parent.as_deref() == parent {
+                let name = new_name(change);
+                new_folder::movable_as(&others, &target.remote_id, parent, name)?;
+                if target.parent.as_deref() == parent && name.is_none_or(|name| name == target.name)
+                {
                     return Ok(done(target.clone()));
                 }
                 if self
@@ -213,7 +228,7 @@ impl ImapSource {
         self.drop_stale_subscriptions(&listed, &at).await?;
         let refused = |e| match change {
             Change::Name(_) => e,
-            Change::Parent(_) => new_folder::refused_place(e),
+            Change::Parent(_) | Change::Into { .. } => new_folder::refused_place(e),
         };
         match self.ask(&at.old, &at.new).await? {
             Asked::Done => {}
@@ -290,15 +305,20 @@ impl ImapSource {
             };
             match change {
                 Change::Name(name) => Paths::renamed(folder, name, here, self.gmail),
-                Change::Parent(parent) => {
+                Change::Parent(parent) | Change::Into { parent, .. } => {
                     let parent = parent.map(path_of);
+                    let name = new_name(change);
                     let (above, there) = place(&mut c, parent, self.folder_root).await?;
                     if here != there {
                         let reason = "the delimiter there is another one";
                         return Err(new_folder::refused_place(Error::Rejected(reason.into())));
                     }
+                    let in_name = |d: &&str| name.is_some_and(|name| name.contains(d));
+                    if let Some(d) = here.as_deref().filter(in_name) {
+                        return Err(new_folder::separator(d));
+                    }
                     let gmail = self.gmail;
-                    Ok(Paths::moved_to(folder, above, here, gmail, listed))
+                    Ok(Paths::moved_to(folder, name, above, here, gmail, listed))
                 }
             }
         }

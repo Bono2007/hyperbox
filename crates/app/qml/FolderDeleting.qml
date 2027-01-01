@@ -6,7 +6,8 @@ import Hyperbox.Ui
 // Deletes folders for the whole window: the row that goes, the view and the focus after it, and the
 // toast with its Undo (board Folders, states delete to delete-refuse). Most folders go to Trash. A
 // label goes from its emails, and the server hears of it when the toast is gone, because it cannot
-// bring a label back.
+// bring a label back. The same for a server that takes no folder into Trash: only the emails go
+// there, and Hyperbox asks first.
 Item {
     id: root
 
@@ -41,11 +42,15 @@ Item {
     // Properties for the tests.
     property var send: (ask, account, folder) => MailService.deleteFolder(ask, account, folder)
     property var sendBack: (ask, account, deleted) => MailService.restoreFolder(ask, account, JSON.stringify(deleted))
-    property var endUndo: (account, labels) => MailService.endFolderUndo(account, labels)
+    property var endUndo: (account, deleted) => MailService.endFolderUndo(account, JSON.stringify(deleted))
+    readonly property alias dialog: dialogLoader.item
+    // The folder that the dialog is about: { account, id }.
+    property var question: null
 
     onNavChanged: {
         for (const item of waiting) if (isAway(item)) leave(item)
         if (landing.length > 0) land()
+        if (dialog?.visible && isAway({ account: question.account, folder: question.id })) dialog.close()
     }
 
     function accountOf(id) { return nav.accounts.find(a => a.id === id) ?? null }
@@ -76,6 +81,38 @@ Item {
         if (!row || waiting.some(item => item.account === account && item.folder === row.id)) return
         if (!row.menu.some(command => command.id === "delete" && command.folders.length))
             return shell.compose.showToast({ message: qsTr("You can only read this folder"), icon: "info" })
+        if (row.deleteWay !== "groups") return go(account, row)
+        question = { account, id: row.id }
+        dialogLoader.active = true
+        dialog.open()
+    }
+    function agreed() {
+        const row = rowOf(question.account, question.id)
+        if (row) go(question.account, row)
+    }
+    function questionText() {
+        const row = question ? rowOf(question.account, question.id) : null
+        if (!row) return ""
+        const provider = accountOf(question.account).provider, n = branchOf(question.account, row).length - 1
+        const trash = fill(qsTr("%1 allows no folders in Trash, so Hyperbox moves only the emails there."), provider)
+        return trash + " " + (n === 0 ? qsTr("The folder is deleted forever.") : n === 1 ? qsTr("The folder and the one inside it are deleted forever.")
+            : qsTr("The folder and the %1 folders inside it are deleted forever.").arg(n))
+    }
+    Loader {
+        id: dialogLoader
+        active: false
+        sourceComponent: Dialog {
+            objectName: "deleteFolderDialog"
+            readonly property var row: root.question ? root.rowOf(root.question.account, root.question.id) : null
+            title: root.fill(qsTr("Delete “%1”?"), row ? root.toasts.nameOf(root.question.account, row) : "")
+            body: root.questionText()
+            confirmText: qsTr("Delete folder")
+            danger: true
+            enterConfirms: false
+            onAccepted: root.agreed()
+        }
+    }
+    function go(account, row) {
         const branch = branchOf(account, row), open = sidebarState.openFolders[account] ?? {}
         const view = shell.scope === account && branch.includes(String(shell.folderId)) ? shell.folderRow : null
         const item = {
@@ -84,7 +121,7 @@ Item {
         }
         waiting = waiting.concat(item)
         landing = landing.filter(other => other.account !== account || keyNow(other.key) !== item.key)
-        sidebarState.asked = { account, key: item.key, deleted: true, leaves: view !== null, trash: !accountOf(account).labels }
+        sidebarState.asked = { account, key: item.key, deleted: true, leaves: view !== null, trash: !accountOf(account).labels && row.deleteWay !== "label" }
         send(item.ask, account, row.id)
     }
     // The folder is out of its place: the person leaves it, when it was on screen.
@@ -126,8 +163,9 @@ Item {
     }
     // The toast is gone, and its Undo with it.
     function end(group) {
-        if (group.undone || group.joined || !group.labels) return
-        for (const item of group.items) endUndo(item.account, item.deleted.labels)
+        if (group.undone || group.joined) return
+        // The others went out at once.
+        for (const { account, deleted } of group.items) if (deleted.labels !== null || (deleted.groups ?? null) !== null) endUndo(account, deleted)
     }
 
     // ---- Undo, the last one first: a folder can be inside another one of them.
@@ -181,6 +219,7 @@ Item {
     function notBack(item, kind) {
         const label = item.deleted.labels !== null
         if (kind === "exists") return taken(item.account, item.name, placeOf(item.account, Number(keyNow(String(item.deleted.parent ?? -1)))), label)
+        if (kind === "refused" && (item.deleted.groups ?? null) !== null) return sayNo(fill(qsTr("%1 is deleted already. Its emails are in Trash."), item.name))
         if (kind === "refused" && label) return sayNo(fill(qsTr("%1 deleted %2 already"), accountOf(item.account)?.provider ?? "", item.name))
         sayNo(fill(qsTr("Hyperbox did not bring %1 back"), item.name), qsTr("Try again"), () => undo({ items: [item], undone: false }))
     }

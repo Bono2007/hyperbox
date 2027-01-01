@@ -6,7 +6,7 @@ import Hyperbox.Ui
 import "../../../ui/tests/support"
 
 // Folders that are deleted, over the demo: the menu, the folder in Trash, two of them, the open one,
-// a label, and the toast of a refusal. The demo has only labels, so the answers about Trash are made
+// a label, the question of a server without folders in Trash, and the toast of a refusal. The demo has only labels, so the answers about Trash are made
 // here. The out file names the theme and the size:
 //   hb capture crates/app/tests/capture/DeleteFolder.qml dark-1440x900.png 1440 900
 // Each state is a picture beside it, <theme>-<size>-<state>.png: the app has a window of its own.
@@ -101,7 +101,14 @@ Item {
             shell.go(work.id, "", folder("North"))
             throwAway("Clients")
         }, () => shell.toast.visible && shell.mailbox === "inbox"],
+        ["delete-ask", () => {
+            reset()
+            shell.nav = Object.assign({}, shell.nav, { accounts: shell.nav.accounts.map(a => a.name !== "Work" ? a
+                : Object.assign({}, a, { rows: a.rows.map(r => r.label === "Clients" ? Object.assign({}, r, { deleteWay: "groups" }) : r) })) })
+            deleting.start(work.id, folder("Clients").id)
+        }, () => deleting.dialog.opened],
         ["delete-refuse", () => {
+            deleting.dialog.close()
             reset()
             MailService.folderDeleteRefused(JSON.stringify({ account: work.id, folder: folder("Travel").id, name: "Travel", provider: "Outlook" }))
         }, () => shell.toast.visible],

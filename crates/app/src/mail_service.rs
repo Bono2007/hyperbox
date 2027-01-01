@@ -115,8 +115,8 @@ pub mod qobject {
         #[cxx_name = "deleteFolder"]
         fn delete_folder(self: &MailService, ask: i32, account: f64, folder: f64);
         /// The Folder is out of its place. `deleted`, for `restoreFolder`: JSON
-        /// `{ folder, name, parent, labels }`, where `labels` (not null only for a label) is for
-        /// `endFolderUndo`. Or it is empty, and `kind` and `reason` say why nothing changed, as in
+        /// `{ folder, name, parent, labels, groups }`: `labels` is not null only for a label, and
+        /// `groups` only when the emails go to Trash in groups. Or it is empty, and `kind` and `reason` say why nothing changed, as in
         /// `folderCreated`.
         #[qsignal]
         #[cxx_name = "folderDeleted"]
@@ -143,10 +143,11 @@ pub mod qobject {
             kind: QString,
             reason: QString,
         );
-        /// The undo of these deleted `labels` is gone from the screen: the server can delete them.
+        /// The undo of a delete is gone from the screen: the server can hear of it. `deleted` as in
+        /// `restoreFolder`.
         #[qinvokable]
         #[cxx_name = "endFolderUndo"]
-        fn end_folder_undo(self: &MailService, account: f64, labels: f64);
+        fn end_folder_undo(self: &MailService, account: f64, deleted: &QString);
         /// The server did not delete the Folder, which is in its place again: JSON
         /// `{ account, folder, name, provider }`.
         #[qsignal]
@@ -1268,16 +1269,15 @@ impl qobject::MailService {
         });
     }
 
-    fn end_folder_undo(&self, account: f64, labels: f64) {
+    fn end_folder_undo(&self, account: f64, deleted: &QString) {
         let account = AccountId(account as i64);
+        let Ok(deleted) = serde_json::from_str(&deleted.to_string()) else {
+            return log::warn!("the undo of no deleted folder ended");
+        };
         service().spawn(async move {
             // The engine also ends it by itself, later.
-            if let Err(e) = service()
-                .engine
-                .end_folder_undo(account, labels as i64)
-                .await
-            {
-                log::warn!("the undo of deleted labels did not end: {e}");
+            if let Err(e) = service().engine.end_folder_undo(account, &deleted).await {
+                log::warn!("the undo of a deleted folder did not end: {e}");
             }
         });
     }

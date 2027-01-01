@@ -168,6 +168,8 @@ pub struct Server {
     pub renamed_uidvalidity: Option<u32>,
     /// RENAME takes the subscriptions along.
     pub renames_subscriptions: bool,
+    /// The server makes and moves no mailbox into this one, and LIST does not tell it.
+    pub no_folders_in: Option<String>,
 }
 
 fn quoted(text: &str) -> String {
@@ -199,6 +201,9 @@ impl Server {
         if self.mailboxes.iter().any(|m| m.path == to) {
             return Some("NO [ALREADYEXISTS] exists".into());
         }
+        if self.is_closed(to) {
+            return Some("NO [CANNOT] no mailboxes inside this one".into());
+        }
         let parent = |m: &Mailbox| m.path == from && m.attributes.iter().any(|a| a == "\\Noselect");
         if self.fixed_parents && self.mailboxes.iter().any(parent) {
             return Some("NO [CANNOT] this mailbox holds no mail".into());
@@ -226,6 +231,36 @@ impl Server {
         if self.renames_subscriptions {
             for path in self.subscribed.iter_mut().filter(|path| here(path)) {
                 *path = format!("{to}{}", &path[from.len()..]);
+            }
+        }
+        None
+    }
+
+    /// The mailbox around `path` takes no mailboxes.
+    fn is_closed(&self, path: &str) -> bool {
+        self.mailboxes.iter().any(|m| {
+            let inside = format!("{}{}", m.path, self.delimiter_of(&m.path).trim_matches('"'));
+            let told = m.attributes.iter().any(|a| a == "\\Noinferiors");
+            path.starts_with(&inside) && (told || self.no_folders_in.as_ref() == Some(&m.path))
+        })
+    }
+
+    /// DELETE: the mail goes with the mailbox, and the mailboxes inside stay. Gives the refusal.
+    fn delete(&mut self, path: &str) -> Option<String> {
+        let Some(at) = self.mailboxes.iter().position(|m| m.path == path) else {
+            return Some("NO [NONEXISTENT] no such mailbox".into());
+        };
+        let inside = format!("{path}{}", self.delimiter_of(path).trim_matches('"'));
+        if self.mailboxes.iter().any(|m| m.path.starts_with(&inside)) {
+            let mailbox = &mut self.mailboxes[at];
+            mailbox.attributes = vec!["\\Noselect".into()];
+            mailbox.messages.clear();
+        } else {
+            self.mailboxes.remove(at);
+        }
+        for mail in self.mailboxes.iter_mut().flat_map(|m| &mut m.messages) {
+            if let Some(gmail) = &mut mail.gmail {
+                gmail.labels.remove(path);
             }
         }
         None
@@ -437,6 +472,7 @@ impl FakeImap {
             fixed_parents: false,
             renamed_uidvalidity: None,
             renames_subscriptions: false,
+            no_folders_in: None,
             stale_status: Vec::new(),
             alpn: Vec::new(),
         }));
@@ -917,6 +953,12 @@ fn handle(server: &mut Server, conn: &mut Conn, tag: &str, args: &[Tok]) -> (Str
                     Next::Continue,
                 );
             }
+            if server.is_closed(&path) {
+                return (
+                    format!("{tag} NO [CANNOT] no mailboxes inside this one\r\n"),
+                    Next::Continue,
+                );
+            }
             let uidvalidity = 900 + server.mailboxes.len() as u32;
             server.add_mailbox(&path, &[], uidvalidity);
             out += &ok("created");
@@ -927,6 +969,13 @@ fn handle(server: &mut Server, conn: &mut Conn, tag: &str, args: &[Tok]) -> (Str
             out += &match refusal {
                 Some(refusal) => format!("{tag} {refusal}\r\n"),
                 None => ok("renamed"),
+            };
+        }
+        "DELETE" => {
+            let refusal = server.delete(&rest[0].text());
+            out += &match refusal {
+                Some(refusal) => format!("{tag} {refusal}\r\n"),
+                None => ok("deleted"),
             };
         }
         "LIST" if rest.get(1).is_some_and(|pattern| pattern.text().is_empty()) => {

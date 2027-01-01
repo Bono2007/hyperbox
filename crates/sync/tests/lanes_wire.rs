@@ -335,6 +335,7 @@ struct Here {
     name: String,
     message: MessageId,
     thread: ThreadId,
+    /// A stop of the app in the middle of a COPY gives it two for a time.
     place: String,
     seen: bool,
 }
@@ -347,20 +348,22 @@ async fn emails_here(t: &Setup) -> Vec<Here> {
         let ids = s.remote_ids(account)?;
         for thread in s.threads_for_remote(account, &ids)? {
             for (m, _) in s.thread(thread)? {
-                assert_eq!(m.folders.len(), 1, "{}", m.remote_id);
-                let place = folders.iter().find(|f| f.id == m.folders[0]).unwrap();
-                let place = match (place.role, place.name.as_str()) {
-                    (Some(FolderRole::Inbox), _) => INBOX,
-                    (Some(FolderRole::Trash), _) => TRASH,
-                    (None, "Travel" | "Projects" | "Label_1") => TRAVEL,
-                    other => panic!("{other:?}"),
+                let place = |id: &FolderId| {
+                    let place = folders.iter().find(|f| f.id == *id).unwrap();
+                    match (place.role, place.name.as_str()) {
+                        (Some(FolderRole::Inbox), _) => INBOX,
+                        (Some(FolderRole::Trash), _) => TRASH,
+                        (None, "Travel" | "Projects" | "Label_1") => TRAVEL,
+                        other => panic!("{other:?}"),
+                    }
                 };
+                let places: Vec<&str> = m.folders.iter().map(place).collect();
                 mail.push(Here {
                     remote_id: m.remote_id.clone(),
                     name: m.message_id.clone().unwrap_or_default(),
                     message: m.id,
                     thread,
-                    place: place.into(),
+                    place: places.join(", "),
                     seen: m.flags.seen,
                 });
             }
@@ -691,6 +694,8 @@ async fn no_imap_page_takes_a_change_back() {
         let mut look = async |gone: bool| {
             let mut now: HashMap<String, u8> = HashMap::new();
             for mail in emails_here(&world.t).await {
+                let one = [INBOX, TRAVEL, TRASH].contains(&mail.place.as_str());
+                assert!(one, "{server:?}: {} in {}", mail.name, mail.place);
                 let step = step_of(&mail);
                 let twice = now.insert(mail.name.clone(), step);
                 assert_eq!(twice, None, "{server:?}: {} two times", mail.name);
