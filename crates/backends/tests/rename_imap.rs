@@ -625,6 +625,28 @@ async fn a_broken_server_still_gives_new_mail() {
     }
 }
 
+/// Hyperbox cannot see which paths the server has, so no list of the folders reaches the store.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_that_fails_takes_no_mail_away() {
+    let mut app = App::new(2).await;
+    let rows = app.rows().await;
+    app.reopen(Box::new(app.store())).await;
+    app.renamed_and_stopped("Customers");
+    let from = app.log();
+    for _ in 0..6 {
+        app.imap.lock().fail_next("LIST", "NO [UNAVAILABLE] later");
+    }
+    app.start().await;
+    while app.waiting() > 0 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        app.engine.wake(app.id);
+    }
+    app.quiet().await;
+    assert!(app.imap.lock().failures.is_empty());
+    assert_eq!(app.rows().await, after(&rows, "Customers"));
+    assert_eq!(downloads(&app.imap.lock(), from), [] as [&str; 0]);
+}
+
 /// One email in two folders is one row, and a mark reaches both copies.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_copies_of_an_email_stay_one() {
