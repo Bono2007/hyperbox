@@ -85,6 +85,9 @@ pub struct Script {
     pub imap: bool,
     /// Moves that gave a Message a new id: (old, new).
     pub renames: Vec<(String, String)>,
+    /// The cursor of the last sync that told renames, and what it told. The same cursor gets them
+    /// again, as on a real server.
+    told: Option<(Option<SyncCursor>, Vec<(String, String)>)>,
     next_uid: u32,
     /// `apply` waits this long before it acts (an action in flight).
     pub apply_delay: Option<Duration>,
@@ -438,7 +441,31 @@ impl Script {
     /// The renames so far as changes (old id deleted, new id new), as an IMAP server reports a
     /// move in its next sync.
     fn rename_changes(&mut self) -> Vec<Change> {
-        std::mem::take(&mut self.renames)
+        let renames = std::mem::take(&mut self.renames);
+        self.as_changes(renames)
+    }
+
+    /// The renames since this cursor, and the next cursor.
+    fn renames_since(&mut self, since: Option<&SyncCursor>) -> (Vec<Change>, SyncCursor) {
+        let again = self
+            .told
+            .take()
+            .filter(|(cursor, _)| cursor.as_ref() == since);
+        let mut renames = again.map(|(_, told)| told).unwrap_or_default();
+        renames.append(&mut self.renames);
+        let Some((_, last)) = renames.last() else {
+            return (
+                Vec::new(),
+                since.cloned().unwrap_or(SyncCursor("empty".into())),
+            );
+        };
+        let next = SyncCursor(format!("after {last}"));
+        self.told = Some((since.cloned(), renames.clone()));
+        (self.as_changes(renames), next)
+    }
+
+    fn as_changes(&self, renames: Vec<(String, String)>) -> Vec<Change> {
+        renames
             .into_iter()
             .flat_map(|(old, new)| {
                 let moved = self.server.get(&new).map(|m| m.as_new(&new));
@@ -849,21 +876,22 @@ impl MailSource for Fake {
                 return Ok(s.by_cursor.remove(i).1);
             }
             if let Some(wanted) = s.sync_now.take() {
-                let moved = s.rename_changes();
+                let (moved, cursor) = s.renames_since(since);
                 let messages = s.messages(wanted).into_iter();
                 let others = messages.filter(|m| !moved.contains(m));
                 return Ok(Changes {
                     changes: moved.iter().cloned().chain(others).collect(),
-                    cursor: since.cloned().unwrap_or(SyncCursor("now".into())),
+                    cursor,
                     more: false,
                     unopened: Vec::new(),
                 });
             }
             // With no scripted answer, the server reports its moves (and nothing else).
             s.pages.pop_front().unwrap_or_else(|| {
+                let (changes, cursor) = s.renames_since(since);
                 Ok(Changes {
-                    changes: s.rename_changes(),
-                    cursor: since.cloned().unwrap_or(SyncCursor("empty".into())),
+                    changes,
+                    cursor,
                     more: false,
                     unopened: Vec::new(),
                 })

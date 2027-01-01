@@ -102,8 +102,8 @@ async fn watching(
 /// connection, and a second folder is polled when the cap has no IDLE room for it.
 #[tokio::test]
 async fn the_cap_is_never_passed_under_load() {
-    // (cap, IDLE connections, connections in use: command, readers and IDLE)
-    for (cap, idles, used) in [(2, 1, 2), (3, 1, 3), (4, 1, 4), (8, 2, 5)] {
+    // (cap, IDLE connections, connections in use: command, changes, readers and IDLE)
+    for (cap, idles, used) in [(2, 1, 2), (3, 1, 3), (4, 1, 4), (8, 2, 6)] {
         let world = world(&["UIDPLUS", "IDLE"]).await;
         let source = Arc::new(world.source().with_limits(&semantics(cap), NO_LIMITS));
         let watchers = watching(&world, &source, idles).await;
