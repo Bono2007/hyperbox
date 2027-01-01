@@ -57,6 +57,12 @@ impl Remote {
     }
 }
 
+/// The renames that a sync told.
+struct Told {
+    since: Option<SyncCursor>,
+    renames: Vec<(String, String)>,
+}
+
 /// What the fake server answers, and what it was asked.
 #[derive(Default)]
 pub struct Script {
@@ -87,7 +93,7 @@ pub struct Script {
     pub renames: Vec<(String, String)>,
     /// The cursor of the last sync that told renames, and what it told. The same cursor gets them
     /// again, as on a real server.
-    told: Option<(Option<SyncCursor>, Vec<(String, String)>)>,
+    told: Option<Told>,
     next_uid: u32,
     /// `apply` waits this long before it acts (an action in flight).
     pub apply_delay: Option<Duration>,
@@ -447,11 +453,8 @@ impl Script {
 
     /// The renames since this cursor, and the next cursor.
     fn renames_since(&mut self, since: Option<&SyncCursor>) -> (Vec<Change>, SyncCursor) {
-        let again = self
-            .told
-            .take()
-            .filter(|(cursor, _)| cursor.as_ref() == since);
-        let mut renames = again.map(|(_, told)| told).unwrap_or_default();
+        let again = self.told.take().filter(|told| told.since.as_ref() == since);
+        let mut renames = again.map(|told| told.renames).unwrap_or_default();
         renames.append(&mut self.renames);
         let Some((_, last)) = renames.last() else {
             return (
@@ -460,7 +463,10 @@ impl Script {
             );
         };
         let next = SyncCursor(format!("after {last}"));
-        self.told = Some((since.cloned(), renames.clone()));
+        self.told = Some(Told {
+            since: since.cloned(),
+            renames: renames.clone(),
+        });
         (self.as_changes(renames), next)
     }
 

@@ -192,7 +192,7 @@ impl Worker {
             return self.rename_path(paths, folder, name).await;
         }
         // Two halves in one tree would be hard to finish.
-        self.finish_rename().await?;
+        self.finish_rename(None).await?;
         // The server compares the name with the folders beside it, so it needs the new place.
         self.finish_folder_moves().await?;
         let parent = self.db.call(move |s| parent_of(s, account, folder));
