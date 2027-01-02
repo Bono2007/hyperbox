@@ -1345,6 +1345,11 @@ fn resolve_gone(state: &mut State, run: &mut Run, gone: &BTreeSet<Loc>, report: 
         }
         if state.is_alias(loc) {
             run.moved.insert(state.canonical(loc));
+            // A page that crossed a move saw the email in both mailboxes, and took the new copy for
+            // an alias. The store then has the Message under the id of that copy.
+            if report {
+                run.deleted.push(state.place_id(loc));
+            }
             state.remove(loc);
             continue;
         }

@@ -229,12 +229,18 @@ async fn one_message_id_is_one_message_across_mailboxes() {
     // Another client removes the copy from Archive.
     world.imap.lock().expunge("Archive", archive_uid);
     let (calls, cursor) = sync_all(&source, Some(cursor), 10).await;
+    // The store can have the email under the id of the copy, when Hyperbox moved it there.
     assert_eq!(
         calls.concat(),
-        [Change::Folders {
-            remote_id: format!("INBOX/101:{inbox_uid}"),
-            folders: vec!["INBOX".into()],
-        }]
+        [
+            Change::Deleted {
+                remote_id: format!("Archive/102:{archive_uid}"),
+            },
+            Change::Folders {
+                remote_id: format!("INBOX/101:{inbox_uid}"),
+                folders: vec!["INBOX".into()],
+            }
+        ]
     );
 
     // … and copies it there again.
