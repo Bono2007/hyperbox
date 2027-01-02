@@ -47,8 +47,8 @@ FocusScope {
     function next() {
         if (nextButton.enabled === false || root.turning) return
         if (step < 3) return go(step + 1)
-        save()
-        turnCall.run("turnOn", {})
+        saveLater.stop()
+        turnCall.run("turnOn", draft)
     }
     function back() {
         if (root.turning) return
