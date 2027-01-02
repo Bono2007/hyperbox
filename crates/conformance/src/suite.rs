@@ -230,6 +230,8 @@ impl MailSource for Pages {
             if n > 1 && since.is_none() && self.fault == Fault::HoldRescan {
                 self.entered.notify_one();
                 self.release.notified().await;
+                // A change that fails beside the page makes the engine ask for it again.
+                self.release.notify_one();
             }
             if n == 2 && self.fault == Fault::CutSecond {
                 (self.cut_next_fetch)();
