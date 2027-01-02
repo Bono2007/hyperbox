@@ -331,6 +331,7 @@ impl Worker {
                 Err(Error::NotFound(_)) => continue,
                 changed => changed?,
             };
+            self.signals.kick_changes.notify_one();
             if let Some(undo) = changed.undo {
                 self.db
                     .call(move |s| s.queue.forget_folder_change(undo))
@@ -347,8 +348,8 @@ impl Worker {
         let (account, id) = (self.account, row.id);
         let _reads = self.signals.reads.clone().lock_owned().await;
         self.sure_of_paths().await?;
+        let _changes = self.changes_soon().await;
         self.finish_folder_moves().await?;
-        let _changes = self.changes_too().await;
         let _turn = self.move_turn.lock().await;
 
         let list = self.source.folders().await?;

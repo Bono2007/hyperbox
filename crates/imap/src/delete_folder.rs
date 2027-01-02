@@ -77,11 +77,13 @@ impl ImapSource {
         new_folder::delete_once(id, || self.list_folders(), send).await
     }
 
+    /// For a DELETE of the mailbox at `path`.
     async fn with_session(
         &self,
         path: &str,
         work: impl AsyncFnOnce(&mut Session, &str) -> Result<()>,
     ) -> Result<()> {
+        self.change_connection_leaves().await;
         let mut slot = self.connection.lock().await;
         let mut c = self.connection(&mut slot).await?;
         let result = work(&mut c, path).await;

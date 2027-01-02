@@ -3,7 +3,8 @@
 //!
 //! While a row waits, the store has the old ids and the new place. The ids change only when the
 //! server was seen with the new paths, so each request is followed by a look at its list. The
-//! caller holds the lock of the reads from before the request until the ids are saved.
+//! caller holds the locks of the reads and of the changes from before the request until the ids are
+//! saved (with one lane, no change runs beside the reads).
 //!
 //! The delete of a folder is a move too, into Trash and perhaps with another name. Its undo is a
 //! move and then a rename. What the server did before a stop can be each of these, also the delete
@@ -52,6 +53,26 @@ fn has(moved: &[Pair], remote_id: &str) -> bool {
 }
 
 impl Worker {
+    /// The moves and the deletes of whole folders that may go, for the lane of the changes: it
+    /// holds no lock yet.
+    pub(crate) async fn send_folders_by_path(&self) -> Result<()> {
+        let account = self.account;
+        let next = self.db.call(move |s| {
+            let moves = super::next_due(s, account)?;
+            let removals = crate::whole_folder::removing::next_due(&s.queue, account)?;
+            Ok(moves.into_iter().chain(removals).min())
+        });
+        let next = next.await?;
+        if next.is_none_or(|at| at > self.clock.now_ms()) {
+            return Ok(());
+        }
+        let _reads = self.signals.reads.lock().await;
+        self.sure_of_paths().await?;
+        let _changes = self.changes_soon().await;
+        self.send_folder_moves().await?;
+        self.send_folder_removals().await
+    }
+
     /// After a stop or a lost answer: what the server did of the move that went out gets its new
     /// ids before anything else names them. A move that did not begin goes out in its turn.
     pub(crate) async fn find_sent_move(&self, paths: &Arc<dyn FolderPaths>) -> Result<()> {

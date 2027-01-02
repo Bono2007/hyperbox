@@ -535,6 +535,8 @@ async fn a_stop_between_the_two_files_ends_at_the_next_start() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_connection_after_the_rename_loses_nothing() {
     let app = App::new(2).await;
+    // A sync that still runs would take one of the answers.
+    app.quiet().await;
     let (folders, rows) = (app.folders().await, app.rows().await);
     let from = app.log();
     {
@@ -869,4 +871,87 @@ async fn a_gmail_label_takes_its_labels_along_and_the_ids_stay() {
             .folders
             .contains(&"Job/2026".into())
     );
+}
+
+/// The changes have a lane of their own. A rename waits for the group that is at the server, and
+/// the groups after it use the new path.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_in_the_middle_of_a_large_move_loses_no_email() {
+    const EACH: usize = 60;
+    let app = App::new(EACH).await;
+    let before = app.rows().await;
+    let (release, hold) = tokio::sync::oneshot::channel();
+    app.imap.lock().pause = Some(("UID MOVE".into(), hold));
+    let (from, to) = (app.folder("Clients/Acme").await, app.folder("INBOX").await);
+    let change = FolderChange::Move(to.id);
+    let moves = app.engine.change_folder(app.id, from.id, false, change);
+    moves.await.unwrap();
+    while app.imap.lock().pause.is_some() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let renamed = app.rename("Clients", "Customers");
+    let group = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(app.waiting(), 0, "the rename waits for the group");
+        release.send(()).unwrap();
+    };
+    let (renamed, ()) = tokio::join!(renamed, group);
+    assert_eq!(renamed.unwrap().name, "Customers");
+    app.sync().await;
+    app.sync().await;
+    assert_eq!(app.waiting(), 0);
+    let now = app.rows().await;
+    assert_eq!(now.len(), before.len());
+    for row in &now {
+        let old = before.iter().find(|r| r.subject == row.subject).unwrap();
+        assert_eq!(
+            (row.id, row.thread),
+            (old.id, old.thread),
+            "{}",
+            row.subject
+        );
+        assert_eq!(app.places(&row.subject), row.folders, "{}", row.subject);
+    }
+    let inbox = now.iter().filter(|r| r.folders == ["INBOX"]).count();
+    assert_eq!(inbox, 2 * EACH);
+}
+
+/// The server has the new path and nobody could look yet. A change with the old path would find no
+/// mailbox and get lost, so the lane of the changes looks first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_waits_until_the_paths_of_the_server_are_known() {
+    let app = App::new(2).await;
+    // A sync that still runs would take one of the answers.
+    app.quiet().await;
+    {
+        let mut s = app.imap.lock();
+        s.cut_next("RENAME", 0);
+        s.fail_after("LIST", 2, "* BYE away");
+        for _ in 0..200 {
+            s.fail_next("LIST", "* BYE away");
+        }
+    }
+    app.rename("Clients", "Customers").await.unwrap();
+    assert_eq!(app.waiting(), 1);
+    let from = app.log();
+    let id = MessageId(app.row("Clients/Acme 1").await.id);
+    let read = FlagChanges {
+        seen: Some(true),
+        ..Default::default()
+    };
+    app.engine.set_flags(id, read).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    {
+        let mut s = app.imap.lock();
+        let early = s.log[from..].iter().find(|l| l.starts_with("SELECT"));
+        assert_eq!(early, None, "a change before the look");
+        s.failures.clear();
+    }
+    app.sync().await;
+    app.sync().await;
+    assert_eq!(app.waiting(), 0);
+    assert_eq!(app.row("Clients/Acme 1").await.folders, ["Customers/Acme"]);
+    assert!(!app.row("Clients/Acme 1").await.unread);
+    let seen = app.imap.lock().flags_of("Customers/Acme", 1);
+    assert_eq!(seen, ["\\Seen"]);
 }

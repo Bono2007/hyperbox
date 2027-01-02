@@ -457,17 +457,7 @@ impl Worker {
     }
 
     pub(crate) async fn reads_now(&self) -> OwnedMutexGuard<()> {
-        // Join the fair lock queue before asking the background read to yield.
-        let acquire = self.signals.reads.clone().lock_owned();
-        tokio::pin!(acquire);
-        tokio::select! {
-            biased;
-            guard = &mut acquire => guard,
-            () = std::future::ready(()) => {
-                self.signals.foreground_waiting.notify_one();
-                acquire.await
-            }
-        }
+        self.signals.reads_now().await
     }
 
     /// Why the server gives no answer now, with the text for a missing sign-in.
@@ -494,7 +484,7 @@ impl Worker {
         let unread_only = matches!(scope, Scope::Unread);
         // Until the jobs are in the queue: no page and no job comes between the list and them.
         let _reads = self.foreground_gate().await?;
-        let _changes = self.changes_too().await;
+        let _changes = self.changes_soon().await;
         let rules = self
             .db
             .read(move |s| Rules::new(Mailbox::of(s, account)?, folder, unread_only, change))
@@ -550,7 +540,7 @@ impl Worker {
         let account = self.account;
         // A delete that ends between the list and the store is in neither, and would count.
         let _reads = self.foreground_gate().await?;
-        let _changes = self.changes_too().await;
+        let _changes = self.changes_soon().await;
         let all = FolderChange::DeleteForever;
         let rules = self
             .db
@@ -568,7 +558,7 @@ impl Worker {
     pub(crate) async fn undo_folder_change(&self, id: FolderChangeId) -> Result<usize> {
         let account = self.account;
         let _reads = self.foreground_gate().await?;
-        let _changes = self.changes_too().await;
+        let _changes = self.changes_soon().await;
         let (undo, items) = self.db.call(move |s| s.queue.folder_change(id)).await?;
         let mailbox = Arc::new(self.db.read(move |s| Mailbox::of(s, account)).await?);
         let mut plan = Vec::new();

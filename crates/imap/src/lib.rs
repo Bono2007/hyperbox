@@ -18,16 +18,19 @@
 //! - [`SmtpSubmission`]: SMTP submission without the `Bcc` fields (module `smtp`). It says
 //!   whether the server keeps the Sent copy, as the submit service's `Smtp::saves_sent` says.
 //!
-//! Each account reuses one command connection for sync, actions and prefetch, and up to two
-//! connections for interactive message bodies. `watch` gives the Inbox and the open folder an
+//! Each account reuses one command connection for sync and prefetch, one for the changes of
+//! `apply` (docs/adr/0033), and up to two for interactive message bodies. Each connection has its
+//! own open mailbox. `watch` gives the Inbox and the open folder an
 //! IDLE connection each, as the cap allows (contract v14c).
 //! Cancelling a command drops its socket so the next call starts with a clean protocol stream.
 //!
 //! Limits ([`ImapSource::with_limits`]): the profile's `max_connections` caps the
-//! command connection, the reader connections and the IDLE connections together. One command
-//! connection always; then up to two readers, leaving one connection for IDLE; the rest is for
-//! IDLE. Microsoft's 3 is one command, one reader and one IDLE connection; a second body at
-//! once shares the command connection. Each slot holds one connection at a time, so a server
+//! command connection, the one for the changes, the reader connections and the IDLE connections
+//! together. One command connection always; then up to two readers, leaving one connection for
+//! IDLE; the rest is for IDLE. From 4 on, the changes have one too: a spare one of IDLE, else the
+//! one of the second reader. Microsoft's 3 is one command, one reader and one IDLE connection;
+//! the changes and a second body at once share the command connection, and so they do when the
+//! server refuses one more. Each slot holds one connection at a time, so a server
 //! that drops connections never makes the account open more. Every connection's commands and
 //! answer bytes pass the account's limiter (module `limits`).
 //!
@@ -84,7 +87,7 @@ use hyperbox_core::contract::{BoxFuture, Error, Result};
 use hyperbox_core::groups::stops_account;
 use hyperbox_core::new_folder::Change as FolderChange;
 use hyperbox_net::Lane;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{Mutex, MutexGuard, Semaphore};
 
 pub use clock::{Clock, SystemClock};
 pub use hyperbox_mime::headers::from_address;
@@ -115,6 +118,9 @@ const ALIVE_CHECK: Duration = Duration::from_secs(5);
 /// Reader connections at most, when the cap leaves room for them.
 const READERS: usize = 2;
 
+/// So long the changes do not ask again for a connection of their own after a refusal.
+const REFUSED_FOR: Duration = Duration::from_secs(5 * 60);
+
 /// Messages in one hold of the command connection. Between two parts, the others get their turn.
 const MESSAGES_AT_ONCE: usize = 1000;
 
@@ -124,6 +130,30 @@ const MESSAGES_AT_ONCE: usize = 1000;
 struct ReaderSlot {
     session: Option<Session>,
     share_commands: bool,
+}
+
+/// The connection for the changes: they go on while the command connection syncs.
+#[derive(Default)]
+struct ChangeSlot {
+    session: Option<Session>,
+    /// The server took no more connection then. The changes share the command connection for
+    /// [`REFUSED_FOR`].
+    refused: Option<Instant>,
+}
+
+/// The connection of a change, held until its end.
+enum ChangeGuard<'a> {
+    Own(MutexGuard<'a, ChangeSlot>),
+    Commands(MutexGuard<'a, Option<Session>>),
+}
+
+impl ChangeGuard<'_> {
+    fn slot(&mut self) -> &mut Option<Session> {
+        match self {
+            Self::Own(own) => &mut own.session,
+            Self::Commands(commands) => commands,
+        }
+    }
 }
 
 /// The refreshes a person asked for, and the last one a complete `sync` did.
@@ -142,6 +172,9 @@ pub struct ImapSource {
     readers: [Mutex<ReaderSlot>; READERS],
     /// The reader slots the connection cap allows: the first `reader_slots` of `readers`.
     reader_slots: usize,
+    changes: Mutex<ChangeSlot>,
+    /// The cap has a place for `changes`.
+    change_slot: bool,
     /// One permit per IDLE connection the cap allows.
     idle: Semaphore,
     idle_slots: usize,
@@ -157,7 +190,7 @@ pub struct ImapSource {
     refresh: RefreshCount,
     /// What the last sync knows about Messages in closed mailboxes. Empty until the first sync.
     closed_copies: std::sync::Mutex<ClosedCopies>,
-    /// Locked only by the holder of `connection`.
+    /// Locked only by the holder of `connection` or `changes`: never the other way round.
     copy_marks: Mutex<CopyMarks>,
     /// Locked only by the holder of `connection`.
     rights: Mutex<KnownRights>,
@@ -193,6 +226,8 @@ impl ImapSource {
             connection: Mutex::new(None),
             readers: Default::default(),
             reader_slots: READERS,
+            changes: Default::default(),
+            change_slot: false,
             idle: Semaphore::new(1),
             idle_slots: 1,
             notify: AtomicBool::new(false),
@@ -229,6 +264,13 @@ impl ImapSource {
         let others = cap - 1;
         self.reader_slots = others.saturating_sub(1).min(READERS);
         self.idle_slots = others - self.reader_slots;
+        // The changes take a spare IDLE connection, else the second reader.
+        self.change_slot = self.reader_slots == READERS;
+        if self.change_slot && self.idle_slots > 2 {
+            self.idle_slots -= 1;
+        } else if self.change_slot {
+            self.reader_slots -= 1;
+        }
         self.idle = Semaphore::new(self.idle_slots);
         self.limits = Arc::new(Limits::new(traffic));
         self
@@ -308,6 +350,60 @@ impl ImapSource {
         session.use_gmail = self.gmail;
         session.handed_out = Some(self.stamp());
         Ok(session)
+    }
+
+    /// The connection of a change: its own one, or the command connection when the cap or the
+    /// server leaves no other, and when that one is open and free while its own is not. A server
+    /// that refuses one more connection gives no error here: the changes and the sync then take
+    /// turns.
+    async fn change_connection(&self, lane: Lane) -> Result<(ChangeGuard<'_>, Session)> {
+        if !self.change_slot {
+            return self.command_connection(lane).await;
+        }
+        let mut own = self.changes.lock().await;
+        let open = (own.session.as_ref()).is_some_and(|s| s.usable() && !self.went_quiet(s));
+        if !open {
+            if own.refused.is_some_and(|at| at.elapsed() < REFUSED_FOR) {
+                return self.command_connection(lane).await;
+            }
+            if let Ok(mut commands) = self.connection.try_lock()
+                && commands.is_some()
+            {
+                let session = self.connection_in(&mut commands, lane).await?;
+                return Ok((ChangeGuard::Commands(commands), session));
+            }
+        }
+        match self.connection_in(&mut own.session, lane).await {
+            Ok(session) => {
+                own.refused = None;
+                Ok((ChangeGuard::Own(own), session))
+            }
+            Err(error) => {
+                log::info!("IMAP: no connection for the changes: {error}");
+                let commands = self.command_connection(lane).await?;
+                // That one works, so the server did not take one more.
+                own.refused = Some(Instant::now());
+                Ok(commands)
+            }
+        }
+    }
+
+    /// Before a mailbox gets another path: the connection for the changes has none open then. One
+    /// that does not answer closes.
+    async fn change_connection_leaves(&self) {
+        let mut own = self.changes.lock().await;
+        if let Some(mut session) = own.session.take().filter(Session::usable)
+            && !self.went_quiet(&session)
+            && session.leave_mailbox().await.is_ok()
+        {
+            own.session = Some(session);
+        }
+    }
+
+    async fn command_connection(&self, lane: Lane) -> Result<(ChangeGuard<'_>, Session)> {
+        let mut commands = self.connection.lock().await;
+        let session = self.connection_in(&mut commands, lane).await?;
+        Ok((ChangeGuard::Commands(commands), session))
     }
 
     /// Whether the server takes the credentials now: a sign-in on a connection of its own, which
@@ -437,7 +533,11 @@ impl ImapSource {
         let full = seen != self.refresh.done.load(Ordering::Relaxed);
         let mut c = self.connection(&mut slot).await?;
         let now = self.clock.now();
-        let landed = self.copy_marks.lock().await.recent.landed();
+        let landed = {
+            let mut marks = self.copy_marks.lock().await;
+            marks.recent.sync_begins(since);
+            marks.recent.landed()
+        };
         let window = self.window_days;
         let result = sync::sync(&mut c, since, limit, window, now, full, &landed).await;
         let mut waiting = Ok(());
@@ -480,7 +580,7 @@ impl ImapSource {
     /// and never while the server allows no reader connection of its own. Then a person's body
     /// uses the command connection too, and a long background FETCH there would make the
     /// person wait.
-    fn free_for_background(&self) -> Option<tokio::sync::MutexGuard<'_, Option<Session>>> {
+    fn free_for_background(&self) -> Option<MutexGuard<'_, Option<Session>>> {
         if self.reader_slots == 0 || self.readers_share.load(Ordering::Relaxed) {
             return None;
         }
@@ -560,11 +660,10 @@ impl ImapSource {
     }
 
     async fn apply_action(&self, action: &Action) -> Result<Applied> {
-        let mut slot = self.connection.lock().await;
-        let mut c = self.connection_in(&mut slot, Lane::Now).await?;
+        let (mut guard, mut c) = self.change_connection(Lane::Now).await?;
         let mut copies = self.copy_marks.lock().await;
         let result = actions::apply(&mut c, &mut copies, action).await;
-        Self::settle(&mut slot, c, result)
+        Self::settle(guard.slot(), c, result)
     }
 
     /// The flag changes, the moves and the permanent deletes each go in groups.
@@ -616,37 +715,34 @@ impl ImapSource {
     }
 
     async fn mark(&self, marks: &[(&str, FlagChanges)], lane: Lane) -> Vec<Result<Applied>> {
-        let mut slot = self.connection.lock().await;
-        let mut c = match self.connection_in(&mut slot, lane).await {
+        let (mut guard, mut c) = match self.change_connection(lane).await {
             Ok(connection) => connection,
             Err(e) => return vec![Err(e); marks.len()],
         };
         let mut copies = self.copy_marks.lock().await;
         let results = marks::mark(&mut c, &mut copies, marks).await;
-        Self::settle_all(&mut slot, c, &results);
+        Self::settle_all(guard.slot(), c, &results);
         results
     }
 
     async fn move_messages(&self, actions: &[&Action], lane: Lane) -> Vec<Result<Applied>> {
-        let mut slot = self.connection.lock().await;
-        let mut c = match self.connection_in(&mut slot, lane).await {
+        let (mut guard, mut c) = match self.change_connection(lane).await {
             Ok(connection) => connection,
             Err(e) => return vec![Err(e); actions.len()],
         };
         let mut copies = self.copy_marks.lock().await;
         let results = moves::move_all(&mut c, &mut copies, actions).await;
-        Self::settle_all(&mut slot, c, &results);
+        Self::settle_all(guard.slot(), c, &results);
         results
     }
 
     async fn delete_messages(&self, ids: &[&str], lane: Lane) -> Vec<Result<Applied>> {
-        let mut slot = self.connection.lock().await;
-        let mut c = match self.connection_in(&mut slot, lane).await {
+        let (mut guard, mut c) = match self.change_connection(lane).await {
             Ok(connection) => connection,
             Err(e) => return vec![Err(e); ids.len()],
         };
         let results = delete::delete_all(&mut c, ids).await;
-        Self::settle_all(&mut slot, c, &results);
+        Self::settle_all(guard.slot(), c, &results);
         results
     }
 

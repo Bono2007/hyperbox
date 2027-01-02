@@ -1,7 +1,7 @@
 //! One Account's mail loop. Each round sends the queued jobs, in slices (`slice`), then
 //! (when a sync is due) asks the source what the server offers (`connect`) and syncs, then loads
 //! a page of older mail when the app asked; a long sync stops between pages for one slice
-//! (`syncing.rs`). When the source lets changes and reads run together (`two_lanes`), the jobs
+//! (`syncing.rs`). When changes and reads can run together (`two_lanes`), the jobs
 //! are not part of this loop: they have their own task beside it (`change_lane.rs`). A round
 //! stops at the first error, and the error kind decides what happens next (contract `Error`).
 //! While the loop waits after a good round, it downloads the bodies of recent mail (`bodies.rs`).
@@ -11,7 +11,7 @@
 //! The Outbox is not part of this loop: it has its own task beside it (`outbox_lane.rs`).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -47,6 +47,9 @@ pub(crate) const MAX_SLEEP: Duration = Duration::from_secs(60);
 /// time on a slow one.
 const SLICE_GROUPS: usize = 20;
 const SLICE_TIME: Duration = Duration::from_secs(2);
+/// The longest that new mail waits after a sync over IMAP while changes go on beside it. The last
+/// sync can be the first one of the account, which takes minutes.
+const AFTER_SYNC: Duration = Duration::from_secs(2);
 /// A larger group is a large job ([`Priority::Bulk`]).
 pub(crate) const SMALL_GROUP: usize = 20;
 /// The ends of this many jobs are saved under one lock: the lists of all Accounts wait for it.
@@ -82,11 +85,16 @@ pub struct Signals {
     /// local work. The first in the line is the next one, so whoever has more to do asks again and
     /// never keeps it.
     pub reads: Arc<tokio::sync::Mutex<()>>,
-    /// One slice of the queue at a time, when it does not wait for the reads. Whoever needs both
-    /// takes `reads` first.
+    /// One slice of the queue at a time, when it does not wait for the reads. Over IMAP also each
+    /// save of what the server answered (`Worker::read_beside_changes`). Whoever needs both takes
+    /// `reads` first.
     changes: Arc<tokio::sync::Mutex<()>>,
+    /// Answers that wait for `changes` to be saved: the slice that runs ends after its group.
+    saves: AtomicUsize,
     selected: tokio::sync::watch::Sender<Option<(String, Instant)>>,
-    pub foreground_waiting: Notify,
+    /// How many requests of the person wait for `reads` now. A page of the sync makes room for
+    /// them.
+    people: tokio::sync::watch::Sender<usize>,
     pub ready_folder: tokio::sync::watch::Sender<Option<(String, Instant)>>,
     /// Sync now ("check now", or after sign-in).
     pub wake: Notify,
@@ -144,6 +152,29 @@ impl Signals {
         }
     }
 
+    /// The lock of `reads` for a request of the person: the page of a sync that runs makes room.
+    pub(crate) async fn reads_now(&self) -> OwnedMutexGuard<()> {
+        let acquire = self.reads.clone().lock_owned();
+        tokio::pin!(acquire);
+        // Join the fair line before the sync hears of it, else the sync is there first again.
+        tokio::select! {
+            biased;
+            guard = &mut acquire => guard,
+            () = std::future::ready(()) => {
+                self.people.send_modify(|people| *people += 1);
+                let _gone = Leaves(&self.people);
+                acquire.await
+            }
+        }
+    }
+
+    /// Until a request of the person waits for `reads`.
+    pub(crate) async fn person_waits(&self) {
+        let mut people = self.people.subscribe();
+        // The sender is in `self`.
+        let _ = people.wait_for(|people| *people > 0).await;
+    }
+
     pub fn kick(&self) {
         self.kicked.store(true, Ordering::SeqCst);
         self.kick.notify_one();
@@ -164,6 +195,15 @@ impl Signals {
     }
 }
 
+/// A request of the person leaves the line of [`Signals::reads_now`], also when it is dropped.
+struct Leaves<'a>(&'a tokio::sync::watch::Sender<usize>);
+
+impl Drop for Leaves<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|people| *people -= 1);
+    }
+}
+
 /// What the lanes say of the Account, and what the app heard last.
 #[derive(Default)]
 pub(crate) struct Reported {
@@ -179,6 +219,26 @@ pub(crate) struct Reported {
 /// The time between syncs while a push stream says every change: a day, which no stream lasts.
 const STREAMED: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// The least connections of an Account (`MailSemantics::max_connections`) with one for the
+/// changes: beside it, one syncs, one reads for the person and one tells about new mail.
+const CHANGE_CONNECTION_FROM: u8 = 4;
+
+/// One more in a count, until it goes away.
+struct Waits<'a>(&'a AtomicUsize);
+
+impl<'a> Waits<'a> {
+    fn new(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(count)
+    }
+}
+
+impl Drop for Waits<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 pub struct Worker {
     pub account: AccountId,
     pub source: Arc<dyn MailSource>,
@@ -193,6 +253,11 @@ pub struct Worker {
     /// The last answer of [`MailSource::connect`] (contract v14b). A failed connect keeps it.
     /// The Folder watch follows its `push` (contract v14c).
     pub capabilities: tokio::sync::watch::Sender<Option<MailCapabilities>>,
+    /// A source that compares Folders has a connection for the changes (`connect`).
+    pub(crate) change_connection: AtomicBool,
+    /// Grows with each group of changes after which the server can have emails with an id that
+    /// the queue does not know (`read_beside_changes`).
+    pub(crate) unknown_ids: AtomicU64,
     /// The poll of `semantics` when the source can only diff (`DeltaKind::FullDiff`).
     pub full_diff_poll: Mutex<Option<Duration>>,
     /// An account-wide push stream is open (`PushKind::EventSource`): it says every change, so
@@ -318,7 +383,8 @@ impl Worker {
         let mut backoff = Backoff::default();
         let mut sync_at = Instant::now();
         // The changes that wait have as much time as the last sync took, before a wake syncs
-        // again: a server can report each of these changes.
+        // again: a server can report each of these changes. Over IMAP with two lanes the changes
+        // go on during a sync, so new mail does not wait for long after a long sync (`AFTER_SYNC`).
         let mut jobs_until = Instant::now();
         let mut batch = Batch::default();
         let mut more = false;
@@ -361,7 +427,11 @@ impl Worker {
                         if failed || before == Some(AccountState::SignInNeeded) {
                             self.signals.outbox.notify_one();
                         }
-                        jobs_until = Instant::now() + started.elapsed().min(self.poll);
+                        let most = match self.saves_take_turns() {
+                            true => AFTER_SYNC.min(self.poll),
+                            false => self.poll,
+                        };
+                        jobs_until = Instant::now() + started.elapsed().min(most);
                         sync_at = Instant::now() + self.poll();
                         self.report(AccountState::Idle);
                         let keyring = self.two_lanes()
@@ -373,7 +443,10 @@ impl Worker {
                     if more {
                         Instant::now()
                     } else {
-                        if self.jobs_ask_for_sync.load(Ordering::SeqCst) {
+                        // The lane of the changes wakes this one at the end of its queue.
+                        let later =
+                            self.two_lanes() && self.signals.changing.load(Ordering::SeqCst);
+                        if !later && self.jobs_ask_for_sync.load(Ordering::SeqCst) {
                             sync_at = Instant::now();
                         }
                         idle = true;
@@ -503,16 +576,20 @@ impl Worker {
     /// Asks the source what the server offers, once per sync round, and keeps the answer.
     async fn connect(&self) -> Result<()> {
         let capabilities = self.source.connect().await?;
-        let full_diff_poll = if capabilities.delta == DeltaKind::FullDiff {
+        let mut full_diff_poll = None;
+        if capabilities.delta != DeltaKind::History {
             let account = self.account;
             let semantics = self
                 .db
                 .call(move |s| Ok(crate::local::account(s.store.as_ref(), account)?.semantics))
                 .await?;
-            Some(semantics.poll)
-        } else {
-            None
-        };
+            if capabilities.delta == DeltaKind::FullDiff {
+                full_diff_poll = Some(semantics.poll);
+            }
+            // Before the capabilities below: they start the lane of the changes.
+            let room = semantics.max_connections >= CHANGE_CONNECTION_FROM;
+            self.change_connection.store(room, Ordering::SeqCst);
+        }
         *self
             .full_diff_poll
             .lock()
@@ -549,20 +626,60 @@ impl Worker {
 
     /// Whether the changes of the queue and the reads of the server run together. Only here, and
     /// only from what the source can do:
-    /// - a change gives no Message a new id. Else a read between the server's move and the end of
-    ///   the job has an id that nothing links to the Message, and it shows two times.
-    /// - the server tells what changed from a log, so the next sync has each change that a read
-    ///   missed. A source that compares Folders gives a wrong answer for good.
+    /// - with a log of the changes (`DeltaKind::History`), when a move gives no Message a new id.
+    ///   The next sync then has each change that a read missed.
+    /// - a source that compares Folders (IMAP), when the Account may have a connection for the
+    ///   changes. There a page is saved between two groups of changes (`read_beside_changes`).
     ///
-    /// IMAP has neither. One lane until the source said it.
+    /// One lane until the source said it.
     pub(crate) fn two_lanes(&self) -> bool {
         let known = self.capabilities.borrow();
-        known
-            .as_ref()
-            .is_some_and(|c| c.object_ids && c.delta == DeltaKind::History)
+        known.as_ref().is_some_and(|c| match c.delta {
+            DeltaKind::History => c.object_ids,
+            _ => self.change_connection.load(Ordering::SeqCst),
+        })
     }
 
-    /// The lock of the reads, for work that no change may run beside either.
+    /// The source compares Folders, or a move gives an email a new id (IMAP), and it has two
+    /// lanes.
+    fn saves_take_turns(&self) -> bool {
+        let compares = |c: &MailCapabilities| c.delta != DeltaKind::History;
+        self.two_lanes() && self.capabilities.borrow().as_ref().is_some_and(compares)
+    }
+
+    /// What the server answers to `ask`, for a caller that holds `reads` and saves it. The changes
+    /// go on while the server answers. Over IMAP the answer then comes with the lock of the
+    /// changes, to keep until it is saved:
+    /// - each move that the answer can show has ended, so the store knows the new ids;
+    /// - a group of moves without new ids (no `UIDPLUS`, a lost connection) asks once more, now
+    ///   with no change beside it. The first answer can have an email in the Folder that it left
+    ///   and in the one where it is now.
+    pub(crate) async fn read_beside_changes<T, F>(
+        &self,
+        ask: impl Fn() -> F,
+    ) -> Result<(T, Option<OwnedMutexGuard<()>>)>
+    where
+        F: Future<Output = Result<T>>,
+    {
+        if !self.saves_take_turns() {
+            return Ok((ask().await?, None));
+        }
+        let before = self.unknown_ids.load(Ordering::SeqCst);
+        let answer = ask().await?;
+        let changes = self.changes_soon().await;
+        if self.unknown_ids.load(Ordering::SeqCst) == before {
+            return Ok((answer, Some(changes)));
+        }
+        Ok((ask().await?, Some(changes)))
+    }
+
+    /// [`Self::changes_too`] after the group that runs, and not after the whole slice.
+    pub(crate) async fn changes_soon(&self) -> OwnedMutexGuard<()> {
+        let _waits = Waits::new(&self.signals.saves);
+        self.changes_too().await
+    }
+
+    /// The lock of the changes, for work that holds the lock of the reads.
     pub(crate) async fn changes_too(&self) -> OwnedMutexGuard<()> {
         self.signals.changes.clone().lock_owned().await
     }
@@ -608,22 +725,32 @@ impl Worker {
             return Ok(());
         }
         let _reads = self.signals.reads.lock().await;
-        let _changes = self.changes_too().await;
+        self.sure_of_paths().await?;
+        let _changes = self.changes_soon().await;
         self.flush_drafts().await
     }
 
     /// One slice of the lane of the changes.
     pub(crate) async fn slice_of_changes(&self, batch: &mut Batch) -> Result<bool> {
-        let _guard = self.changes_too().await;
+        if self.paths.is_some() {
+            self.send_folders_by_path().await?;
+        }
+        let _guard = self.changes_on_sure_paths().await?;
         self.slice_of_jobs(batch).await
     }
 
     async fn slice_of_jobs(&self, batch: &mut Batch) -> Result<bool> {
         self.retire_drafts().await?;
         self.send_hidden_changes().await?;
-        self.send_folder_moves().await?;
+        // A change of a path waits for the next slice: this one does not hold the lock of the reads.
+        let has_locks = self.paths.is_none() || !self.two_lanes();
+        if has_locks {
+            self.send_folder_moves().await?;
+        }
         self.send_label_deletes().await?;
-        self.send_folder_removals().await?;
+        if has_locks {
+            self.send_folder_removals().await?;
+        }
         self.flush_queue(batch).await
     }
 
@@ -851,7 +978,8 @@ impl Worker {
         let started = Instant::now();
         for sent in 0..SLICE_GROUPS {
             let left = SLICE_TIME.saturating_sub(started.elapsed());
-            if sent > 0 && left.is_zero() {
+            let save_waits = self.signals.saves.load(Ordering::SeqCst) > 0;
+            if sent > 0 && (left.is_zero() || save_waits) {
                 break;
             }
             let limit = self.pace().limit(left);
@@ -869,6 +997,10 @@ impl Worker {
             let asked = Instant::now();
             let results = self.ask_server(&group).await;
             let server = asked.elapsed();
+            let known = |r: &Result<Applied>| r.as_ref().is_ok_and(|a| *a != Applied::Unknown);
+            if results.len() < size || !results.iter().all(known) {
+                self.unknown_ids.fetch_add(1, Ordering::SeqCst);
+            }
             let failed = results.iter().flatten().count() < size;
             let ended = self.end_group(batch, group, results, now).await;
             (self.pace()).learn(limit, size, failed, server, claimed.elapsed());

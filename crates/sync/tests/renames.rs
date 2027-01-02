@@ -6,7 +6,7 @@ use std::time::Duration;
 use hyperbox_conformance::engine::*;
 use hyperbox_conformance::mail::*;
 use hyperbox_core::contract::Error;
-use hyperbox_core::contract::model::FlagChanges;
+use hyperbox_core::contract::model::{Account, FlagChanges};
 
 fn star() -> FlagChanges {
     FlagChanges {
@@ -17,10 +17,14 @@ fn star() -> FlagChanges {
 
 /// An IMAP Account synced with message 1 in the Inbox.
 async fn imap(ids: Ids) -> Setup {
+    imap_as(imap_account(), ids).await
+}
+
+async fn imap_as(account: Account, ids: Ids) -> Setup {
     let fake = Fake::new(imap_folders());
     fake.script().ids = ids;
     fake.page(vec![inbox(1)], "c1", false);
-    let t = setup(imap_account(), fake).await;
+    let t = setup(account, fake).await;
     t.start();
     run_for(1).await;
     t
@@ -174,9 +178,11 @@ async fn a_copyuid_already_seen_in_the_destination_keeps_pending_clicks_and_serv
     );
 }
 
+/// The changes go first here. When a sync sees the move before the second try, the source knows
+/// where the message went (`lanes_wire.rs`, `a_cut_move_keeps_the_next_change`).
 #[tokio::test(start_paused = true)]
 async fn a_move_the_server_did_already_holds_the_later_actions() {
-    let t = imap(Ids::Copyuid).await;
+    let t = imap_as(imap_account_in_turns(), Ids::Copyuid).await;
     {
         let mut s = t.fake.script();
         s.apply_delay = Some(Duration::from_secs(5));

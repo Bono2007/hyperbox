@@ -51,6 +51,9 @@ pub(crate) enum Budget {
 /// How many commands go together before their answers are read, so that neither side waits with
 /// a full buffer for the other one to read.
 const TOGETHER: usize = 100;
+/// So many times a mailbox with a count must name no message before it counts as one that hides
+/// its mail.
+const HIDDEN_LOOKS: usize = 3;
 
 /// A command line built from atoms and strings. Strings that cannot be quoted go as literals.
 pub(crate) struct Command {
@@ -670,13 +673,19 @@ impl Session {
         Ok(())
     }
 
-    /// Gives a mailbox another path (RFC 3501 6.3.5). The mailboxes inside it go with it.
-    pub(crate) async fn rename(&mut self, from: &str, to: &str) -> Result<()> {
+    /// Before a mailbox gets another path, here or on another connection: some servers refuse it for
+    /// an open mailbox, and an open path names another mailbox after it.
+    pub(crate) async fn leave_mailbox(&mut self) -> Result<()> {
         if self.selected.is_some() {
-            // Some servers refuse it for an open mailbox, and an open path names another mailbox
-            // after it.
             self.examine("INBOX").await?;
         }
+        self.statuses.clear();
+        Ok(())
+    }
+
+    /// Gives a mailbox another path (RFC 3501 6.3.5). The mailboxes inside it go with it.
+    pub(crate) async fn rename(&mut self, from: &str, to: &str) -> Result<()> {
+        self.leave_mailbox().await?;
         let command = Command::new("RENAME").string(from).string(to);
         self.run(command, |_| false).await?;
         self.statuses.clear();
@@ -815,9 +824,35 @@ impl Session {
     }
 
     /// Whether the server counts messages in the open mailbox and names not even the last one.
-    /// Then an answer without messages does not say that they are gone.
+    /// Then an answer without messages does not say that they are gone. `mailbox` is from before
+    /// that answer, and another connection can have emptied it since, so its count comes again.
+    /// That opens the mailbox again, read-only.
     pub(crate) async fn hides_mail(&mut self, mailbox: Mailbox) -> Result<bool> {
-        Ok(mailbox.exists > 0 && self.highest_uid().await?.is_none())
+        if mailbox.exists == 0 {
+            return Ok(false);
+        }
+        let Some(path) = self.selected.clone() else {
+            return Ok(true);
+        };
+        // New mail can come between the two answers.
+        for _ in 0..HIDDEN_LOOKS {
+            match self.highest_uid().await {
+                Ok(Some(_)) => return Ok(false),
+                Ok(None) => {}
+                // The last message left on another connection (RFC 5530).
+                Err(Error::Rejected(text)) if has_code(&text, &["EXPUNGEISSUED"]) => {}
+                Err(e) => return Err(e),
+            }
+            let now = self.examine(&path).await?;
+            // Another mailbox with this name says nothing about the mail of the old one.
+            if now.uidvalidity != mailbox.uidvalidity {
+                return Ok(true);
+            }
+            if now.exists == 0 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Opens a mailbox to change it.
@@ -994,10 +1029,13 @@ impl Session {
         modifiers: Option<&str>,
         budget: Budget,
     ) -> Result<FetchAnswer> {
-        let mut command = Command::new("UID FETCH").raw(set).raw(items).budget(budget);
-        if let Some(m) = modifiers {
-            command = command.raw(m);
-        }
+        let command = || {
+            let command = Command::new("UID FETCH").raw(set).raw(items).budget(budget);
+            match modifiers {
+                Some(m) => command.raw(m),
+                None => command,
+            }
+        };
         let wanted = Wanted::parse(set);
         let keep = |r: &Response<'_>| match r {
             Response::Fetch(_, attributes) => attributes
@@ -1006,8 +1044,17 @@ impl Session {
             Response::Vanished { .. } => true,
             _ => false,
         };
+        let lines = match self.run(command(), keep).await {
+            // Another connection, also one of Hyperbox, took some of the messages away. After a
+            // NOOP this connection knows it too (RFC 5530), and the server answers for the rest.
+            Err(Error::Rejected(text)) if has_code(&text, &["EXPUNGEISSUED"]) => {
+                self.noop().await?;
+                self.run(command(), keep).await?
+            }
+            lines => lines?,
+        };
         let mut answer = FetchAnswer::default();
-        for response in self.run(command, keep).await? {
+        for response in lines {
             match response {
                 Response::Fetch(_, attributes) => {
                     if let Some(f) = fetched(attributes).filter(|f| wanted.contains(f.uid)) {

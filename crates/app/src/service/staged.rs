@@ -468,6 +468,8 @@ impl Staged {
             Stage::Paged => DemoSource::repeated(tone, 10),
             Stage::Folders | Stage::Search => DemoSource::repeated(tone, 2),
             Stage::Older(_) => DemoSource::repeated(tone, 8),
+            // A server that refuses to mark mail as read has some unread mail.
+            Stage::OldMail { refuses: true, .. } => DemoSource::discarded(tone, 3).with_unread(2),
             Stage::OldMail { more, .. } => DemoSource::discarded(tone, if more { 11 } else { 3 }),
             Stage::Proton if tone == Fix::Bridge.tone() => DemoSource::bridge(),
             _ => DemoSource::new(tone),

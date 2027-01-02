@@ -350,6 +350,86 @@ async fn a_trash_without_folders_gets_the_emails() {
     assert!(commands < limit, "{:?}", &app.imap.lock().log[from..]);
 }
 
+/// The groups go in the lane of the changes: a new email in the Inbox is here before the last one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_email_comes_while_a_folder_goes_in_groups() {
+    let app = closed(100, true).await;
+    let rows = app.rows().await;
+    let deleted = app.delete("Clients").await;
+    {
+        let mut s = app.imap.lock();
+        s.delay = Duration::from_millis(5);
+        s.move_delay = Duration::from_millis(300);
+    }
+    let over = app.engine.end_folder_undo(app.id, &deleted).await;
+    over.unwrap();
+    let wait = async |what: &str, is: &dyn Fn() -> bool| {
+        let end = Instant::now() + WAIT;
+        while !is() {
+            assert!(Instant::now() < end, "never: {what}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    wait("a group", &|| {
+        !app.imap.lock().logged("UID MOVE").is_empty()
+    })
+    .await;
+    let raw = message("new@example.com", "new");
+    let at = "09-Nov-2026 11:00:00 +0000";
+    app.imap.lock().append("INBOX", &raw, at, &[]);
+    app.engine.wake(app.id);
+    let end = Instant::now() + WAIT;
+    while app.rows().await.iter().all(|row| row.subject != "new") {
+        assert!(Instant::now() < end, "the new email does not come");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let left = (rows.iter())
+        .filter(|row| app.places(&row.subject).iter().any(|path| is_ours(path)))
+        .count();
+    assert!(left > 0, "the new email came after the last group");
+    {
+        let mut s = app.imap.lock();
+        s.delay = Duration::ZERO;
+        s.move_delay = Duration::ZERO;
+    }
+    app.settled().await;
+    assert!(app.paths().iter().all(|path| !is_ours(path)));
+    app.assert_in_trash(&rows);
+    assert_eq!(app.places("new"), ["INBOX"]);
+    app.same_as_the_server().await;
+}
+
+/// The server refuses the folder in Trash while a group of its emails moves to another folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_during_a_group_loses_no_change() {
+    let app = closed(60, false).await;
+    let rows = app.rows().await;
+    app.imap.lock().move_delay = Duration::from_millis(200);
+    let (from, to) = (app.folder("Clients").await.id, app.folder("Old").await.id);
+    let change = hyperbox_sync::FolderChange::Move(to);
+    let moved = app.engine.change_folder(app.id, from, false, change);
+    moved.await.unwrap();
+    let end = Instant::now() + WAIT;
+    while app.imap.lock().logged("UID MOVE").is_empty() {
+        assert!(Instant::now() < end, "no group");
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let mut events = app.engine.events();
+    app.delete("Clients").await;
+    app.settled().await;
+    assert_eq!(refusals(&mut events), ["Clients"]);
+    let refused = app.engine.without_folders_in_trash().await.unwrap();
+    assert!(refused.contains(&app.id));
+    for row in &rows {
+        let now = match &*row.folders[0] {
+            "Clients" => vec!["Old".to_owned()],
+            _ => row.folders.clone(),
+        };
+        assert_eq!(app.places(&row.subject), now, "{}", row.subject);
+    }
+    app.same_as_the_server().await;
+}
+
 /// The app stops after the first group, and again after the first deleted folder.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_between_two_groups_loses_no_email() {

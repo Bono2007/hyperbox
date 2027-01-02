@@ -4,7 +4,8 @@
 //! between its pages.
 //!
 //! Each lane does one thing at a time: this one a slice of the queue under `Signals::changes`, the
-//! other one a read under `Signals::reads`. What keeps an answer of the one from undoing the other
+//! other one a read under `Signals::reads`. An IMAP answer is saved between two groups of changes
+//! ([`Worker::read_beside_changes`]). What keeps an answer of the one from undoing the other
 //! is in `finished.rs`, and docs/adr/0033 goes through each case.
 //!
 //! It has its own back-off, as the Outbox (`outbox_lane.rs`). Only what a person must help with

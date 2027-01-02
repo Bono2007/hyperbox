@@ -58,13 +58,13 @@ fn waiting(t: &Setup) -> i64 {
         .unwrap()
 }
 
-/// The changes take turns with the reads, or have a lane of their own.
-fn accounts() -> [Account; 2] {
-    [imap_account(), fastmail_account()]
+/// The changes take turns with the reads (IMAP with few connections), or have a lane of their own.
+fn accounts() -> [Account; 3] {
+    [imap_account_in_turns(), imap_account(), fastmail_account()]
 }
 
 fn two_lanes(account: &Account) -> bool {
-    !matches!(account.mail.backend, MailBackend::Imap(_))
+    account.semantics.max_connections > 3
 }
 
 /// An engine that did not start, with the emails 1 to 10 in the first sync, and the emails from
@@ -364,8 +364,11 @@ async fn a_failure_shows_once_and_ends_with_the_first_answer() {
             run_for(45).await;
             let states_now = states(&t.events());
             if two_lanes(&account) {
-                // The sync does not wait for the changes, so it has ended too.
-                assert_eq!(states_now.last(), Some(&AccountState::Idle), "{error}");
+                if !matches!(account.mail.backend, MailBackend::Imap(_)) {
+                    // The sync does not wait for the changes, so it has ended too. Over IMAP each
+                    // page waits for one group of them.
+                    assert_eq!(states_now.last(), Some(&AccountState::Idle), "{error}");
+                }
                 let works =
                     |s: &AccountState| matches!(s, AccountState::Syncing | AccountState::Idle);
                 assert!(states_now.iter().all(works), "{states_now:?}");

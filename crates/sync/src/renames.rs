@@ -17,6 +17,7 @@ use hyperbox_core::contract::model::{AccountId, Folder, FolderId};
 use hyperbox_core::contract::source::RemoteFolder;
 use hyperbox_core::contract::{Error, Result};
 use rusqlite::{OptionalExtension, params};
+use tokio::sync::OwnedMutexGuard;
 use tokio::time::Instant;
 
 use crate::Event;
@@ -195,7 +196,7 @@ impl Worker {
             return self.rename_path(paths, folder, name).await;
         }
         // Two halves in one tree would be hard to finish.
-        self.finish_rename().await?;
+        self.finish_rename(None).await?;
         // The server compares the name with the folders beside it, so it needs the new place.
         self.finish_folder_moves().await?;
         let parent = self.db.call(move |s| parent_of(s, account, folder));
@@ -257,8 +258,11 @@ impl Worker {
     }
 
     /// Before a list of the folders. A server that fails does not stop the sync: the row stays
-    /// for a later round.
-    pub(crate) async fn finish_rename_before_a_list(&self) -> Result<()> {
+    /// for a later round. `changes`: the lock of the changes, when the caller has it.
+    pub(crate) async fn finish_rename_before_a_list(
+        &self,
+        changes: Option<&OwnedMutexGuard<()>>,
+    ) -> Result<()> {
         // A rename that runs now ends by itself, and the source gives the final names until then.
         let Ok(_turn) = self.rename_turn.try_lock() else {
             return Ok(());
@@ -266,7 +270,7 @@ impl Worker {
         if self.renames.failed().is_some() {
             return Ok(());
         }
-        let finished = self.finish_rename().await;
+        let finished = self.finish_rename(changes).await;
         self.rename_can_wait(finished)
     }
 
@@ -288,8 +292,12 @@ impl Worker {
         }
     }
 
-    async fn finish_rename(&self) -> Result<()> {
+    async fn finish_rename(&self, changes: Option<&OwnedMutexGuard<()>>) -> Result<()> {
         if let Some(paths) = &self.paths {
+            let _changes = match changes {
+                Some(_) => None,
+                None => Some(self.changes_soon().await),
+            };
             return self.finish_path_rename(paths).await;
         }
         let account = self.account;

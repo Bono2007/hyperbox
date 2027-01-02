@@ -1,5 +1,6 @@
 //! A large change goes out in slices: a folder that opens, a search and the pages of a
-//! sync wait for one slice of it, not for all of it.
+//! sync wait for one slice of it, not for all of it. For an account whose reads and changes take
+//! turns.
 
 use std::time::Duration;
 
@@ -54,7 +55,7 @@ async fn synced(n: u32) -> Setup {
     let fake = Fake::new(imap_folders());
     fake.seed(&(1..=n).map(inbox).collect::<Vec<_>>());
     fake.script().apply_delay = Some(CHANGE);
-    let t = setup(imap_account(), fake).await;
+    let t = setup(imap_account_in_turns(), fake).await;
     t.start();
     run_for(1).await;
     t
@@ -169,7 +170,7 @@ async fn between_two_pages_a_sync_does_one_slice() {
     fake.seed(&(11..=160).map(inbox).collect::<Vec<_>>());
     fake.script().apply_delay = Some(CHANGE);
     fake.script().sync_delay = Some(Duration::from_secs(1));
-    let t = setup(imap_account(), fake.clone()).await;
+    let t = setup(imap_account_in_turns(), fake.clone()).await;
     t.start();
     // The first page is on its way: the local work before the sync is done.
     sleep(Duration::from_millis(500)).await;
@@ -230,7 +231,7 @@ async fn the_changes_of_one_message_keep_their_order_from_slice_to_slice() {
         fake.seed(&(2..=20).map(inbox).collect::<Vec<_>>());
         fake.script().ids = ids;
         fake.script().apply_delay = Some(CHANGE);
-        let mut t = setup(imap_account(), fake.clone()).await;
+        let mut t = setup(imap_account_in_turns(), fake.clone()).await;
         t.start();
         run_for(1).await;
         let (thread, message) = t.find(1).await;
@@ -305,7 +306,7 @@ async fn a_stop_in_the_middle_of_a_slice_loses_no_change_and_repeats_none() {
 #[tokio::test]
 async fn changes_that_cannot_go_now_end_the_local_work() {
     let fake = Fake::new(imap_folders());
-    let t = setup(imap_account(), fake.clone()).await;
+    let t = setup(imap_account_in_turns(), fake.clone()).await;
     let queue = wait_in_queue(&t, (1..=3).map(archive));
     queue
         .execute_batch(

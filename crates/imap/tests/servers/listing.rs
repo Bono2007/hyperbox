@@ -250,6 +250,66 @@ async fn a_mailbox_that_hides_its_mail_is_not_empty() {
     assert_eq!(ids(&source, "INBOX").await, named(["INBOX/101:1"]));
 }
 
+/// Another connection takes the last emails away after the mailbox opened with a count. The folder
+/// is then empty, and not one that hides its mail.
+#[tokio::test]
+async fn a_mailbox_that_is_emptied_during_the_list_is_empty() {
+    // The list asks for the UIDs, then for all messages, then for the last one.
+    for before in ["UID SEARCH", "UID FETCH 1:*", "UID FETCH *"] {
+        for (refills, expunge_issued) in [(false, false), (true, false), (false, true)] {
+            let world = World::new(PLAIN).await;
+            let source = world.source();
+            {
+                let mut s = world.imap.lock();
+                let id = put(&mut s, false, "INBOX", 1, true);
+                // Without its line in the SEARCH, the email is asked for again.
+                s.fail_next("UID SEARCH", "OK done");
+                if before == "UID FETCH *" {
+                    s.fail_next("UID FETCH 1:*", "OK done");
+                }
+                if expunge_issued {
+                    s.fail_next("UID FETCH *", "NO [EXPUNGEISSUED] some are gone");
+                }
+                let change = move |s: &mut Server| {
+                    take_away(s, &id);
+                    if refills {
+                        s.before = Some((
+                            "EXAMINE".into(),
+                            Box::new(|s| drop(put(s, false, "INBOX", 2, true))),
+                        ));
+                    }
+                };
+                s.before = Some((before.into(), Box::new(change)));
+            }
+            let list = source.folder_ids("INBOX", false).await;
+            assert_eq!(
+                list.unwrap(),
+                [""; 0],
+                "{before} {refills} {expunge_issued}"
+            );
+        }
+    }
+}
+
+/// The emptied mailbox is a new one with the old name: nobody knows where the old mail is.
+#[tokio::test]
+async fn a_mailbox_that_is_another_one_during_the_list_is_not_empty() {
+    let world = World::new(PLAIN).await;
+    let source = world.source();
+    {
+        let mut s = world.imap.lock();
+        let id = put(&mut s, false, "INBOX", 1, true);
+        let change = move |s: &mut Server| {
+            take_away(s, &id);
+            s.mailbox("INBOX").uidvalidity += 1;
+        };
+        s.before = Some(("UID SEARCH".into(), Box::new(change)));
+    }
+    let list = source.folder_ids("INBOX", false).await;
+    assert!(matches!(list, Err(Error::Server { .. })), "{list:?}");
+    assert!(ids(&source, "INBOX").await.is_empty());
+}
+
 #[tokio::test]
 async fn a_server_that_refuses_its_own_esearch_gets_a_plain_search() {
     let world = World::new(&["ESEARCH"]).await;

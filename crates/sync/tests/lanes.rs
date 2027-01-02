@@ -9,10 +9,11 @@ use hyperbox_conformance::lanes::{History, Lane, Watched};
 use hyperbox_conformance::mail::*;
 use hyperbox_conformance::store::file_store;
 use hyperbox_core::contract::Error;
-use hyperbox_core::contract::model::{Account, Flags};
-use hyperbox_core::contract::query::Query;
+use hyperbox_core::contract::model::{Account, Flags, MessageMeta};
+use hyperbox_core::contract::query::{Query, parse_search};
 use hyperbox_core::contract::session::Session;
-use hyperbox_core::contract::source::{Changes, SyncCursor};
+use hyperbox_core::contract::source::{Change, Changes, SyncCursor};
+use hyperbox_core::contract::store::Store;
 use hyperbox_sync::{AccountState, DEFAULT_POLL, DEFAULT_UNDO_WINDOW, Engine};
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -20,9 +21,22 @@ use tokio::time::Instant;
 
 const HOUR: Duration = Duration::from_secs(3600);
 
-/// The accounts with both lanes.
+/// The accounts whose server tells from a log what changed: a page is saved during a change.
 fn apis() -> [Account; 3] {
     [gmail_account(), outlook_account(), fastmail_account()]
+}
+
+/// Every account with both lanes. Over IMAP a page is saved after the group of changes that runs.
+fn two_lanes() -> impl Iterator<Item = Account> {
+    let imap = [imap_account(), google_imap_account()];
+    apis().into_iter().chain(imap)
+}
+
+/// An IMAP account that may have so many connections.
+fn imap_with(connections: u8) -> Account {
+    let mut account = imap_account();
+    account.semantics.max_connections = connections;
+    account
 }
 
 /// A started account with the emails 1 to 10, after its first sync.
@@ -64,12 +78,13 @@ async fn is_archived(t: &Setup, n: u32) -> bool {
     rows.len() == 1 && !rows[0].contains("INBOX")
 }
 
-/// Every IMAP account, also Gmail's, does one thing at a time: a move gives its email a new id,
-/// and a read in the middle of it would show the email two times.
+/// An IMAP account has two lanes when it may have a connection for the changes. Else it does one
+/// thing at a time.
 #[tokio::test(start_paused = true)]
-async fn only_a_source_with_ids_that_stay_has_two_lanes() {
-    let accounts = [imap_account(), google_imap_account()].map(|a| (a, false));
-    for (account, two) in accounts.into_iter().chain(apis().map(|a| (a, true))) {
+async fn an_account_has_two_lanes_when_its_connections_allow_it() {
+    let one = [1, 3].map(|connections| (imap_with(connections), false));
+    let more = two_lanes().chain([imap_with(8)]).map(|a| (a, true));
+    for (account, two) in one.into_iter().chain(more) {
         let (t, asked) = started(account.clone()).await;
         t.fake.script().sync_delay = Some(Duration::from_secs(2));
         t.fake.script().apply_delay = Some(Duration::from_secs(1));
@@ -118,11 +133,186 @@ async fn reads_do_not_wait_for_a_slow_change() {
     }
 }
 
+/// The same over IMAP: the page waits for the group of changes at the server, and not for the
+/// ones after it.
+#[tokio::test(start_paused = true)]
+async fn an_imap_page_is_saved_after_one_group_of_changes() {
+    for account in [imap_account(), google_imap_account()] {
+        let (t, _) = started(account).await;
+        t.fake.script().apply_delay = Some(Duration::from_secs(20));
+        for n in 1..=10 {
+            let (thread, _) = t.find(n).await;
+            t.engine.archive(thread).await.unwrap();
+        }
+        run_for(1).await;
+        t.fake.page(vec![inbox(11)], "c2", false);
+        t.engine.wake(t.account);
+        run_for(5).await;
+        assert!(
+            !is_here(&t, "m11: INBOX").await,
+            "a change is at the server"
+        );
+        run_for(35).await;
+        assert!(is_here(&t, "m11: INBOX").await, "new mail");
+        let applied = t.fake.script().applied.len();
+        assert!((1..=3).contains(&applied), "{applied} changes before it");
+        run_for(300).await;
+        for n in 1..=10 {
+            assert!(is_archived(&t, n).await, "{n}");
+        }
+    }
+}
+
+/// The last sync was long, as the first one of an account is. New mail does not wait as long again
+/// while the changes go on.
+#[tokio::test(start_paused = true)]
+async fn new_mail_over_imap_comes_soon_after_a_long_sync_while_changes_go_on() {
+    let (t, _) = started(imap_account()).await;
+    t.fake.script().sync_delay = Some(Duration::from_secs(600));
+    t.engine.wake(t.account);
+    run_for(602).await;
+    t.fake.script().sync_delay = None;
+    t.fake.script().apply_delay = Some(Duration::from_secs(3));
+    for n in 1..=10 {
+        let (thread, _) = t.find(n).await;
+        t.engine.archive(thread).await.unwrap();
+    }
+    run_for(4).await;
+    t.fake.page(vec![inbox(11)], "c2", false);
+    t.engine.wake(t.account);
+    run_for(5).await;
+    assert!(is_here(&t, "m11: INBOX").await, "new mail");
+    let applied = t.fake.script().applied.len();
+    assert!(applied < 10, "the changes ended first");
+}
+
+/// The move of an email ends while a page is on its way, and the server does not tell the new id.
+/// The page has the email in the folder that it left and in the other one: Hyperbox asks once
+/// more, and shows it one time.
+#[tokio::test(start_paused = true)]
+async fn a_page_that_crossed_a_move_without_a_new_id_is_asked_for_again() {
+    for (ids, asks) in [(Ids::Copyuid, 1), (Ids::Unknown, 2)] {
+        let (t, _) = started(imap_account()).await;
+        t.fake.script().ids = ids;
+        t.fake.script().sync_delay = Some(Duration::from_secs(60));
+        let before = t.fake.calls("sync").len();
+        t.engine.wake(t.account);
+        run_for(1).await;
+        let (thread, _) = t.find(1).await;
+        t.engine.archive(thread).await.unwrap();
+        run_for(1).await;
+        assert_eq!(t.fake.script().applied.len(), 1);
+        t.fake.script().sync_delay = None;
+        run_for(59).await;
+        assert!(t.fake.calls("sync").len() >= before + asks, "{ids:?}");
+        let stored = stored(&t.engine, t.account).await;
+        assert_eq!(stored, t.fake.listing(), "{ids:?}");
+        assert_eq!(stored.len(), 10);
+    }
+}
+
+/// A page waits for the group of changes that the server did and did not answer yet. The page has
+/// the moved email with its new id, which the store learns only from this answer. Then no other
+/// group begins before the page is saved.
+#[tokio::test(start_paused = true)]
+async fn no_change_crosses_the_save_of_an_imap_page() {
+    let (t, _) = started(imap_account()).await;
+    let rows_of = async |n: u32| {
+        let (account, name) = (t.account, format!("msg-{n}@mail.example.com"));
+        let read = move |s: &dyn Store| {
+            let mut rows = 0;
+            let ids = s.remote_ids(account)?;
+            for thread in s.threads_for_remote(account, &ids)? {
+                let mail = s.thread(thread)?;
+                let is_it = |m: &MessageMeta| m.message_id.as_ref() == Some(&name);
+                rows += mail.iter().filter(|(m, _)| is_it(m)).count();
+            }
+            Ok(rows)
+        };
+        t.engine.read(read).await.unwrap()
+    };
+    t.fake.script().ids = Ids::Copyuid;
+    t.fake.script().sync_delay = Some(Duration::from_secs(10));
+    t.engine.wake(t.account);
+    run_for(1).await;
+    let (first, _) = t.find(1).await;
+    let (second, _) = t.find(2).await;
+    t.fake.script().answer_delay = Some(Duration::from_secs(30));
+    t.engine.archive(first).await.unwrap();
+    run_for(1).await;
+    let listing = t.fake.listing();
+    let moved = listing.iter().find(|m| !m.contains("INBOX")).unwrap();
+    let (id, place) = moved.split_once(": ").unwrap();
+    assert_ne!(id, "m1", "the server did the move");
+
+    // The page looked into the Inbox before the move and into the other folder after it. The list
+    // of a folder that is new holds up its save.
+    let Change::Summary(mut copy) = t.fake.summary(1, 0) else {
+        unreachable!()
+    };
+    (copy.remote_id, copy.folders) = (id.into(), vec![place.into()]);
+    let plans = new(20, &["Plans"], Flags::default(), None);
+    t.fake.page(vec![Change::Summary(copy), plans], "c2", false);
+    t.fake.script().folders.push(folder("Plans", "Plans", None));
+    t.fake.script().folders_delay = Some(Duration::from_secs(20));
+    run_for(18).await;
+    assert_eq!(
+        (rows_of(1).await, rows_of(20).await),
+        (1, 0),
+        "no answer yet"
+    );
+
+    t.engine.archive(second).await.unwrap();
+    run_for(20).await;
+    assert_eq!(rows_of(20).await, 0, "the page waits for its folder");
+    assert_eq!(t.fake.script().applied.len(), 1, "a group before the save");
+
+    run_for(60).await;
+    assert_eq!((rows_of(1).await, rows_of(20).await), (1, 1));
+    assert_eq!(t.fake.script().applied.len(), 2);
+    assert_eq!(rows_of(2).await, 1);
+    assert!(!is_here(&t, "m2: INBOX").await);
+}
+
+/// An email moves while the server looks for it, and the answer has the id that it had before. The
+/// search still finds it.
+#[tokio::test(start_paused = true)]
+async fn a_search_finds_an_email_that_moves_meanwhile() {
+    let (t, _) = started(imap_account()).await;
+    t.fake.script().ids = Ids::Copyuid;
+    let found = |n: u32, id: &str| {
+        let Change::Summary(mut hit) = t.fake.summary(n, 0) else {
+            unreachable!()
+        };
+        hit.remote_id = id.into();
+        hit
+    };
+    t.fake.script().search_page = vec![found(1, "m1"), found(2, "m2")];
+    t.fake.script().search_delay = Some(Duration::from_secs(5));
+    let query = parse_search("Subject").unwrap();
+    let (thread, _) = t.find(1).await;
+    let (other, _) = t.find(2).await;
+    let search = t.engine.search_remote(t.account, &query, 10);
+    let moves = async {
+        run_for(1).await;
+        t.engine.archive(thread).await.unwrap();
+        run_for(1).await;
+        let listing = t.fake.listing();
+        let new = listing.iter().find(|m| !m.contains("INBOX")).unwrap();
+        let id = new.split_once(':').unwrap().0;
+        assert_ne!(id, "m1");
+        t.fake.script().search_page[0] = found(1, id);
+    };
+    let (found, ()) = tokio::join!(search, moves);
+    assert_eq!(found.unwrap().0, [other, thread]);
+    assert_eq!(t.fake.calls("search").len(), 2);
+}
+
 /// One page that needs an hour: a click goes to the server meanwhile, and the page, which is from
 /// before it, does not take it back.
 #[tokio::test(start_paused = true)]
 async fn a_change_does_not_wait_for_a_slow_read_and_the_read_does_not_undo_it() {
-    for account in apis() {
+    for account in two_lanes() {
         let (t, _) = started(account).await;
         t.fake.script().sync_delay = Some(HOUR);
         t.fake.page(vec![inbox(1), inbox(11)], "c2", false);
@@ -143,7 +333,7 @@ async fn a_change_does_not_wait_for_a_slow_read_and_the_read_does_not_undo_it() 
 /// the change goes again.
 #[tokio::test(start_paused = true)]
 async fn a_stop_does_not_wait_for_either_lane() {
-    for account in apis() {
+    for account in two_lanes() {
         for remove in [false, true] {
             let files = tempfile::tempdir().unwrap();
             let (mut t, asked) = started_in(account.clone(), &files).await;
@@ -188,7 +378,7 @@ async fn a_stop_does_not_wait_for_either_lane() {
 /// The list of the folders is from before a hide that the server did meanwhile.
 #[tokio::test(start_paused = true)]
 async fn a_folder_list_from_before_a_hide_does_not_show_the_folder() {
-    for account in [gmail_account(), fastmail_account()] {
+    for account in [gmail_account(), fastmail_account(), imap_account()] {
         let (t, _) = started(account).await;
         t.fake.script().folders_delay = Some(Duration::from_secs(10));
         t.engine.wake(t.account);
@@ -332,10 +522,11 @@ async fn a_rename_ends_while_a_change_waits_for_its_server() {
 }
 
 /// A full scan spares the email whose change is at the server. When the server then says that it has
-/// no such email, nobody else would say so again.
+/// no such email, nobody else would say so again. Not for Gmail over IMAP: without All Mail, a scan
+/// cannot prove that an email is gone.
 #[tokio::test(start_paused = true)]
 async fn a_full_scan_beside_a_change_keeps_no_email_that_is_gone() {
-    for account in apis() {
+    for account in apis().into_iter().chain([imap_account()]) {
         let (t, _) = started(account).await;
         {
             let mut script = t.fake.script();
@@ -364,7 +555,7 @@ async fn a_full_scan_beside_a_change_keeps_no_email_that_is_gone() {
 /// in the middle, and its end would remove every email before that.
 #[tokio::test(start_paused = true)]
 async fn a_full_sync_that_starts_during_a_page_begins_at_the_start() {
-    for account in apis() {
+    for account in two_lanes() {
         let (t, _) = started(account).await;
         let history = History::new(&t.fake.script().server, 3, 1..2, 1);
         t.fake.script().history = Some(history);

@@ -64,6 +64,12 @@ impl Remote {
     }
 }
 
+/// The renames that a sync told.
+struct Told {
+    since: Option<SyncCursor>,
+    renames: Vec<(String, String)>,
+}
+
 /// What the fake server answers, and what it was asked.
 #[derive(Default)]
 pub struct Script {
@@ -92,6 +98,12 @@ pub struct Script {
     pub imap: bool,
     /// Moves that gave a Message a new id: (old, new).
     pub renames: Vec<(String, String)>,
+    /// The cursor of the last sync that told renames, and what it told. The same cursor gets them
+    /// again, as on a real server.
+    told: Option<Told>,
+    /// The cursor of the last sync that got one of `pages`, and the page. The engine asks again
+    /// from the same cursor when it did not save the answer.
+    paged: Option<(Option<SyncCursor>, Changes)>,
     next_uid: u32,
     /// `apply` waits this long before it acts (an action in flight).
     pub apply_delay: Option<Duration>,
@@ -209,6 +221,8 @@ pub struct Script {
     pub older_pages: VecDeque<Result<Changes>>,
     pub older_cursors: Vec<Option<SyncCursor>>,
     pub search_page: Vec<RemoteSummary>,
+    /// The way back of the answer to a search.
+    pub search_delay: Option<Duration>,
     /// The query of each `search` call, in order.
     pub searches: Vec<Query>,
     pub search_headers: Vec<String>,
@@ -220,6 +234,9 @@ pub struct Script {
     pub push_many: bool,
     /// The push is one stream for the account (`PushKind::EventSource`).
     pub push_stream: bool,
+    /// The gate of the account: a folder page passes it before its request, and the watch after
+    /// each change, as the commands of an IMAP account do.
+    pub gate: Option<Arc<hyperbox_net::Gate>>,
     /// The Folders of each `watch` call, in order.
     pub watched: Vec<Vec<String>>,
     /// How many times a person asked to refresh (`refresh`).
@@ -431,6 +448,13 @@ impl Fake {
         Ok(applied)
     }
 
+    async fn pass_gate(&self) {
+        let gate = self.script().gate.clone();
+        if let Some(gate) = gate {
+            gate.pass().await;
+        }
+    }
+
     fn call(&self, name: &'static str) -> Result<MutexGuard<'_, Script>> {
         let mut s = self.script();
         s.calls.push((name, Instant::now()));
@@ -454,7 +478,31 @@ impl Script {
     /// The renames so far as changes (old id deleted, new id new), as an IMAP server reports a
     /// move in its next sync.
     fn rename_changes(&mut self) -> Vec<Change> {
-        std::mem::take(&mut self.renames)
+        let renames = std::mem::take(&mut self.renames);
+        self.as_changes(renames)
+    }
+
+    /// The renames since this cursor, and the next cursor.
+    fn renames_since(&mut self, since: Option<&SyncCursor>) -> (Vec<Change>, SyncCursor) {
+        let again = self.told.take().filter(|told| told.since.as_ref() == since);
+        let mut renames = again.map(|told| told.renames).unwrap_or_default();
+        renames.append(&mut self.renames);
+        let Some((_, last)) = renames.last() else {
+            return (
+                Vec::new(),
+                since.cloned().unwrap_or(SyncCursor("empty".into())),
+            );
+        };
+        let next = SyncCursor(format!("after {last}"));
+        self.told = Some(Told {
+            since: since.cloned(),
+            renames: renames.clone(),
+        });
+        (self.as_changes(renames), next)
+    }
+
+    fn as_changes(&self, renames: Vec<(String, String)>) -> Vec<Change> {
+        renames
             .into_iter()
             .flat_map(|(old, new)| {
                 let moved = self.server.get(&new).map(|m| m.as_new(&new));
@@ -819,7 +867,7 @@ impl MailSource for Fake {
         stored: &'a dyn hyperbox_core::contract::source::StoredMessages,
     ) -> BoxFuture<'a, Result<SearchPage>> {
         Box::pin(async move {
-            let (mut messages, more) = {
+            let (mut messages, more, delay) = {
                 let mut script = self.call("search")?;
                 script.searches.push(query.clone());
                 (
@@ -830,8 +878,12 @@ impl MailSource for Fake {
                         .cloned()
                         .collect::<Vec<_>>(),
                     script.search_page.len() > limit,
+                    script.search_delay,
                 )
             };
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
             let remote_ids = messages
                 .iter()
                 .map(|m| m.remote_id.clone())
@@ -882,21 +934,34 @@ impl MailSource for Fake {
                 return Ok(s.by_cursor.remove(i).1);
             }
             if let Some(wanted) = s.sync_now.take() {
-                let moved = s.rename_changes();
+                let (moved, cursor) = s.renames_since(since);
                 let messages = s.messages(wanted).into_iter();
                 let others = messages.filter(|m| !moved.contains(m));
                 return Ok(Changes {
                     changes: moved.iter().cloned().chain(others).collect(),
-                    cursor: since.cloned().unwrap_or(SyncCursor("now".into())),
+                    cursor,
                     more: false,
                     unopened: Vec::new(),
                 });
             }
+            if let Some((from, page)) = &s.paged
+                && from.as_ref() == since
+            {
+                return Ok(page.clone());
+            }
+            let page = s.pages.pop_front();
+            s.paged = match &page {
+                Some(Ok(page)) if Some(&page.cursor) != since => {
+                    Some((since.cloned(), page.clone()))
+                }
+                _ => None,
+            };
             // With no scripted answer, the server reports its moves (and nothing else).
-            s.pages.pop_front().unwrap_or_else(|| {
+            page.unwrap_or_else(|| {
+                let (changes, cursor) = s.renames_since(since);
                 Ok(Changes {
-                    changes: s.rename_changes(),
-                    cursor: since.cloned().unwrap_or(SyncCursor("empty".into())),
+                    changes,
+                    cursor,
                     more: false,
                     unopened: Vec::new(),
                 })
@@ -1073,6 +1138,7 @@ impl MailSource for Fake {
                 })
                 .await;
                 changed(folder);
+                self.pass_gate().await;
             }
         })
     }
@@ -1088,6 +1154,7 @@ impl MailSource for Fake {
         limit: usize,
     ) -> BoxFuture<'a, Result<Changes>> {
         Box::pin(async move {
+            self.pass_gate().await;
             let mut script = self.call("folder_page")?;
             script.folder_reads.push((folder.to_owned(), from.cloned()));
             if let Some(page) = script.folder_pages.pop_front() {

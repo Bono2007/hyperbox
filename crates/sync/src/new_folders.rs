@@ -95,7 +95,8 @@ impl Worker {
         let name = clean_name(name)?;
         // The path around it must not change before the new Folder is saved.
         let _reads = match self.paths {
-            Some(_) => Some(self.foreground_gate().await?),
+            // A move that ends for the name needs the lock of the changes too.
+            Some(_) => Some((self.foreground_gate().await?, self.changes_soon().await)),
             None => None,
         };
         let above = async || match parent {

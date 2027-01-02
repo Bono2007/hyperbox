@@ -6,9 +6,10 @@ use hyperbox_core::contract::model::{
     AccountId, Flags, FolderId, FolderRole, MailBackend, MessageBody, MessageId, MessageMeta,
     Timestamp,
 };
-use hyperbox_core::contract::source::{Action, Change, SyncCursor};
+use hyperbox_core::contract::source::{Action, Change, Changes, SyncCursor};
 use hyperbox_core::contract::store::{Edit, Store};
 use hyperbox_core::contract::{Error, Result};
+use tokio::sync::OwnedMutexGuard;
 
 use crate::account::{Batch, Worker};
 use crate::{Event, OutboxId, SyncedCopy};
@@ -31,6 +32,18 @@ const OLDER_PAGE: usize = 50;
 const DAY: i64 = 24 * 60 * 60;
 /// Messages deleted per store call at the end of a full sync.
 pub(crate) const SWEEP_CHUNK: usize = 500;
+
+/// So long the requests of a person can stop one page of a sync, before this page goes first once.
+const STOPPED_FOR: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Who asks for a page of the open folder.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asks {
+    /// A person opens the folder or scrolls in it.
+    Person,
+    /// The server told that its mail changed.
+    Server,
+}
 
 impl hyperbox_core::contract::source::StoredMessages for Worker {
     fn existing<'a>(
@@ -122,7 +135,7 @@ impl Worker {
         };
         self.set_phase(Some(crate::SyncPhase::Folders));
         self.renames.start_round(tokio::time::Instant::now());
-        let mut folders = self.refresh_folders().await?;
+        let mut folders = self.refresh_folders(None).await?;
         drop(setup);
         self.set_phase(Some(if full {
             crate::SyncPhase::Headers
@@ -140,6 +153,8 @@ impl Worker {
         };
         let mut restarted = false;
         let mut deferred = None;
+        // When a person first stopped the page that is asked for now.
+        let mut stopped: Option<tokio::time::Instant> = None;
         loop {
             let guard = self.signals.reads.lock().await;
             self.sure_of_paths().await?;
@@ -157,17 +172,21 @@ impl Worker {
                 })
                 .await?;
             full = in_full;
-            // An explicit open can interrupt a slow read. The checkpoint has not advanced.
+            // A person can interrupt a slow read: the checkpoint has not advanced. But a list that
+            // loses its emails asks for one page after another, and the sync must go on too.
+            let yields = stopped.is_none_or(|at| at.elapsed() < STOPPED_FOR);
             let page = tokio::select! {
                 biased;
-                () = self.signals.foreground_waiting.notified() => {
+                () = self.signals.person_waits(), if yields => {
+                    stopped.get_or_insert_with(tokio::time::Instant::now);
                     drop(guard);
                     self.slice_between_pages(batch, &mut deferred).await?;
                     continue;
                 }
-                page = self.source.sync(cursor.as_ref(), PAGE) => page,
+                page = self.read_beside_changes(|| self.source.sync(cursor.as_ref(), PAGE)) => page,
             };
-            let page = match page {
+            stopped = None;
+            let (page, changes) = match page {
                 // At most once per call, so a server that keeps refusing cannot loop.
                 Err(Error::CursorExpired(reason)) if cursor.is_some() && !restarted => {
                     log::info!("account {}: full sync: {reason}", account.0);
@@ -192,7 +211,7 @@ impl Worker {
                 });
             }
             if names_unknown_folders(&page.changes, &folders) {
-                folders = self.refresh_folders().await?;
+                folders = self.refresh_folders(changes.as_ref()).await?;
             }
             let unopened = folder_ids(&page.unopened, &folders);
             let map = folders.clone();
@@ -218,6 +237,7 @@ impl Worker {
                     Ok((saved, current))
                 })
                 .await?;
+            drop(changes);
             found.extend(
                 std::mem::take(&mut saved.found)
                     .into_iter()
@@ -290,11 +310,12 @@ impl Worker {
             .call(move |s| Ok((s.queue.rechecks(account)?, s.queue.asked()?)))
             .await?;
         for ids in rechecks.chunks(PAGE) {
-            let changes = self.source.recheck_actions(ids).await?;
+            let ask = || self.source.recheck_actions(ids);
+            let (changes, turn) = self.read_beside_changes(ask).await?;
             if changes.is_empty() {
                 continue;
             }
-            let map = self.folders_for(&changes).await?;
+            let map = self.folders_for(&changes, turn.as_ref()).await?;
             let now = self.clock.mail_now_ms();
             let mut steps = parse_page(account, changes, &map, Read::History, now);
             steps.unopened = unopened.to_vec();
@@ -302,6 +323,7 @@ impl Worker {
                 .db
                 .call(move |s| save(s, account, steps, asked, None, false, false))
                 .await?;
+            drop(turn);
             if saved.changed {
                 self.emit(Event::ThreadsChanged { account });
             }
@@ -341,8 +363,9 @@ impl Worker {
                 if ids.is_empty() {
                     continue;
                 }
-                let changes = match self.source.recheck_members(&ids).await {
-                    Ok(changes) => changes,
+                let ask = || self.source.recheck_members(&ids);
+                let (changes, turn) = match self.read_beside_changes(ask).await {
+                    Ok(answer) => answer,
                     // The other Folder can still answer.
                     Err(e) => {
                         failed.get_or_insert(e);
@@ -358,6 +381,7 @@ impl Worker {
                         save(s, account, page, asked, None, false, false)
                     })
                     .await?;
+                drop(turn);
                 if saved.changed {
                     self.emit(Event::ThreadsChanged { account });
                 }
@@ -498,30 +522,31 @@ impl Worker {
         self.emit(Event::Older { account, outcome });
     }
 
-    /// One foreground window. Save headers before publishing the new IMAP identity map.
+    /// One foreground window. Save headers before publishing the new IMAP identity map. Only a
+    /// person's page interrupts the page of a sync. A large move makes the server tell a change of
+    /// the open folder every second: if each of them did that, no page would end, and new mail
+    /// would wait for the end of the move.
     pub(crate) async fn foreground_page(
         &self,
         folder: &str,
         from: Option<&SyncCursor>,
+        asks: Asks,
     ) -> Result<Option<SyncCursor>> {
         let mut selection = self.signals.folder_changes();
         let opening = selection.borrow_and_update().clone();
         if opening.as_ref().is_none_or(|(name, _)| name != folder) {
             return Ok(None);
         }
-        let acquire = self.signals.reads.clone().lock_owned();
-        tokio::pin!(acquire);
-        // Join the fair lock queue before asking the background read to yield.
+        let reads = async {
+            match asks {
+                Asks::Person => self.signals.reads_now().await,
+                Asks::Server => self.signals.reads.clone().lock_owned().await,
+            }
+        };
         let guard = tokio::select! {
             biased;
-            guard = &mut acquire => guard,
-            () = std::future::ready(()) => {
-                self.signals.foreground_waiting.notify_one();
-                tokio::select! {
-                    _ = selection.changed() => return Ok(None),
-                    guard = acquire => guard,
-                }
-            }
+            guard = reads => guard,
+            _ = selection.changed() => return Ok(None),
         };
         let account = self.account;
         self.reachable("Sign in to refresh this folder.")?;
@@ -530,21 +555,78 @@ impl Worker {
             .db
             .call(move |s| Ok((current_cursor(s, account)?, s.queue.asked()?)))
             .await?;
-        let request = |from| {
-            self.source
-                .folder_page_cached(folder, from, OLDER_PAGE, current.as_ref(), self)
-        };
-        let read = async {
-            match request(from).await {
-                Err(Error::CursorExpired(_)) if from.is_some() => request(None).await,
-                result => result,
-            }
-        };
-        let (mut page, replacement) = tokio::select! {
+        let ask = || self.ask_for_folder(folder, from, current.as_ref());
+        let ((page, replacement), changes) = tokio::select! {
             biased;
             _ = selection.changed() => return Ok(None),
-            result = read => result?,
+            page = self.read_beside_changes(ask) => page?,
         };
+        let folders = self.folders_for(&page.changes, changes.as_ref()).await?;
+        let unopened = folder_ids(&page.unopened, &folders);
+        let read = if from.is_none() {
+            Read::Head
+        } else {
+            Read::History
+        };
+        let now = self.clock.mail_now_ms();
+        let mut steps = tokio::task::spawn_blocking(move || {
+            parse_page(account, page.changes, &folders, read, now)
+        })
+        .await
+        .map_err(|e| Error::Storage(format!("a parse task stopped: {e}")))?;
+        steps.unopened = unopened;
+        let check_history = from.is_none() && replacement.is_none() && current.is_some();
+        let events = self.events.clone();
+        let (changed, copies) = self
+            .db
+            .call(move |s| {
+                // A folder switch may cancel the IDLE observer while this blocking write runs.
+                // Keep the gate until both the messages and their identity map are durable.
+                let _guards = (guard, changes);
+                let saved = save_folder(s, account, steps, asked, current.is_none(), replacement)?;
+                report_arrivals(&events, account, saved.arrivals);
+                Ok((saved.changed, saved.copies))
+            })
+            .await?;
+        if changed {
+            self.emit(Event::ThreadsChanged { account });
+        }
+        self.report_copies(copies);
+        // Gmail membership removals arrive through history. Catch them on warm opens as well.
+        if check_history && self.state() == Some(crate::AccountState::Idle) {
+            self.signals.wake.notify_one();
+        }
+        let active = selection.borrow();
+        if from.is_none() && *active == opening {
+            let opened = opening;
+            self.signals.ready_folder.send_if_modified(|ready| {
+                if *ready == opened {
+                    return false;
+                }
+                *ready = opened;
+                true
+            });
+        }
+        Ok(page.more.then_some(page.cursor))
+    }
+
+    /// A page of an open Folder. The newest page also says what became of the emails that the
+    /// store has there and the page does not.
+    async fn ask_for_folder(
+        &self,
+        folder: &str,
+        from: Option<&SyncCursor>,
+        current: Option<&SyncCursor>,
+    ) -> Result<(Changes, Option<SyncCursor>)> {
+        let account = self.account;
+        let request = |from| {
+            self.source
+                .folder_page_cached(folder, from, OLDER_PAGE, current, self)
+        };
+        let (mut page, replacement) = match request(from).await {
+            Err(Error::CursorExpired(_)) if from.is_some() => request(None).await,
+            result => result,
+        }?;
         if replacement.is_none()
             && !page
                 .changes
@@ -580,67 +662,18 @@ impl Worker {
                 .filter(|id| !present.contains(id.as_str()))
                 .collect();
             if !absent.is_empty() {
-                let confirmed = tokio::select! {
-                    biased;
-                    _ = selection.changed() => return Ok(None),
-                    result = self.source.recheck_members(&absent) => result?,
-                };
+                let confirmed = self.source.recheck_members(&absent).await?;
                 page.changes.extend(confirmed);
             }
         }
-        let folders = self.folders_for(&page.changes).await?;
-        let unopened = folder_ids(&page.unopened, &folders);
-        let read = if from.is_none() {
-            Read::Head
-        } else {
-            Read::History
-        };
-        let now = self.clock.mail_now_ms();
-        let mut steps = tokio::task::spawn_blocking(move || {
-            parse_page(account, page.changes, &folders, read, now)
-        })
-        .await
-        .map_err(|e| Error::Storage(format!("a parse task stopped: {e}")))?;
-        steps.unopened = unopened;
-        let check_history = from.is_none() && replacement.is_none() && current.is_some();
-        let events = self.events.clone();
-        let (changed, copies) = self
-            .db
-            .call(move |s| {
-                // A folder switch may cancel the IDLE observer while this blocking write runs.
-                // Keep the gate until both the messages and their identity map are durable.
-                let _guard = guard;
-                let saved = save_folder(s, account, steps, asked, current.is_none(), replacement)?;
-                report_arrivals(&events, account, saved.arrivals);
-                Ok((saved.changed, saved.copies))
-            })
-            .await?;
-        if changed {
-            self.emit(Event::ThreadsChanged { account });
-        }
-        self.report_copies(copies);
-        // Gmail membership removals arrive through history. Catch them on warm opens as well.
-        if check_history && self.state() == Some(crate::AccountState::Idle) {
-            self.signals.wake.notify_one();
-        }
-        let active = selection.borrow();
-        if from.is_none() && *active == opening {
-            let opened = opening;
-            self.signals.ready_folder.send_if_modified(|ready| {
-                if *ready == opened {
-                    return false;
-                }
-                *ready = opened;
-                true
-            });
-        }
-        Ok(page.more.then_some(page.cursor))
+        Ok((page, replacement))
     }
 
     /// One page of older mail into the store. `None` while a full sync runs; else whether more
     /// older mail is on the server.
     async fn older_page(&self) -> Result<Option<bool>> {
         let _guard = self.signals.reads.lock().await;
+        self.sure_of_paths().await?;
         let account = self.account;
         let (syncing, from, asked) = self
             .db
@@ -656,14 +689,15 @@ impl Worker {
             Older::Done => return Ok(Some(false)),
             Older::From(from) => from,
         };
-        let page = match self.source.older(from.as_ref(), OLDER_PAGE).await {
+        let ask = async || match self.source.older(from.as_ref(), OLDER_PAGE).await {
             Err(Error::CursorExpired(reason)) if from.is_some() => {
                 log::info!("account {}: older mail from the start: {reason}", account.0);
-                self.source.older(None, OLDER_PAGE).await?
+                self.source.older(None, OLDER_PAGE).await
             }
-            page => page?,
+            page => page,
         };
-        let folders = self.folders_for(&page.changes).await?;
+        let (page, changes) = self.read_beside_changes(ask).await?;
+        let folders = self.folders_for(&page.changes, changes.as_ref()).await?;
         let now = self.clock.mail_now_ms();
         let steps = tokio::task::spawn_blocking(move || {
             parse_page(account, page.changes, &folders, Read::History, now)
@@ -694,11 +728,15 @@ impl Worker {
     }
 
     /// The Folders from the store, or from the server when `changes` name one the store does
-    /// not have; remote id → local id.
-    async fn folders_for(&self, changes: &[Change]) -> Result<HashMap<String, FolderId>> {
+    /// not have; remote id → local id. `turn`: the lock of the changes, when the caller has it.
+    async fn folders_for(
+        &self,
+        changes: &[Change],
+        turn: Option<&OwnedMutexGuard<()>>,
+    ) -> Result<HashMap<String, FolderId>> {
         let stored = self.stored_folders().await?;
         if names_unknown_folders(changes, &stored) {
-            return self.refresh_folders().await;
+            return self.refresh_folders(turn).await;
         }
         Ok(stored)
     }
@@ -747,22 +785,32 @@ impl Worker {
             .db
             .call(move |s| Ok((current_cursor(s, account)?, s.queue.asked()?)))
             .await?;
-        let page = self
-            .source
-            .search(&asked, limit, current.as_ref(), self)
-            .await?;
+        let ask = || self.source.search(&asked, limit, current.as_ref(), self);
+        let (mut page, changes) = self.read_beside_changes(ask).await?;
+        if changes.is_some() {
+            // A move gave a match a new id, and the server says at which place the match is now.
+            let ids = page.remote_ids.clone();
+            let moved = move |s: &mut State| {
+                let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+                let finished = s.queue.finished(account, &ids, since, false)?;
+                Ok(!finished.gone().is_empty())
+            };
+            if self.db.call(moved).await? {
+                page = ask().await?;
+            }
+        }
         let parsed = if page.messages.is_empty() {
             ParsedPage::default()
         } else {
-            let changes = page
+            let mail = page
                 .messages
                 .into_iter()
                 .map(Change::Summary)
                 .collect::<Vec<_>>();
-            let folders = self.folders_for(&changes).await?;
+            let folders = self.folders_for(&mail, changes.as_ref()).await?;
             let now = self.clock.mail_now_ms();
             tokio::task::spawn_blocking(move || {
-                parse_page(account, changes, &folders, Read::History, now)
+                parse_page(account, mail, &folders, Read::History, now)
             })
             .await
             .map_err(|e| Error::Storage(format!("a parse task stopped: {e}")))?
@@ -778,7 +826,7 @@ impl Worker {
         let (changed, copies, hits) = self
             .db
             .call(move |s| {
-                let _guard = guard;
+                let _guards = (guard, changes);
                 let (changed, copies) = if !parsed.steps.is_empty() || page.identity_state.is_some()
                 {
                     let first = current.is_none();
@@ -806,9 +854,13 @@ impl Worker {
     }
 
     /// The server's Folders into the store; returns remote id → local id.
-    pub(crate) async fn refresh_folders(&self) -> Result<HashMap<String, FolderId>> {
+    /// `turn`: the lock of the changes, when the caller has it.
+    pub(crate) async fn refresh_folders(
+        &self,
+        turn: Option<&OwnedMutexGuard<()>>,
+    ) -> Result<HashMap<String, FolderId>> {
         let account = self.account;
-        self.finish_rename_before_a_list().await?;
+        self.finish_rename_before_a_list(turn).await?;
         let done = self.done_hides.clone();
         done.forget();
         // Of the request: what ended since then is not too old for this list, however long it takes.

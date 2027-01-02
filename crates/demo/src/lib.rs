@@ -293,6 +293,22 @@ impl DemoSource {
         source
     }
 
+    /// The server has the newest email of this many threads in the Inbox as unread.
+    pub fn with_unread(mut self, threads: usize) -> Self {
+        let mail = (self.mail.get_mut()).unwrap_or_else(PoisonError::into_inner);
+        let mut seen = HashSet::new();
+        // The newest mail is first.
+        for m in mail {
+            if seen.len() < threads
+                && m.folders.iter().any(|f| f == mail::INBOX)
+                && seen.insert(m.provider_thread.clone())
+            {
+                m.flags.seen = false;
+            }
+        }
+        self
+    }
+
     /// A copy of what the app asked this source to do.
     pub fn recorded(&self) -> Recorded {
         self.record().clone()

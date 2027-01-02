@@ -1,6 +1,6 @@
 //! The rename of a Folder whose id is its path (`paths.rs`), and what it shares with the move
-//! (`folder_moves/by_path.rs`). Such an Account has one lane, so the lock of the reads keeps every
-//! page, change and list away from the request until the new ids are saved.
+//! (`folder_moves/by_path.rs`). The locks of the reads and of the changes keep every page, change and
+//! list away from the request until the new ids are saved.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use hyperbox_core::contract::model::{Folder, FolderId};
 use hyperbox_core::contract::{Error, Result};
 use hyperbox_core::new_folder::{self, Change};
+use tokio::sync::OwnedMutexGuard;
 
 use crate::account::Worker;
 use crate::db::State;
@@ -33,6 +34,7 @@ impl Worker {
     ) -> Result<Folder> {
         let account = self.account;
         let _reads = self.reads_now().await;
+        let _changes = self.changes_soon().await;
         // Two halves in one tree would be hard to finish.
         self.finish_path_rename(paths).await?;
         // The server compares the name with the folders beside it, so it needs the new place.
@@ -91,10 +93,12 @@ impl Worker {
     }
 
     /// Whoever asks the server for something with an id calls this first, with the lock of the
-    /// reads: after a stop or a lost answer, the server can have other paths than the store.
+    /// reads and not the one of the changes: after a stop or a lost answer, the server can have
+    /// other paths than the store.
     pub(crate) async fn sure_of_paths(&self) -> Result<()> {
         match &self.paths {
             Some(paths) if self.paths_unsure.load(Ordering::SeqCst) => {
+                let _changes = self.changes_soon().await;
                 let finished = self.finish_path_rename(paths).await;
                 self.rename_can_wait(finished)?;
                 self.find_sent_move(paths).await
@@ -103,8 +107,23 @@ impl Worker {
         }
     }
 
-    /// Ends the rename that waits. After an error of the server the store can have the paths of
-    /// the server all the same (`paths_unsure`). Without one, a move can still be unsure.
+    /// The lock of the changes, when the store has the paths of the server.
+    pub(crate) async fn changes_on_sure_paths(&self) -> Result<OwnedMutexGuard<()>> {
+        let changes = self.changes_too().await;
+        // Only the holder of both locks sets it.
+        if self.paths.is_none() || !self.paths_unsure.load(Ordering::SeqCst) {
+            return Ok(changes);
+        }
+        drop(changes);
+        let _reads = self.signals.reads.lock().await;
+        self.sure_of_paths().await?;
+        // No rename and no move comes in between: they need the lock of the reads.
+        Ok(self.changes_too().await)
+    }
+
+    /// Ends the rename that waits, for a caller that holds both locks. After an error of the server
+    /// the store can have the paths of the server all the same (`paths_unsure`). Without one, a move
+    /// can still be unsure.
     pub(crate) async fn finish_path_rename(&self, paths: &Arc<dyn FolderPaths>) -> Result<()> {
         let account = self.account;
         let waiting = self.db.call(move |s| s.queue.folder_rename(account)).await;

@@ -14,6 +14,7 @@ hyperbox-caldav = { path = "../caldav" }
 hyperbox-gmail = { path = "../gmail" }
 hyperbox-graph = { path = "../graph", features = ["fake"] }
 hyperbox-imap = { path = "../imap" }
+hyperbox-net = { path = "../net" }
 hyperbox-store = { path = "../store" }
 hyperbox-sync = { path = "../sync" }
 base64 = "0.22"

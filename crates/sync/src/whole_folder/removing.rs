@@ -442,14 +442,15 @@ fn remember_gone(queue: &mut Queue, account: AccountId, row: &Removal) {
 }
 
 impl Worker {
-    async fn tree(&self, folder: FolderId) -> Result<Tree> {
+    /// `turn`: the lock of the changes. The caller has the one of the reads too.
+    async fn tree(&self, folder: FolderId, turn: &OwnedMutexGuard<()>) -> Result<Tree> {
         let account = self.account;
         self.reachable("Sign in to refresh this folder.")?;
         let check = move |s: &mut State| check_not_in_groups(s, account, folder);
         self.db.call(check).await?;
         // The server deletes an email only while its Folder is in Trash there.
         self.finish_folder_moves().await?;
-        self.refresh_folders().await?;
+        self.refresh_folders(Some(turn)).await?;
         let mailbox = self.db.read(move |s| Mailbox::of(s, account)).await?;
         let folders = Tree::folders(&mailbox, folder)?;
 
@@ -528,16 +529,16 @@ impl Worker {
     pub(crate) async fn folder_contents(&self, folder: FolderId) -> Result<FolderContents> {
         // An email that a job deletes between the list and the store is in neither.
         let _reads = self.foreground_gate().await?;
-        let _changes = self.changes_too().await;
-        Ok(self.tree(folder).await?.contents())
+        let changes = self.changes_soon().await;
+        Ok(self.tree(folder, &changes).await?.contents())
     }
 
     /// [`crate::Engine::delete_folder_forever`].
     pub(crate) async fn delete_folder_forever(&self, contents: &FolderContents) -> Result<()> {
         let account = self.account;
         let _reads = self.foreground_gate().await?;
-        let _changes = self.changes_too().await;
-        let mut tree = self.tree(contents.folder).await?;
+        let changes = self.changes_soon().await;
+        let mut tree = self.tree(contents.folder, &changes).await?;
         let Seen { folders, emails } = &*contents.seen;
         if tree.folders.iter().any(|f| !folders.contains(&f.remote_id)) {
             return Err(Error::Rejected(

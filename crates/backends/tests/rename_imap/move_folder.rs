@@ -522,3 +522,78 @@ async fn a_gmail_label_takes_its_labels_along_and_the_ids_stay() {
         "{bodies:?}"
     );
 }
+
+/// A change waits while the folder moves. The server has the new path before the store: a request with
+/// the old one would find no mailbox, and the change would get lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_during_a_move_goes_out_with_the_new_path() {
+    let lists = {
+        let app = App::new(1).await;
+        let from = app.log();
+        app.put("Clients", Some("Clients2")).await;
+        while app.moves() > 0 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let s = app.imap.lock();
+        let lists = |log: &[String]| log.iter().filter(|l| l.starts_with("LIST")).count();
+        let renamed = s.log.iter().position(|l| l.starts_with("RENAME")).unwrap();
+        // The ones after it see the new path, which the store does not have yet.
+        lists(&s.log[from..renamed])..lists(&s.log[from..])
+    };
+    assert!(!lists.is_empty());
+    let after_it = lists.map(|n| ("LIST", n));
+    let mut held = 0;
+    for (command, skip) in [("RENAME", 0)].into_iter().chain(after_it) {
+        let app = App::new(3).await;
+        let (release, hold) = tokio::sync::oneshot::channel();
+        {
+            let mut s = app.imap.lock();
+            s.pause = Some((command.into(), hold));
+            s.pause_after = skip;
+        }
+        let from = app.log();
+        app.put("Clients", Some("Clients2")).await;
+        while app.moves() > 0 && app.imap.lock().pause.is_some() {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        if app.moves() == 0 {
+            // The last one was of the next sync.
+            continue;
+        }
+        held += 1;
+        let read = FlagChanges {
+            seen: Some(true),
+            ..Default::default()
+        };
+        let id = MessageId(app.row("Clients/Acme 1").await.id);
+        app.engine.set_flags(id, read).await.unwrap();
+        let gone = thread(&app, "Clients/Zen 2").await;
+        app.engine.trash(gone).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let changes = || {
+            let sql = "SELECT count(*) FROM actions";
+            let count: i64 = app.queue().query_row(sql, [], |r| r.get(0)).unwrap();
+            count
+        };
+        assert_eq!(changes(), 2, "{command} {skip}: they wait for the move");
+        release.send(()).unwrap();
+        let end = Instant::now() + WAIT;
+        while changes() > 0 {
+            assert!(Instant::now() < end, "{command} {skip}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        app.settled().await;
+        {
+            let s = app.imap.lock();
+            let old = |l: &&String| l.starts_with("SELECT") && l.contains("Clients/");
+            let early = s.log[from..].iter().find(|l| old(l) && !l.contains(THERE));
+            assert_eq!(early, None, "{command} {skip}");
+        }
+        assert!(!app.row("Clients/Acme 1").await.unread);
+        let acme = format!("{THERE}/Acme");
+        let flags = app.imap.lock().flags_of(&acme, 1);
+        assert_eq!(flags, ["\\Seen"], "{command} {skip}");
+        assert_eq!(app.places("Clients/Zen 2"), ["Trash"]);
+    }
+    assert!(held >= 2, "the request and a list after it");
+}

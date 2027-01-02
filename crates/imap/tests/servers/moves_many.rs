@@ -16,7 +16,7 @@ use crate::imap::{PLAIN, QRESYNC, World, new_messages, sync_all};
 use crate::mail_gone::AllStored;
 use crate::marks::{DAY1, bulk, commands, fill};
 
-const MOVE_ONLY: &[&str] = &["MOVE"];
+pub(crate) const MOVE_ONLY: &[&str] = &["MOVE"];
 /// The most cuts in a row before a test gives up.
 const TRIES: usize = 8;
 

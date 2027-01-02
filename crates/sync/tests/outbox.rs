@@ -2022,18 +2022,16 @@ async fn a_page_cut_off_mid_way_names_no_copy() {
         .unwrap();
     run_for(11).await;
     let raw = fake.script().sent[0].0.clone();
-    let page = || {
-        vec![
-            copy_without_body(&fake, "copy", &raw, "SENT"),
-            Change::Folders {
-                remote_id: "m1".into(),
-                folders: Vec::new(),
-            },
-        ]
-    };
+    let page = vec![
+        copy_without_body(&fake, "copy", &raw, "SENT"),
+        Change::Folders {
+            remote_id: "m1".into(),
+            folders: Vec::new(),
+        },
+    ];
     *fail.lock().unwrap() = Some("m1".into());
     t.events();
-    fake.page(page(), "c2", false);
+    fake.page(page, "c2", false);
     run_for(120).await;
     assert_eq!(
         t.cursor().await,
@@ -2044,8 +2042,8 @@ async fn a_page_cut_off_mid_way_names_no_copy() {
     assert_eq!(copy_of_send(&t).await, None, "a page that did not save");
     assert!(copies_told(&t.events()).is_empty());
 
+    // The same page comes again.
     *fail.lock().unwrap() = None;
-    fake.page(page(), "c2", false);
     run_for(120).await;
     assert_eq!(t.cursor().await, Some(SyncCursor("c2".into())));
     let (thread, stored) = t.find_remote("copy").await;

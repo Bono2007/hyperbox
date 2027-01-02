@@ -181,6 +181,29 @@ async fn the_folder_goes_with_everything_in_it() {
     }
 }
 
+/// The lane of the changes deletes the folders: a page that needs an hour does not hold them up,
+/// and its list of folders, from before the delete, does not bring them back.
+#[tokio::test(start_paused = true)]
+async fn the_folder_goes_during_a_slow_page() {
+    for account in accounts() {
+        let t = synced_on(account, 12).await;
+        let contents = ask(&t, "old").await.unwrap();
+        t.fake.script().apply_delay = Some(Duration::from_secs(10));
+        t.fake.script().sync_delay = Some(Duration::from_secs(3600));
+        yes(&t, &contents).await.unwrap();
+        t.engine.wake(t.account);
+        run_for(1).await;
+        assert_eq!(on_server(&t).len(), 3);
+        run_for(120).await;
+        assert!(on_server(&t).is_empty(), "the page still waits");
+        assert_eq!((shows(&t).await, rows(&t)), (vec!["more".into()], 0));
+        t.fake.script().sync_delay = None;
+        run_for(3600).await;
+        assert_eq!(shows(&t).await, ["more"]);
+        assert_left(&t, &["m1", "m2", "m3"], "the others stay").await;
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_inner_folder_and_an_empty_one_go_alone() {
     let t = synced().await;

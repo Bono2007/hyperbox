@@ -6,6 +6,7 @@
 //! never makes a second copy, and an id is never a guess.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use hyperbox_core::contract::model::FolderRole;
@@ -60,19 +61,56 @@ pub(crate) struct Recent {
     landed: Arc<HashMap<String, String>>,
     /// Messages of a move without an end, by the id that they had: the email, and where it went.
     cut: HashMap<String, (Identity, String)>,
+    /// What moves did since the request of the page that runs now, on the other connection: the
+    /// page can be from before it.
+    beside: Beside,
+    /// The cursor of the last page of a sync ([`cursor_mark`]) and the copies that moved since its
+    /// request. The next sync from that cursor knows all the others.
+    ended: Option<(u64, HashMap<String, String>)>,
+}
+
+/// A part of [`Recent`].
+#[derive(Default)]
+struct Beside {
+    alone: HashSet<String>,
+    copied: HashSet<String>,
+    landed: HashMap<String, String>,
+}
+
+/// Tells a cursor from another one. A cursor has the state of each mailbox: too large to keep.
+fn cursor_mark(cursor: &SyncCursor) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    cursor.0.hash(&mut hasher);
+    hasher.finish()
 }
 
 impl Recent {
+    /// Before a page of a sync is asked for. Until a page with the cursor of the last sync comes,
+    /// that sync can still be lost: its caller did not save it, and asks again from before it.
+    pub(crate) fn sync_begins(&mut self, since: Option<&SyncCursor>) {
+        self.beside = Beside::default();
+        let since = since.map(cursor_mark);
+        if let Some((_, landed)) = self.ended.take_if(|(end, _)| Some(*end) == since) {
+            self.landed = Arc::new(landed);
+        }
+    }
+
     /// After a page of a sync, from the start of the state or `since` an earlier one. The last
-    /// page knows what the moves before it did. A long sync has many pages, and a move between
+    /// page knows what the moves before its request did. A long sync has many pages, and a move between
     /// two of them must not search each mailbox for the emails that an earlier sync knew.
     pub(crate) fn synced(&mut self, since: Option<&SyncCursor>, page: &Changes) {
         if !page.more {
-            *self = Self {
-                complete: true,
-                cut: std::mem::take(&mut self.cut),
-                ..Self::default()
-            };
+            let Beside {
+                alone,
+                copied,
+                landed,
+            } = std::mem::take(&mut self.beside);
+            self.complete = true;
+            self.looked = false;
+            self.fresh.clear();
+            self.alone = alone;
+            self.copied = copied;
+            self.ended = Some((cursor_mark(&page.cursor), landed));
             return;
         }
         self.complete &= since.is_some();
@@ -83,14 +121,45 @@ impl Recent {
         }
     }
 
+    fn is_now_alone(&mut self, remote_id: &str) {
+        self.beside.alone.insert(remote_id.to_owned());
+        self.alone.insert(remote_id.to_owned());
+    }
+
+    fn got_copy(&mut self, remote_id: &str) {
+        self.beside.copied.insert(remote_id.to_owned());
+        self.copied.insert(remote_id.to_owned());
+    }
+
+    fn copy_landed(&mut self, old: &str, new: &str) {
+        let pair = || (old.to_owned(), new.to_owned());
+        self.beside.landed.extend([pair()]);
+        if let Some((_, landed)) = &mut self.ended {
+            landed.extend([pair()]);
+        }
+        Arc::make_mut(&mut self.landed).extend([pair()]);
+    }
+
     /// The mailboxes have other paths.
     pub(crate) fn repath(&mut self, moved: &HashMap<&str, &str>) {
         let new = |id: &String| moved_id(id, moved).unwrap_or_else(|| id.clone());
-        for ids in [&mut self.fresh, &mut self.alone, &mut self.copied] {
+        for ids in [
+            &mut self.fresh,
+            &mut self.alone,
+            &mut self.copied,
+            &mut self.beside.alone,
+            &mut self.beside.copied,
+        ] {
             *ids = ids.iter().map(new).collect();
         }
-        let landed = self.landed.iter().map(|(old, id)| (new(old), new(id)));
-        self.landed = Arc::new(landed.collect());
+        let landed = |known: &HashMap<String, String>| -> HashMap<String, String> {
+            known.iter().map(|(old, id)| (new(old), new(id))).collect()
+        };
+        self.landed = Arc::new(landed(&self.landed));
+        self.beside.landed = landed(&self.beside.landed);
+        // The cursor of that page has the new paths too, so no sync comes with the old one. What
+        // landed then only stays until the sync after the next one.
+        self.ended = self.ended.take().map(|(end, ids)| (end, landed(&ids)));
         let cut = std::mem::take(&mut self.cut).into_iter();
         self.cut = cut
             .map(|(id, (email, to))| {
@@ -100,7 +169,8 @@ impl Recent {
             .collect();
     }
 
-    /// The new ids of the copies that moved since the last complete sync, by the id before.
+    /// The new ids of the copies that moved since the last complete sync, by the id before. Older
+    /// ones can be there too: the sync knows those copies already, or needs them.
     pub(crate) fn landed(&self) -> Arc<HashMap<String, String>> {
         Arc::clone(&self.landed)
     }
@@ -437,19 +507,19 @@ async fn run(
 /// What a later move needs of this one.
 fn remember(copies: &mut CopyMarks, mail: &Mail, result: &Option<Result<Applied>>, ended: bool) {
     let recent = &mut copies.recent;
-    if !mail.others.is_empty() {
-        Arc::make_mut(&mut recent.landed).extend(mail.others.iter().cloned());
+    for (old, new) in &mail.others {
+        recent.copy_landed(old, new);
     }
     match result {
         Some(Ok(applied)) => {
             recent.cut.remove(mail.remote_id);
             if let (Applied::Unknown, Some(new)) = (applied, mail.new_id()) {
-                Arc::make_mut(&mut recent.landed).insert(mail.remote_id.to_owned(), new);
+                recent.copy_landed(mail.remote_id, &new);
             }
             if let Applied::Renamed(new) = applied {
-                recent.alone.insert(new.clone());
+                recent.is_now_alone(new);
             } else if !mail.targets.is_empty() {
-                recent.copied.insert(mail.remote_id.to_owned());
+                recent.got_copy(mail.remote_id);
             }
         }
         Some(Err(Error::Rejected(_))) => {
@@ -1557,4 +1627,40 @@ fn fail(parts: Vec<Vec<u32>>, error: &Error, done: &mut Done) {
     let uids = parts.into_iter().flatten();
     done.0
         .extend(uids.map(|uid| (uid, End::Failed(error.clone()))));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(cursor: &str) -> Changes {
+        Changes {
+            changes: Vec::new(),
+            cursor: SyncCursor(cursor.into()),
+            more: false,
+            unopened: Vec::new(),
+        }
+    }
+
+    /// Moves beside a page, before and after its end, and then a rename of their mailbox: the next
+    /// sync knows each of them under the new path.
+    #[test]
+    fn a_rename_reaches_what_moves_did_beside_a_page() {
+        let moved = HashMap::from([("Work", "Job")]);
+        let set = |id: &str| HashSet::from([id.to_owned()]);
+        let mut recent = Recent::default();
+        recent.sync_begins(None);
+        recent.is_now_alone("Work/7:1");
+        recent.got_copy("Work/7:2");
+        recent.copy_landed("INBOX/1:3", "Work/7:3");
+        recent.repath(&moved);
+        recent.synced(None, &page("one"));
+        assert_eq!(recent.alone, set("Job/7:1"));
+        assert_eq!(recent.copied, set("Job/7:2"));
+
+        recent.repath(&HashMap::from([("Job", "Old")]));
+        recent.sync_begins(Some(&SyncCursor("one".into())));
+        let landed = HashMap::from([("INBOX/1:3".to_owned(), "Old/7:3".to_owned())]);
+        assert_eq!(*recent.landed(), landed);
+    }
 }

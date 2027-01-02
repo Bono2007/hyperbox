@@ -3,6 +3,7 @@
 //! change in another watched folder (the Inbox) starts a sync round.
 use crate::account::Worker;
 use crate::clock::Backoff;
+use crate::syncing::Asks;
 use crate::{AccountState, Event};
 use hyperbox_core::contract::model::FolderRole;
 use hyperbox_core::contract::source::{CALENDAR_PUSH, PushKind};
@@ -44,32 +45,40 @@ impl Worker {
                 // A provider without push keeps polling until what to watch changes.
                 std::future::pending::<()>().await;
             };
-            tokio::pin!(watching);
-            loop {
-                tokio::select! {
-                    () = &mut watching => return,
-                    changed = opened.changed() => match changed {
-                        Ok(()) => drop(opened.borrow_and_update()),
-                        Err(_) => return,
-                    },
-                    changed = pushes.changed() => match changed {
-                        Ok(()) => drop(pushes.borrow_and_update()),
-                        Err(_) => return,
-                    },
-                    event = events.recv() => match event {
-                        Ok(Event::Account { account, .. } | Event::ThreadsChanged { account })
-                            if account == self.account => {}
-                        Err(RecvError::Lagged(_)) => {}
-                        Err(RecvError::Closed) => return,
-                        _ => continue,
-                    },
+            // `true` when there is something else to watch.
+            let changed = async {
+                loop {
+                    tokio::select! {
+                        changed = opened.changed() => match changed {
+                            Ok(()) => drop(opened.borrow_and_update()),
+                            Err(_) => return false,
+                        },
+                        changed = pushes.changed() => match changed {
+                            Ok(()) => drop(pushes.borrow_and_update()),
+                            Err(_) => return false,
+                        },
+                        event = events.recv() => match event {
+                            Ok(Event::Account { account, .. } | Event::ThreadsChanged { account })
+                                if account == self.account => {}
+                            Err(RecvError::Lagged(_)) => {}
+                            Err(RecvError::Closed) => return false,
+                            _ => continue,
+                        },
+                    }
+                    if inbox.is_none() {
+                        inbox = self.inbox().await;
+                    }
+                    if self.watched(inbox.as_deref()) != current {
+                        return true;
+                    }
                 }
-                if inbox.is_none() {
-                    inbox = self.inbox().await;
-                }
-                if self.watched(inbox.as_deref()) != current {
-                    break;
-                }
+            };
+            let again = tokio::select! {
+                () = watching => false,
+                again = changed => again,
+            };
+            if !again {
+                return;
             }
         }
     }
@@ -144,6 +153,31 @@ impl Worker {
                 .insert(folder.to_owned());
             updated.notify_one();
         };
+        let watch = self.keep_watching(&watched.folders, &changed);
+        let news = async {
+            loop {
+                updated.notified().await;
+                // EXISTS, EXPUNGE and FETCH can describe a single server operation.
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let folders =
+                    std::mem::take(&mut *pending.lock().unwrap_or_else(PoisonError::into_inner));
+                let open = watched.open.as_deref();
+                if let Some(open) = open.filter(|open| folders.contains(*open)) {
+                    let _ = self.foreground_page(open, None, Asks::Server).await;
+                }
+                if folders.iter().any(|folder| Some(folder.as_str()) != open) {
+                    // Not a person's refresh: the source keeps its status pre-check.
+                    self.signals.wake.notify_one();
+                }
+            }
+        };
+        // Both run on, also while the other one waits: the watch takes the locks of the account
+        // (the gate, the limiter), and a page waits behind it in their line.
+        tokio::join!(watch, news);
+    }
+
+    /// Watches until the provider says that it cannot, and starts again after an error.
+    async fn keep_watching(&self, folders: &[String], changed: &(dyn Fn(&str) + Send + Sync)) {
         let mut backoff = Backoff::default();
         // An account-wide stream replaces the timed sync while it is open; when it ends, the
         // loop syncs at once and polls until the stream is back.
@@ -154,38 +188,17 @@ impl Worker {
         let _streaming = Streaming::start(self, stream);
         loop {
             let started = Instant::now();
-            let watch = self.source.watch(&watched.folders, &changed);
-            tokio::pin!(watch);
-            loop {
-                tokio::select! {
-                    result = &mut watch => match result {
-                        Ok(()) => return, // This provider uses normal account polling.
-                        Err(e) if e.is_transient() => {
-                            if stream {
-                                log::info!("account {}: the push stream ended: {e}", self.account.0);
-                                self.stream_ended();
-                            }
-                            break;
-                        }
-                        Err(e) => {
-                            log::warn!("account {}: no push: {e}", self.account.0);
-                            return;
-                        }
-                    },
-                    () = updated.notified() => {
-                        // EXISTS, EXPUNGE and FETCH can describe a single server operation.
-                        tokio::time::sleep(Duration::from_millis(200)).await;
-                        let folders =
-                            std::mem::take(&mut *pending.lock().unwrap_or_else(PoisonError::into_inner));
-                        let open = watched.open.as_deref();
-                        if let Some(open) = open.filter(|open| folders.contains(*open)) {
-                            let _ = self.foreground_page(open, None).await;
-                        }
-                        if folders.iter().any(|folder| Some(folder.as_str()) != open) {
-                            // Not a person's refresh: the source keeps its status pre-check.
-                            self.signals.wake.notify_one();
-                        }
+            match self.source.watch(folders, changed).await {
+                Ok(()) => return, // This provider uses normal account polling.
+                Err(e) if e.is_transient() => {
+                    if stream {
+                        log::info!("account {}: the push stream ended: {e}", self.account.0);
+                        self.stream_ended();
                     }
+                }
+                Err(e) => {
+                    log::warn!("account {}: no push: {e}", self.account.0);
+                    return;
                 }
             }
             if started.elapsed() >= HEALTHY {

@@ -43,8 +43,7 @@ Item {
                 shell.goAccount(shell.nav.accounts.indexOf(work))
                 shell.go(work.id, "inbox")
             } },
-            { what: "the inbox", until: () => listed("Inbox"), then: () => MailService.markThreads(JSON.stringify([0, 1].map(row => shell.threads.threadId(row))), "unread") },
-            { what: "two unread emails", until: () => inbox().unread === 2, then: () => reading.run(work.id, inbox(), "palette") },
+            { what: "two unread emails", until: () => listed("Inbox") && inbox().unread === 2, then: () => reading.run(work.id, inbox(), "palette") },
             { what: "all of them are read at once", until: () => shell.toast.message === "Marked all as read in Inbox" && inbox().unread === 0, then: () => {} },
             { what: "the refused ones are unread again", timeout: 15000, until: () => shell.toast.visible && shell.toast.tone === "error" && inbox().unread === 2, then: () => {
                 is(shell.toast.message, provider + " did not mark 2 emails as read", "the message")

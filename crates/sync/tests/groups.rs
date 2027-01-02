@@ -409,7 +409,8 @@ async fn a_sync_finds_a_thousand_moved_messages() {
     t.engine.set_flags(message, starred).await.unwrap();
     run_for(60).await;
 
-    assert!(t.fake.calls("sync").len() <= syncs + 4);
+    // Each sync asks a second time when a move ended during the first answer.
+    assert!(t.fake.calls("sync").len() <= syncs + 6);
     let stored = stored(&t.engine, t.account).await;
     assert_eq!(stored.len(), 1000);
     assert_eq!(stored, t.fake.listing());

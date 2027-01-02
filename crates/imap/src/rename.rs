@@ -358,6 +358,7 @@ impl ImapSource {
 
     /// One RENAME. Without a clear answer, the list of the server decides.
     async fn ask(&self, old: &str, new: &str) -> Result<Asked> {
+        self.change_connection_leaves().await;
         let refusal = {
             let mut slot = self.connection.lock().await;
             let mut c = self.connection(&mut slot).await?;
