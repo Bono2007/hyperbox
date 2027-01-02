@@ -68,7 +68,7 @@ FocusScope {
         defaultSuffix: "csv"
         nameFilters: [qsTr("CSV files (*.csv)")]
         currentFolder: StandardPaths.writableLocation(StandardPaths.DownloadLocation)
-        selectedFile: currentFolder + "/" + qsTr("bookings-%1.csv").arg(root.view)
+        selectedFile: Format.fileIn(currentFolder, qsTr("bookings-%1.csv").arg(root.view))
         onAccepted: exportCall.run("exportCsv", { view: root.view, file: String(selectedFile) })
     }
 

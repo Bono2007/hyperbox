@@ -79,7 +79,7 @@ FocusScope {
         if (!ready) return
         saveDialog.part = part
         const name = part < 0 ? head.file : files.safeName(info.parts[part].name || defaultName(info.parts[part]))
-        saveDialog.selectedFile = saveDialog.currentFolder + "/" + encodeURIComponent(name)
+        saveDialog.selectedFile = Format.fileIn(saveDialog.currentFolder, name)
         saveDialog.open()
     }
     function defaultName(p) {

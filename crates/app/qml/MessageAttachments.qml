@@ -69,7 +69,7 @@ QtObject {
         saveDialog.message = message
         saveDialog.part = file.part
         saveDialog.name = file.name
-        saveDialog.selectedFile = saveDialog.currentFolder + "/" + encodeURIComponent(attachmentFiles.safeName(file.name))
+        saveDialog.selectedFile = Format.fileIn(saveDialog.currentFolder, attachmentFiles.safeName(file.name))
         saveDialog.open()
     }
     function save(message, part, name, target) {
@@ -256,7 +256,7 @@ QtObject {
             onNestedSaveRequested: (source, name) => {
                 saveDialog.localSource = source
                 saveDialog.name = name
-                saveDialog.selectedFile = saveDialog.currentFolder + "/" + encodeURIComponent(attachmentFiles.safeName(name))
+                saveDialog.selectedFile = Format.fileIn(saveDialog.currentFolder, attachmentFiles.safeName(name))
                 saveDialog.open()
             }
         },

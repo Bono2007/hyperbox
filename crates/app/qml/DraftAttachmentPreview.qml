@@ -126,7 +126,7 @@ AttachmentPreview {
         targetFile.source = url
         targetFile.name = name
         targetFile.fileKey = k
-        targetFile.selectedFile = targetFile.currentFolder + "/" + encodeURIComponent(desktop.safeName(name))
+        targetFile.selectedFile = Format.fileIn(targetFile.currentFolder, desktop.safeName(name))
         targetFile.open()
     }
     function saveAllTo(folder) {

@@ -95,6 +95,12 @@ QtObject {
         const path = decodeURIComponent(String(url).replace(/^file:\/\//, ""))
         return /^\/[A-Za-z]:/.test(path) ? path.slice(1) : path
     }
+    // The URL of the file `name` in a file dialog's `currentFolder`. Once a save dialog was open,
+    // Qt on macOS gives that folder with no "file:", and the next dialog then shows no name.
+    function fileIn(folder, name) {
+        const dir = String(folder)
+        return (dir.startsWith("/") ? fileUrl(filePath(dir)) : dir) + "/" + encodeURIComponent(name)
+    }
 
     // A file size as "84 KB" (1 KB = 1024 bytes), with a no-break space before the unit.
     function size(bytes) {

@@ -186,7 +186,7 @@ ColumnLayout {
             text: qsTr("Export to file…")
             onTriggered: {
                 exportDialog.entry = cardMenu.entry
-                exportDialog.selectedFile = exportDialog.currentFolder + "/" + cardMenu.entry.name.replace(/[^\w.-]+/g, "-") + ".hyperbox-theme"
+                exportDialog.selectedFile = Format.fileIn(exportDialog.currentFolder, cardMenu.entry.name.replace(/[^\w.-]+/g, "-") + ".hyperbox-theme")
                 exportDialog.open()
             }
         }

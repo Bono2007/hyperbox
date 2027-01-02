@@ -24,6 +24,12 @@ Item {
             check(Format.fileUrl(path) === url, what + " as a URL: " + Format.fileUrl(path))
             check(Format.filePath(url) === path.replace(/\\/g, "/"), what + " back: " + Format.filePath(url))
         }
+        // On macOS a file dialog that was open once gives its folder with no scheme.
+        const saved = "file:///home/sam/My%20files/100%25/r%C3%A9sum%C3%A9%20%231%20(4).pdf"
+        for (const folder of ["file:///home/sam/My files/100%25", "file:///home/sam/My%20files/100%25", "/home/sam/My files/100%25"])
+            check(Format.fileIn(folder, "résumé #1 (4).pdf").replace("My files", "My%20files") === saved,
+                  "a file in " + folder + ": " + Format.fileIn(folder, "résumé #1 (4).pdf"))
+        check(Format.fileIn("file:///C:/Users/sam", "a b.txt") === "file:///C:/Users/sam/a%20b.txt", "a file in a Windows folder")
         const cases = [
             [at(2026, 11, 10, 9, 41), "09:41", "today: the time"],
             [at(2026, 11, 10, 0, 0), "00:00", "today at midnight: the time"],
