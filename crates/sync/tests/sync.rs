@@ -772,6 +772,39 @@ async fn changes_of_the_open_folder_do_not_stop_the_page_of_a_sync() {
     assert!(asked.elapsed() < Duration::from_secs(1), "the person waits");
 }
 
+/// A large move empties the list on the screen, so the app asks for the next page of the folder
+/// again and again. Each request goes before the page of the sync, but this page ends too, so new
+/// mail comes.
+#[tokio::test(start_paused = true)]
+async fn many_requests_of_the_person_do_not_stop_the_sync_for_good() {
+    let fake = Fake::new(gmail_folders());
+    let t = setup(imap_account(), fake.clone()).await;
+    t.start();
+    run_for(1).await;
+    t.engine.select_folder(t.account, Some("SENT".into()));
+    fake.script().sync_delay = Some(Duration::from_secs(5));
+    fake.page(vec![inbox(1)], "c1", false);
+    t.engine.wake(t.account);
+    run_for(1).await;
+    let mut longest = Duration::ZERO;
+    for _ in 0..20 {
+        let asked = tokio::time::Instant::now();
+        let page = t.engine.folder_page(t.account, "SENT".into(), None);
+        page.await.unwrap();
+        longest = longest.max(asked.elapsed());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(
+        stored(&t.engine, t.account).await,
+        ["m1: INBOX"],
+        "new mail"
+    );
+    assert!(
+        longest <= Duration::from_secs(5),
+        "one page at most: {longest:?}"
+    );
+}
+
 /// IDLE on one connection only: the Inbox alone is watched, whatever folder is open.
 #[tokio::test(start_paused = true)]
 async fn without_many_the_inbox_alone_is_watched() {

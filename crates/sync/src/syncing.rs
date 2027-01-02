@@ -33,6 +33,9 @@ const DAY: i64 = 24 * 60 * 60;
 /// Messages deleted per store call at the end of a full sync.
 pub(crate) const SWEEP_CHUNK: usize = 500;
 
+/// So long the requests of a person can stop one page of a sync, before this page goes first once.
+const STOPPED_FOR: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Who asks for a page of the open folder.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Asks {
@@ -150,6 +153,8 @@ impl Worker {
         };
         let mut restarted = false;
         let mut deferred = None;
+        // When a person first stopped the page that is asked for now.
+        let mut stopped: Option<tokio::time::Instant> = None;
         loop {
             let guard = self.signals.reads.lock().await;
             self.sure_of_paths().await?;
@@ -167,16 +172,20 @@ impl Worker {
                 })
                 .await?;
             full = in_full;
-            // An explicit open can interrupt a slow read. The checkpoint has not advanced.
+            // A person can interrupt a slow read: the checkpoint has not advanced. But a list that
+            // loses its emails asks for one page after another, and the sync must go on too.
+            let yields = stopped.is_none_or(|at| at.elapsed() < STOPPED_FOR);
             let page = tokio::select! {
                 biased;
-                () = self.signals.foreground_waiting.notified() => {
+                () = self.signals.person_waits(), if yields => {
+                    stopped.get_or_insert_with(tokio::time::Instant::now);
                     drop(guard);
                     self.slice_between_pages(batch, &mut deferred).await?;
                     continue;
                 }
                 page = self.read_beside_changes(|| self.source.sync(cursor.as_ref(), PAGE)) => page,
             };
+            stopped = None;
             let (page, changes) = match page {
                 // At most once per call, so a server that keeps refusing cannot loop.
                 Err(Error::CursorExpired(reason)) if cursor.is_some() && !restarted => {
@@ -528,21 +537,16 @@ impl Worker {
         if opening.as_ref().is_none_or(|(name, _)| name != folder) {
             return Ok(None);
         }
-        let acquire = self.signals.reads.clone().lock_owned();
-        tokio::pin!(acquire);
-        // Join the fair lock queue before asking the background read to yield.
+        let reads = async {
+            match asks {
+                Asks::Person => self.signals.reads_now().await,
+                Asks::Server => self.signals.reads.clone().lock_owned().await,
+            }
+        };
         let guard = tokio::select! {
             biased;
-            guard = &mut acquire => guard,
-            () = std::future::ready(()) => {
-                if asks == Asks::Person {
-                    self.signals.foreground_waiting.notify_one();
-                }
-                tokio::select! {
-                    _ = selection.changed() => return Ok(None),
-                    guard = acquire => guard,
-                }
-            }
+            guard = reads => guard,
+            _ = selection.changed() => return Ok(None),
         };
         let account = self.account;
         self.reachable("Sign in to refresh this folder.")?;

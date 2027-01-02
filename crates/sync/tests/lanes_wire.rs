@@ -439,10 +439,29 @@ impl World {
     async fn settle(&self) {
         until("end of the changes", async || self.waiting() == 0).await;
         self.t.engine.wake(self.t.account);
-        until("same mail as the server", async || {
-            is_idle(&self.t) && stored(&self.t).await == self.server.mail()
-        })
-        .await;
+        let started = Instant::now();
+        loop {
+            let (here, there) = (stored(&self.t).await, self.server.mail());
+            if is_idle(&self.t) && here == there {
+                return;
+            }
+            // The sync reads the headers of moved mail again, 50 in a page.
+            let limit = Duration::from_secs(120 + there.len() as u64 / 50);
+            if started.elapsed() > limit {
+                let state = self.t.engine.account_state(self.t.account);
+                let only = |one: &Mail, other: &Mail| {
+                    let differs = one.iter().filter(|(id, m)| other.get(*id) != Some(*m));
+                    format!("{:?}", differs.collect::<Vec<_>>())
+                };
+                panic!(
+                    "{:?}, {state:?}: only here {}, only at the server {}",
+                    self.kind,
+                    only(&here, &there),
+                    only(&there, &here)
+                );
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
     }
 }
 
@@ -609,42 +628,62 @@ async fn new_mail_comes_at_any_moment_of_a_move(emails: usize) {
         is_idle(&world.t) && stored(&world.t).await.len() == emails + 50
     })
     .await;
-    // The person looks at the folder, so the server tells each change there too.
-    let engine = &world.t.engine;
-    engine.select_folder(world.t.account, Some(TRAVEL.into()));
-    let page = engine.folder_page(world.t.account, TRAVEL.into(), None);
-    page.await.unwrap();
-    sleep(Duration::from_secs(3)).await;
-    world.server.slow(Duration::from_millis(80));
-    let to = folder(&world.t, DONE).await;
-    world.change_all(TRAVEL, FolderChange::Move(to)).await;
-    let started = Instant::now();
-    let moves = async {
-        until("end of the move", async || world.waiting() == 0).await;
-        started.elapsed()
-    };
-    let arrivals = async {
-        let mut came = Vec::new();
-        sleep(Duration::from_secs(1)).await;
-        while came.is_empty() || world.waiting() > 0 {
-            let n = came.len();
-            let new = world.server.deliver(&format!("new{n}"));
-            let here = new.clone();
-            let account = world.t.account;
-            let is_here = async || {
-                let id = here.clone();
-                let ids = (world.t.engine).read(move |s| s.existing_remote_ids(account, &[id]));
-                !ids.await.unwrap().is_empty()
-            };
-            came.push((until("new email", is_here).await, world.waiting()));
-            sleep(Duration::from_secs(4)).await;
-        }
-        came
-    };
-    let (moved, came) = tokio::join!(moves, arrivals);
-    println!("{emails} moves in {moved:?}; the new emails and the moves left: {came:?}");
-    world.server.slow(Duration::ZERO);
-    world.settle().await;
+    // There and back, with one engine: the second move has the ids and the work of the first.
+    for (round, (from, to)) in [(TRAVEL, DONE), (DONE, TRAVEL), (TRAVEL, DONE)]
+        .into_iter()
+        .enumerate()
+    {
+        // The person looks at the folder, so the server tells each change there too.
+        let engine = &world.t.engine;
+        engine.select_folder(world.t.account, Some(from.into()));
+        let page = engine.folder_page(world.t.account, from.into(), None);
+        let mut next = page.await.unwrap();
+        sleep(Duration::from_secs(3)).await;
+        world.server.slow(Duration::from_millis(80));
+        let to = folder(&world.t, to).await;
+        world.change_all(from, FolderChange::Move(to)).await;
+        let started = Instant::now();
+        let moves = async {
+            until("end of the move", async || world.waiting() == 0).await;
+            started.elapsed()
+        };
+        let arrivals = async {
+            let mut came = Vec::new();
+            sleep(Duration::from_secs(1)).await;
+            while came.is_empty() || world.waiting() > 0 {
+                let n = came.len();
+                let new = world.server.deliver(&format!("new{round}-{n}"));
+                let here = new.clone();
+                let account = world.t.account;
+                let is_here = async || {
+                    let id = here.clone();
+                    let ids = (world.t.engine).read(move |s| s.existing_remote_ids(account, &[id]));
+                    !ids.await.unwrap().is_empty()
+                };
+                came.push((until("new email", is_here).await, world.waiting()));
+                sleep(Duration::from_secs(4)).await;
+            }
+            came
+        };
+        // The list loses its emails, so the app asks for the next page again and again.
+        let list = async {
+            while let Some(at) = next.take() {
+                let page = engine.folder_page(world.t.account, from.into(), Some(at));
+                next = page.await.unwrap();
+                sleep(Duration::from_millis(20)).await;
+            }
+            std::future::pending::<()>().await;
+        };
+        let (moved, came) = tokio::select! {
+            both = async { tokio::join!(moves, arrivals) } => both,
+            () = list => unreachable!(),
+        };
+        println!(
+            "{from}: {emails} moves in {moved:?}; the new emails and the moves left: {came:?}"
+        );
+        world.server.slow(Duration::ZERO);
+        world.settle().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -844,6 +883,7 @@ fn another_device(server: &FakeImap, random: &mut fastrand::Rng) {
 #[tokio::test(flavor = "multi_thread")]
 async fn after_random_work_the_app_has_the_mail_of_the_imap_server() {
     for seed in seeds(0..12) {
+        println!("seed {seed}");
         let mut random = fastrand::Rng::with_seed(seed);
         let server = IMAP_SERVERS[seed as usize % 3];
         let connections = if seed % 4 == 3 { 3 } else { 4 };

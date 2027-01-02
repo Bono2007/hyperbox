@@ -92,7 +92,9 @@ pub struct Signals {
     /// Answers that wait for `changes` to be saved: the slice that runs ends after its group.
     saves: AtomicUsize,
     selected: tokio::sync::watch::Sender<Option<(String, Instant)>>,
-    pub foreground_waiting: Notify,
+    /// How many requests of the person wait for `reads` now. A page of the sync makes room for
+    /// them.
+    people: tokio::sync::watch::Sender<usize>,
     pub ready_folder: tokio::sync::watch::Sender<Option<(String, Instant)>>,
     /// Sync now ("check now", or after sign-in).
     pub wake: Notify,
@@ -150,6 +152,29 @@ impl Signals {
         }
     }
 
+    /// The lock of `reads` for a request of the person: the page of a sync that runs makes room.
+    pub(crate) async fn reads_now(&self) -> OwnedMutexGuard<()> {
+        let acquire = self.reads.clone().lock_owned();
+        tokio::pin!(acquire);
+        // Join the fair line before the sync hears of it, else the sync is there first again.
+        tokio::select! {
+            biased;
+            guard = &mut acquire => guard,
+            () = std::future::ready(()) => {
+                self.people.send_modify(|people| *people += 1);
+                let _gone = Leaves(&self.people);
+                acquire.await
+            }
+        }
+    }
+
+    /// Until a request of the person waits for `reads`.
+    pub(crate) async fn person_waits(&self) {
+        let mut people = self.people.subscribe();
+        // The sender is in `self`.
+        let _ = people.wait_for(|people| *people > 0).await;
+    }
+
     pub fn kick(&self) {
         self.kicked.store(true, Ordering::SeqCst);
         self.kick.notify_one();
@@ -167,6 +192,15 @@ impl Signals {
 
     pub fn take_older(&self) -> bool {
         self.older.swap(false, Ordering::SeqCst)
+    }
+}
+
+/// A request of the person leaves the line of [`Signals::reads_now`], also when it is dropped.
+struct Leaves<'a>(&'a tokio::sync::watch::Sender<usize>);
+
+impl Drop for Leaves<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|people| *people -= 1);
     }
 }
 

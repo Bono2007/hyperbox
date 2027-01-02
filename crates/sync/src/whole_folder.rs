@@ -457,17 +457,7 @@ impl Worker {
     }
 
     pub(crate) async fn reads_now(&self) -> OwnedMutexGuard<()> {
-        // Join the fair lock queue before asking the background read to yield.
-        let acquire = self.signals.reads.clone().lock_owned();
-        tokio::pin!(acquire);
-        tokio::select! {
-            biased;
-            guard = &mut acquire => guard,
-            () = std::future::ready(()) => {
-                self.signals.foreground_waiting.notify_one();
-                acquire.await
-            }
-        }
+        self.signals.reads_now().await
     }
 
     /// Why the server gives no answer now, with the text for a missing sign-in.
