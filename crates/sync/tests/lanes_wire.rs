@@ -877,6 +877,22 @@ fn another_device(server: &FakeImap, random: &mut fastrand::Rng) {
     }
 }
 
+/// Another device removes what is marked as deleted. A restart between the mark and the `EXPUNGE` of
+/// a move leaves such a copy, and the app does not show it.
+fn expunge_marked(server: &Server) {
+    let Server::Imap(server, _) = server else {
+        unreachable!()
+    };
+    let mut server = server.lock();
+    for path in ["INBOX", TRAVEL, TRASH] {
+        for uid in server.uids(path) {
+            if server.flags_of(path, uid).iter().any(|f| f == "\\Deleted") {
+                server.expunge(path, uid);
+            }
+        }
+    }
+}
+
 /// Random work of the person and of another device, opened folders, new mail and a stop of the app,
 /// during a sync that never stops. In the end the app has what the server has, and each email one
 /// time.
@@ -949,6 +965,8 @@ async fn after_random_work_the_app_has_the_mail_of_the_imap_server() {
             world.t.engine.wake(world.t.account);
             sleep(Duration::from_millis(random.u64(0..25))).await;
         }
+        until("end of the changes", async || world.waiting() == 0).await;
+        expunge_marked(&world.server);
         world.settle().await;
         let mut names: Vec<_> = emails_here(&world.t).await;
         names.sort_by(|a, b| a.name.cmp(&b.name));
