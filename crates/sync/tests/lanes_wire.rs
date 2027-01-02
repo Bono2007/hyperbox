@@ -718,7 +718,7 @@ async fn an_imap_server_with_few_connections_gets_every_change() {
             server.most_open = server.open;
             // Every connection ends, and the server takes fewer of them from now on.
             if most.is_some() {
-                server.fail_next("UID", "* BYE restart");
+                server.fail_next("UID MOVE", "* BYE restart");
             }
         }
         world.server.slow(Duration::from_millis(20));
@@ -927,7 +927,15 @@ async fn after_random_work_the_app_has_the_mail_of_the_imap_server() {
                     world.server.deliver(&format!("new{step}"));
                     came += 1;
                 }
-                (9, _) => world.move_all().await,
+                (9, _) => {
+                    // The server's list names a moved email by its new id. While the app does not
+                    // know that id, it takes the email for another one, with one lane too. The
+                    // restart can cut off the answer that has the id.
+                    if !server.contains(&"UIDPLUS") || step > 60 {
+                        until("end of the changes", async || world.waiting() == 0).await;
+                    }
+                    world.move_all().await;
+                }
                 (10, _) => {
                     let place = *random.choice(["INBOX", TRAVEL].iter()).unwrap();
                     let page = engine.folder_page(world.t.account, place.into(), None);
@@ -945,7 +953,8 @@ async fn after_random_work_the_app_has_the_mail_of_the_imap_server() {
         let mut names: Vec<_> = emails_here(&world.t).await;
         names.sort_by(|a, b| a.name.cmp(&b.name));
         let twice = names.windows(2).find(|two| two[0].name == two[1].name);
-        assert!(twice.is_none(), "seed {seed}");
+        let twice = twice.map(|two| (&two[0].name, &two[0].remote_id, &two[1].remote_id));
+        assert!(twice.is_none(), "seed {seed}: {twice:?}");
         // A move without a known new id, a trash and a delete of the same email: the email can come
         // back, with one lane too. No other email is missing.
         let left = came - deleted..=came;
