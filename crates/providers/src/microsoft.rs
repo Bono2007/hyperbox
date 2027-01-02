@@ -90,6 +90,7 @@ pub const OUTLOOK: Profile = Profile {
     imap_limits: LIMITS,
     calendar: Some(CALENDAR),
     authserv_id: None,
+    label_root: None,
     help: Help {
         app_password: None,
         settings: Some(
@@ -127,6 +128,7 @@ pub const MICROSOFT_365: Profile = Profile {
     imap_limits: LIMITS,
     calendar: Some(CALENDAR),
     authserv_id: None,
+    label_root: None,
     help: Help {
         app_password: None,
         settings: Some(

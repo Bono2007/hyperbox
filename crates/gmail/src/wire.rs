@@ -59,7 +59,7 @@ pub struct LabelList {
     pub labels: Vec<Label>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Label {
     pub id: String,
     pub name: String,
@@ -182,7 +182,7 @@ pub struct Attachment {
 }
 
 /// The body of `users.messages.modify`.
-#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Modify {
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -195,6 +195,20 @@ impl Modify {
     pub fn is_empty(&self) -> bool {
         self.add_label_ids.is_empty() && self.remove_label_ids.is_empty()
     }
+}
+
+/// The body of `users.messages.batchModify`.
+#[derive(Debug, Serialize)]
+pub struct BatchModify<'a> {
+    pub ids: Vec<&'a str>,
+    #[serde(flatten)]
+    pub modify: Modify,
+}
+
+/// The body of `users.messages.batchDelete`.
+#[derive(Debug, Serialize)]
+pub struct BatchDelete<'a> {
+    pub ids: Vec<&'a str>,
 }
 
 /// The body of `users.messages.insert`.

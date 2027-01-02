@@ -1,6 +1,6 @@
 //! The Outbox lane of one Account: a task beside the mail loop (`account.rs`) that sends the
-//! Messages that are due, oldest first, one at a time (`sending.rs`). It never takes the
-//! `page_gate`, so a send waits for no sync page, no queued job and no draft, and it goes on
+//! Messages that are due, oldest first, one at a time (`sending.rs`). It takes no
+//! gate of the mail, so a send waits for no sync page, no queued job and no draft, and it goes on
 //! while the mail service fails or is blocked. It has its own back-off: neither loop waits for
 //! the other's errors.
 //!

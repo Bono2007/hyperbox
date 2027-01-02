@@ -36,7 +36,7 @@ Item {
             subject: "Your weekly digest"
             account: "Work"
             address: "you@example.com"
-            folders: ["Inbox"]
+            folders: [{ id: 1, path: ["Inbox"], name: "Inbox", role: "inbox", removal: "none" }]
         }
         MessageStack {
             id: stack

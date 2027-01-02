@@ -70,6 +70,7 @@ pub const FASTMAIL: Profile = Profile {
         credential: CredentialRef::CalendarPassword,
     }),
     authserv_id: None,
+    label_root: None,
     help: Help {
         app_password: Some(
             "https://www.fastmail.help/hc/en-us/articles/360058752854-App-passwords",

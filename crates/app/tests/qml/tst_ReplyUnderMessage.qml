@@ -84,7 +84,7 @@ Item {
               } },
             { what: "the middle message is open", until: () => !card(test.middleId).collapsed && replyButton(test.middleId)?.visible && card(test.middleId).openness === 1,
               then: () => click(replyButton(test.middleId)) },
-            { what: "Reply opens the box in the middle message", until: () => compose.replying && compose.replyMessage === test.middleId && card(test.middleId).replyOpacity === 1,
+            { what: "Reply opens the box in the middle message", until: () => compose.replying && compose.replyMessage === test.middleId && card(test.middleId).replyOpacity === 1 && replyBar().opacity < 1,
               then: () => {
                   check(hostOf(reply) === card(test.middleId), "the box is inside the middle card")
                   check(card(test.middleId).replying && replyButton(test.middleId).active, "the card's Reply button is active")
@@ -93,7 +93,7 @@ Item {
                   check(compose.replyState.subject.startsWith("Re: "), "Re: subject, got " + compose.replyState.subject)
                   check(reply.editor.activeFocus, "the focus is in the body")
                   check(card(test.middleId).replyFocus, "the accent ring goes round the card")
-                  check(!replyBar().enabled && replyBar().opacity < 1, "the ReplyBar fades out while the box opens")
+                  check(!replyBar().enabled, "the ReplyBar takes no click while it fades out")
                   type("See you then")
               } },
             { what: "the text is typed", until: () => reply.editor.content().text === "See you then",

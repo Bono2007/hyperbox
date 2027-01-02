@@ -61,6 +61,14 @@ pub fn imap_account() -> Account {
     }
 }
 
+/// An IMAP Account without a connection for the changes: they take turns with the reads
+/// (docs/adr/0033).
+pub fn imap_account_in_turns() -> Account {
+    let mut account = imap_account();
+    account.semantics.max_connections = 3;
+    account
+}
+
 /// An Account on the Gmail API.
 pub fn gmail_account() -> Account {
     let oauth = CredentialRef::OAuth {
@@ -91,6 +99,23 @@ pub fn google_imap_account() -> Account {
     }
 }
 
+/// An Outlook Account: each Message is in one Folder.
+pub fn outlook_account() -> Account {
+    let mut account = imap_account();
+    account.mail.backend = MailBackend::Graph;
+    account
+}
+
+/// A Fastmail Account: a Message can be in many Folders.
+pub fn fastmail_account() -> Account {
+    let mut account = imap_account();
+    account.mail.backend = MailBackend::Jmap {
+        session: "https://jmap.example.com/session".into(),
+    };
+    account.semantics.many_folders = true;
+    account
+}
+
 /// The Session of a fake that reads and sends, with `calendar`.
 pub fn with_calendar(fake: Arc<Fake>, calendar: Option<Arc<dyn CalendarSource>>) -> Session {
     Session {
@@ -111,6 +136,7 @@ pub async fn setup_on(account: Account, fake: Arc<Fake>, store: Box<dyn Store>) 
         .await
         .unwrap();
     let events = engine.events();
+    fake.script().imap = matches!(account.mail.backend, MailBackend::Imap(_));
     let account = engine.add_account(account).await.unwrap();
     Setup {
         engine,

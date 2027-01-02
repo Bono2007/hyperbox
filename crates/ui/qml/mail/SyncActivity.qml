@@ -9,6 +9,11 @@ T.AbstractButton {
 
     property var activities: []
     property color textColor: Theme.fgSubtle
+    // False: the text says how far the work is, and the spinner has nothing to add.
+    property bool spins: true
+    property int lines: 2
+    // From the text to the top edge of the footer: the popover stays 8 px above that edge.
+    property real footerEdge: 0
     readonly property bool syncing: activities.length > 0
     readonly property alias panel: panel
 
@@ -43,7 +48,7 @@ T.AbstractButton {
     contentItem: RowLayout {
         spacing: 6
         Spinner {
-            visible: trigger.syncing && moving
+            visible: trigger.spins && trigger.syncing && moving
             size: 12
             decorative: true
             color: Theme.fgMuted
@@ -55,8 +60,8 @@ T.AbstractButton {
             color: trigger.hovered || trigger.visualFocus ? Theme.fg : trigger.textColor
             text: trigger.text
             // A long footer (a search footer, the narrowest list) takes two lines (.hb-listpane__footstart).
-            wrapMode: Text.WordWrap
-            maximumLineCount: 2
+            wrapMode: trigger.lines > 1 ? Text.WordWrap : Text.NoWrap
+            maximumLineCount: trigger.lines
             elide: Text.ElideRight
         }
     }
@@ -74,7 +79,7 @@ T.AbstractButton {
         onTriggered: if (trigger.hovered && trigger.syncing) panel.open()
     }
     Timer {
-        // Allow the pointer to cross the 8 px gap to the popover.
+        // Allow the pointer to cross the gap to the popover.
         interval: 180
         running: panel.visible && !panel.pinned && !trigger.hovered && !trigger.visualFocus && !inside.hovered
         onTriggered: panel.close()
@@ -87,7 +92,7 @@ T.AbstractButton {
         property bool filled: false
         parent: trigger
         x: 0
-        y: -height - Theme.space2
+        y: -height - Theme.space2 - trigger.footerEdge
         margins: Theme.space2
         padding: 0
         width: Math.min(264, Math.max(1, (trigger.Window.width || 264) - 2 * margins))
@@ -124,7 +129,7 @@ T.AbstractButton {
                 ColumnLayout {
                     id: items
                     width: scroll.width
-                    spacing: Theme.space2
+                    spacing: 0
                     Label {
                         Layout.fillWidth: true
                         style: Theme.text.row
@@ -134,35 +139,11 @@ T.AbstractButton {
                     Repeater {
                         // The activities change with each folder that the person opens: rows that nobody
                         // sees would be made again each time.
-                        model: panel.filled ? trigger.activities : []
-                        RowLayout {
-                            required property var modelData
+                        model: panel.filled ? trigger.activities.length : 0
+                        SyncActivityEntry {
+                            required property int index
                             Layout.fillWidth: true
-                            spacing: 6
-                            AccountMark {
-                                Layout.alignment: Qt.AlignTop
-                                Layout.topMargin: 5
-                                tone: modelData.tone
-                                Accessible.ignored: true
-                            }
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                spacing: 0
-                                Label {
-                                    Layout.fillWidth: true
-                                    style: Theme.text.row
-                                    text: modelData.name
-                                    elide: Text.ElideRight
-                                }
-                                Label {
-                                    Layout.fillWidth: true
-                                    style: Theme.text.caption
-                                    color: Theme.fgMuted
-                                    text: modelData.detail
-                                    wrapMode: Text.Wrap
-                                }
-                            }
+                            entry: trigger.activities[index] ?? ({})
                         }
                     }
                 }

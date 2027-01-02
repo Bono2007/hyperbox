@@ -22,6 +22,14 @@ impl<'a> Paths<'a> {
     }
 
     pub fn of(&self, folder: &Folder) -> String {
+        self.names(folder).join("/")
+    }
+
+    /// The names in the path of the Folder, its own as the last. A name can contain a `/`.
+    pub fn names<'f>(&self, folder: &'f Folder) -> Vec<&'f str>
+    where
+        'a: 'f,
+    {
         let mut names = vec![folder.name.as_str()];
         let mut parent = folder.parent;
         // The contract has no circle. The count only makes sure that this always ends.
@@ -32,7 +40,7 @@ impl<'a> Paths<'a> {
             parent = above.parent;
         }
         names.reverse();
-        names.join("/")
+        names
     }
 
     /// The Folders that a person means with `typed`. In each Account these are the ones with
@@ -52,6 +60,21 @@ impl<'a> Paths<'a> {
         );
         found
     }
+}
+
+/// The path of a Folder called `name` inside `parent`.
+pub fn path_in(folders: &[RemoteFolder], parent: Option<&str>, name: &str) -> String {
+    let mut names = vec![name];
+    let mut above = parent;
+    // A list from a server can have a circle.
+    while let Some(folder) = above.and_then(|id| folders.iter().find(|f| f.remote_id == id))
+        && names.len() <= folders.len()
+    {
+        names.push(&folder.name);
+        above = folder.parent.as_deref();
+    }
+    names.reverse();
+    names.join("/")
 }
 
 /// Gives the parents to labels, whose names are complete paths: the parent is the longest label

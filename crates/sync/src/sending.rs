@@ -370,7 +370,7 @@ impl Worker {
                 };
                 s.queue
                     .complete_send(id, account, append, raw, job, now, &known)?;
-                let reminded = match dismissed.map(|thread| crate::replies::dismiss(s, thread)) {
+                let reminded = match dismissed.map(|thread| crate::replies::dismiss(s, &[thread])) {
                     Some(Ok(changed)) => !changed.is_empty(),
                     Some(Err(e)) => {
                         log::warn!("account {}: a reminder of the thread: {e}", account.0);

@@ -16,6 +16,7 @@ mod m21;
 mod m22;
 mod m27;
 mod m29;
+mod m30;
 
 /// One schema step: SQL, or code where the copy needs the store's own functions.
 enum Migration {
@@ -459,6 +460,9 @@ const MIGRATIONS: &[Migration] = &[
     // its place (`position`, for `order`) and the rights of the user; `labels` of the semantics
     // is two values. Gmail labels get their parents from their names. Frozen in `m29`.
     Code(m29::upgrade),
+    // 30: Decode raw RFC 2047 encoded-words stored in `accounts.settings["sender_name"]` and
+    // `accounts.identities[*].address.name`. Frozen in `m30`.
+    Code(m30::upgrade),
 ];
 
 /// The schema version this build writes.

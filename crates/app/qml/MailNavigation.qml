@@ -33,14 +33,15 @@ QtObject {
         next = []
     }
 
-    function back() {
+    // `reason` puts the focus in the parent page: a mouse shows no focus ring there.
+    function back(reason = Qt.TabFocusReason) {
         if (!canBack) return
         const current = shell.mailLocation()
         current.fromPage = backToParent
         next = next.concat(current)
         if (backToParent) {
             shell.openedThread = -1
-            shell.showPage(shell.page - 1)
+            shell.showPage(shell.page - 1, reason)
         } else {
             const target = previous[previous.length - 1]
             previous = previous.slice(0, -1)

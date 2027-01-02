@@ -47,6 +47,7 @@ pub const YANDEX: Profile = Profile {
         credential: CredentialRef::SameAsMail,
     }),
     authserv_id: None,
+    label_root: None,
     help: Help {
         app_password: Some("https://id.yandex.com/security/app-passwords"),
         settings: Some(

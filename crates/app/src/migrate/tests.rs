@@ -424,6 +424,22 @@ fn a_saved_account_keeps_the_other_apps_label_and_name() {
     assert_eq!(kept(&account, "", "Ana Example").1, None);
 }
 
+#[test]
+fn a_saved_account_decodes_rfc2047_sender_name_before_length_check() {
+    let mut account = hyperbox_conformance::engine::imap_account();
+    account.address = "ana@example.com".into();
+    account.name = "example.com".into();
+    // 113 ASCII chars (> MAX_NAME), while the decoded Unicode name is 33 characters.
+    let raw = concat!(
+        "=?UTF-8?B?0JjQstCw0L0g0JDQu9C10LrRgdCw0L3QtNGA0L7QstC40Yc=?=",
+        " =?UTF-8?B?INCf0LXRgtGA0L7Qsi3QodC40LTQvtGA0L7Qsg==?="
+    );
+    assert_eq!(
+        kept_names(&account, &[], "", raw).1.as_deref(),
+        Some("Иван Александрович Петров-Сидоров")
+    );
+}
+
 /// Two accounts never share a name. Two accounts on one domain both got the domain as their
 /// name when the other app's label was the address, and could not be told apart; one whose
 /// label another account has would look the same. The account then takes its address.

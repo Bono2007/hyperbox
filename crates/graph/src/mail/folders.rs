@@ -26,13 +26,14 @@ use std::sync::Arc;
 
 use hyperbox_core::contract::model::FolderRole;
 use hyperbox_core::contract::source::{FolderRights, RemoteFolder};
+use hyperbox_core::{bins, contract, new_folder};
 use hyperbox_net::{Answer, Lane};
-use reqwest::StatusCode;
-use serde_json::Value;
+use reqwest::{Method, StatusCode};
+use serde_json::{Value, json};
 
 use super::GraphMail;
 use super::folder_changes::{Followed, Told};
-use crate::api::{self, Request};
+use crate::api::{self, Body, Request};
 use crate::error::{self, Asked, Result};
 
 /// Folders of one mailbox before Graph is called broken (a link loop, a cycle).
@@ -59,6 +60,8 @@ const ROLES: [(&str, FolderRole); 6] = [
     ("archive", FolderRole::Archive),
 ];
 const OUTBOX: &str = "outbox";
+/// The folder around the top level.
+const TOP: &str = "msgfolderroot";
 /// The well-known names that are not synced, with the folders below them.
 const SKIPPED: [&str; 2] = [OUTBOX, "syncissues"];
 /// The chats of Skype: not synced too.
@@ -306,6 +309,151 @@ impl GraphMail {
         }
     }
 
+    /// Graph refuses a second folder with the name by itself.
+    pub(super) async fn make_folder(
+        &self,
+        parent: Option<&str>,
+        name: &str,
+    ) -> contract::Result<RemoteFolder> {
+        let list = || async { self.list_folders().await.map_err(|e| self.contract(e)) };
+        let is_it = |f: &RemoteFolder| f.name == name && f.parent.as_deref() == parent;
+        let make = |_| async move {
+            let made = self.post_folder(parent, name).await;
+            if made.is_err() {
+                // The next list reads every folder again: the changes can come later.
+                self.folders.lock().unwrap().followed = None;
+            }
+            made.map_err(|e| new_folder::refused_name(self.contract(e)))
+        };
+        new_folder::create_once(parent, list, is_it, make).await
+    }
+
+    async fn post_folder(&self, parent: Option<&str>, name: &str) -> Result<RemoteFolder> {
+        let url = match parent {
+            None => self.api.url(&["me", "mailFolders"]),
+            Some(id) => self.api.url(&["me", "mailFolders", id, "childFolders"]),
+        };
+        let folder = json!({ "displayName": name });
+        let request = Request::write(Method::POST, url, Some(folder));
+        let made: Value = self.api.json(&request).await?;
+        let row = Row::read(&made).ok_or_else(error::unreadable)?;
+        Ok(RemoteFolder {
+            parent: parent.map(str::to_owned),
+            ..RemoteFolder::new(row.id, name, None)
+        })
+    }
+
+    /// The folders inside keep their parent, so one request is all.
+    pub(super) async fn rename(&self, id: &str, name: &str) -> contract::Result<RemoteFolder> {
+        let list = || async { self.list_folders().await.map_err(|e| self.contract(e)) };
+        new_folder::rename_once(id, name, list, || self.send_name(id, name)).await
+    }
+
+    async fn send_name(&self, id: &str, name: &str) -> contract::Result<()> {
+        let url = self.api.url(&["me", "mailFolders", id]);
+        let change = json!({ "displayName": name });
+        let request = Request::write(Method::PATCH, url, Some(change));
+        let answer = self.api.json(&request).await;
+        // The next list reads every folder again: the last one has the old name.
+        self.folders.lock().unwrap().followed = None;
+        match answer {
+            Ok(_) => Ok(()),
+            Err(e) => Err(new_folder::refused_name(self.contract(e))),
+        }
+    }
+
+    /// The folders inside go with it, so one request is all.
+    pub(super) async fn put_into(
+        &self,
+        id: &str,
+        parent: Option<&str>,
+    ) -> contract::Result<RemoteFolder> {
+        let list = || async { self.list_folders().await.map_err(|e| self.contract(e)) };
+        let send = || self.send_place(id, parent.unwrap_or(TOP));
+        new_folder::move_once(id, parent, list, send).await
+    }
+
+    /// The id that the folder has in `place`.
+    async fn send_place(&self, id: &str, place: &str) -> contract::Result<String> {
+        let url = self.api.url(&["me", "mailFolders", id, "move"]);
+        let place = json!({ "destinationId": place });
+        let request = Request::write(Method::POST, url, Some(place));
+        let answer = self.api.json(&request).await;
+        // The next list reads every folder again: the last one has the old place.
+        self.folders.lock().unwrap().followed = None;
+        match answer {
+            Ok(moved) => match Row::read(&moved) {
+                Some(row) => Ok(row.id),
+                None => Err(self.contract(error::unreadable())),
+            },
+            Err(e) => Err(new_folder::refused_place(self.contract(e))),
+        }
+    }
+
+    /// Into Deleted Items. Graph has no request that gives a place and a name, and it refuses the
+    /// place when a folder there has the name: so the new name goes first.
+    pub(super) async fn trash(&self, id: &str) -> contract::Result<RemoteFolder> {
+        let list = || async { self.list_folders().await.map_err(|e| self.contract(e)) };
+        let send = async |old: RemoteFolder, trash: String, name: Option<String>| {
+            if let Some(name) = &name {
+                self.send_name(id, name).await?;
+            }
+            let moved = self.send_place(id, &trash).await;
+            if name.is_some()
+                && matches!(moved, Err(contract::Error::Rejected(_)))
+                && let Err(e) = self.send_name(id, &old.name).await
+            {
+                log::warn!("a folder that Outlook did not delete keeps its new name: {e}");
+            }
+            moved
+        };
+        new_folder::trash_once(id, list, send).await
+    }
+
+    /// Graph deletes a folder with the mail in it, and has no form that refuses then. So a message
+    /// that comes in between the look and the delete, which follow each other at once, is lost.
+    pub(super) async fn delete_empty(&self, id: &str) -> contract::Result<()> {
+        let list = || async { self.list_folders().await.map_err(|e| self.contract(e)) };
+        let send = || async {
+            let sent = self.send_delete(id).await;
+            // The next list reads every folder again: the last one has this folder.
+            self.folders.lock().unwrap().followed = None;
+            match sent {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(new_folder::not_empty()),
+                Err(e) => Err(self.contract(e)),
+            }
+        };
+        new_folder::delete_once(id, list, send).await
+    }
+
+    /// `false`: something is in the folder, and it stays.
+    async fn send_delete(&self, id: &str) -> Result<bool> {
+        let mut url = self.api.url(&["me", "mailFolders", id]);
+        url.query_pairs_mut()
+            .append_pair("$select", "id,totalItemCount,childFolderCount");
+        let look = Request::get(url, Asked::Write);
+        let delete = |body: &[u8]| {
+            let folder: Value = serde_json::from_slice(body).map_err(|_| error::unreadable())?;
+            // A count that is missing is a question, never "none".
+            let empty = |count: &str| folder[count].as_u64() == Some(0);
+            let empty = empty("totalItemCount") && empty("childFolderCount");
+            let url = self.api.url(&["me", "mailFolders", id, "permanentDelete"]);
+            Ok(empty.then(|| Request {
+                body: Some(Body::Empty),
+                ..Request::write(Method::POST, url, None)
+            }))
+        };
+        let (seen, deleted) = self.api.look_then(&look, delete).await?;
+        let answer = match &deleted {
+            Some(answer) if answer.status.is_success() => return Ok(true),
+            None if seen.is_success() => return Ok(false),
+            Some(answer) => answer,
+            None => &seen,
+        };
+        Err(self.api.failure(answer, Asked::Write).await)
+    }
+
     async fn new_place(&self) -> Result<Option<Followed>> {
         {
             let mut memory = self.folders.lock().unwrap();
@@ -516,11 +664,27 @@ impl GraphMail {
     /// The ids of Deleted Items and Junk Email, not of the folders below them.
     pub(crate) async fn trash_and_spam(&self) -> Result<Vec<String>> {
         let known = self.well_known(Lane::Now).await?;
-        let roles = known.roles.into_iter();
-        Ok(roles
-            .filter(|(_, role)| matches!(role, FolderRole::Trash | FolderRole::Spam))
-            .map(|(id, _)| id)
+        let with = |wanted| {
+            let roles = known.roles.iter().filter(move |(_, role)| **role == wanted);
+            roles.map(|(id, _)| id.clone())
+        };
+        Ok(with(FolderRole::Trash)
+            .chain(with(FolderRole::Spam))
             .collect())
+    }
+
+    /// If the last list has a folder inside Deleted Items. Asks Graph nothing.
+    pub(super) fn has_folder_in_trash(&self) -> bool {
+        let last = self.folders.lock().unwrap().last.clone();
+        last.is_some_and(|last| !bins::Bins::of(&last.folders).in_trash.is_empty())
+    }
+
+    /// The id of Deleted Items, if a request has read it.
+    pub(super) fn known_trash(&self) -> Option<String> {
+        let known = self.well_known.lock().unwrap();
+        let mut roles = known.as_ref()?.roles.iter();
+        let trash = roles.find(|(_, role)| **role == FolderRole::Trash)?;
+        Some(trash.0.clone())
     }
 
     async fn well_known(&self, lane: Lane) -> Result<WellKnown> {

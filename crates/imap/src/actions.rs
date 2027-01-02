@@ -3,27 +3,24 @@
 //! A `remote_id` names its mailbox (`"<mailbox>/<uidvalidity>:<uid>"`, module `cursor`), so
 //! each action opens that mailbox and checks its UIDVALIDITY.
 
-use std::collections::HashSet;
-
 use crate::gmail;
 
 use base64::Engine;
 use base64::alphabet;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
-use hyperbox_core::contract::model::FolderRole;
 use hyperbox_core::contract::source::{Action, Applied, Change};
 use hyperbox_core::contract::{Error, Result};
 use imap_proto::{BodyStructure, ContentEncoding};
 
-use crate::cursor::{parse_remote_id, remote_id_of};
-use crate::delete::delete_forever;
+use crate::cursor::parse_remote_id;
+use crate::delete::delete_all;
 use crate::marks::{self, CopyMarks};
+use crate::moves::move_all;
 use crate::session::{Budget, Mailbox, Session, says_nonexistent};
-use crate::sync::{COPY_ITEMS, Copies, copies_in};
-use crate::uidset::UidSet;
+use crate::sync::{Copies, copies_in};
 use hyperbox_mime::headers;
 
-/// Does the action and says what became of the Message's `remote_id` (see [`move_message`]).
+/// Does the action and says what became of the Message's `remote_id` (see [`move_all`]).
 /// A flag change and a Gmail label change keep the id.
 pub(crate) async fn apply(
     session: &mut Session,
@@ -37,63 +34,14 @@ pub(crate) async fn apply(
                 .pop()
                 .expect("one result for one mark")
         }
-        Action::Move {
-            remote_id,
-            add,
-            remove,
-        } => match gmail::id(remote_id) {
-            Some(id) if session.gmail() => gmail::move_labels(session, id, add, remove)
-                .await
-                .map(|()| Applied::Unchanged),
-            _ => already_moved(move_message(session, remote_id, add, remove, Takes::Named).await),
-        },
-        Action::Trash { remote_id } => {
-            let folders = session.list().await?;
-            let trash = folders
-                .iter()
-                .find(|f| f.role == Some(FolderRole::Trash))
-                .ok_or_else(|| Error::Rejected("the account has no trash folder".into()))?;
-            if session.gmail()
-                && let Some(id) = gmail::id(remote_id)
-            {
-                return gmail::move_labels(
-                    session,
-                    id,
-                    std::slice::from_ref(&trash.remote_id),
-                    &[],
-                )
-                .await
-                .map(|()| Applied::Unchanged);
-            }
-            // Every own mailbox loses its copy. The copies of a team or of another person stay.
-            // Removing from a virtual mailbox can delete the Message for good on some servers.
-            let namespaces = session.namespaces().await?;
-            let (own, shared): (Vec<_>, Vec<_>) = folders
-                .iter()
-                .filter(|f| f.remote_id != trash.remote_id && !is_virtual(f.role))
-                .partition(|f| namespaces.own(f));
-            let home = parse_remote_id(remote_id).map(|(path, ..)| path);
-            let takes = if shared.iter().any(|f| Some(f.remote_id.as_str()) == home) {
-                Takes::OwnElseHome
-            } else {
-                Takes::Own
-            };
-            let add = [trash.remote_id.clone()];
-            let remove: Vec<String> = own.iter().map(|f| f.remote_id.clone()).collect();
-            already_moved(move_message(session, remote_id, &add, &remove, takes).await)
-        }
-        Action::Delete { remote_id } => delete_forever(session, remote_id).await,
-    }
-}
-
-/// A move or trash of a mailbox UID that is gone (its mailbox, or its UIDVALIDITY): the
-/// Message may have moved already, by this app before a restart or by another client. Its id
-/// now is unknown, so the engine holds the Message with its Message-ID header and finds it
-/// again in the next sync. The error would drop the move and the actions after it.
-fn already_moved(result: Result<Applied>) -> Result<Applied> {
-    match result {
-        Err(Error::NotFound(_)) => Ok(Applied::Unknown),
-        result => result,
+        Action::Move { .. } | Action::Trash { .. } => move_all(session, copies, &[action])
+            .await
+            .pop()
+            .expect("one result for one move"),
+        Action::Delete { remote_id } => delete_all(session, &[remote_id])
+            .await
+            .pop()
+            .expect("one result for one delete"),
     }
 }
 
@@ -193,247 +141,6 @@ pub(crate) async fn recheck(session: &mut Session, ids: &[String]) -> Result<Vec
     Ok(changes)
 }
 
-/// Which copies `move_message` takes, and what it does when a mailbox in `remove` refuses
-/// `UID SEARCH HEADER Message-ID`.
-#[derive(Clone, Copy)]
-enum Takes {
-    /// `Action::Move`: the copies in `remove`. The refusal rejects the action, because the caller
-    /// explicitly named the folder to leave.
-    Named,
-    /// `Action::Trash`: the copies in `remove`, the person's own mailboxes. It skips a mailbox
-    /// that cannot be searched, and still moves the copy that the id names.
-    Own,
-    /// `Action::Trash` when the id names a copy that is not the person's own. That copy goes only
-    /// when they have no other one, so a mailbox that cannot be searched rejects the action.
-    OwnElseHome,
-}
-
-/// Puts the Message in the `add` mailboxes and takes its copies out of the `remove` ones. A
-/// copy that leaves a mailbox moves to a new one when it can (UID MOVE), so the server keeps
-/// one copy; other new mailboxes get a UID COPY of the Message's own copy, unless they have one.
-///
-/// The source never picks a destination and never deletes a Message: a move that would leave
-/// the Message in no mailbox is `Rejected` before any change.
-///
-/// Says what became of the Message's `remote_id`: `Unchanged` when its own copy stays;
-/// `Renamed` when its own copy moved to the one new mailbox, the server gave its UID (COPYUID,
-/// UIDPLUS) and no other copy is left. `Unknown` when the source cannot tell which copy names
-/// the Message now: no COPYUID, more than one new mailbox, or another copy left.
-async fn move_message(
-    session: &mut Session,
-    remote_id: &str,
-    add: &[String],
-    remove: &[String],
-    takes: Takes,
-) -> Result<Applied> {
-    let (home, uid) = open(session, remote_id, true).await?;
-    let mut targets = unique(add.iter().filter(|p| **p != home && !remove.contains(p)));
-    let mut leaving = unique(remove.iter().filter(|p| !add.contains(p)));
-    if targets.is_empty() && leaving.is_empty() {
-        return Ok(Applied::Unchanged);
-    }
-
-    let (message_id, marked) = message_id_of(session, uid).await?;
-    // Another app deleted this copy and expunges it later. The person wants it here again.
-    if marked && add.contains(&home) {
-        let own = UidSet::from_iter([uid]);
-        session
-            .uid_store(&own, "-FLAGS.SILENT", &["\\Deleted"])
-            .await?;
-    }
-    let mut copies: Vec<(String, u32)> = Vec::new();
-    let mut leaving_refused = false;
-    if leaving.contains(&&home) {
-        copies.push((home.clone(), uid));
-    }
-    if let Some(id) = &message_id {
-        for path in leaving.iter().filter(|p| ***p != home) {
-            match copies_in(session, path, &[id.as_str()]).await? {
-                Copies::Found(found) => {
-                    copies.extend(found.into_iter().map(|c| ((*path).clone(), c.uid)));
-                }
-                Copies::Unopened => {}
-                Copies::Refused => match takes {
-                    Takes::Named | Takes::OwnElseHome => {
-                        return Err(Error::Rejected(
-                            "the server cannot search for copies in a mailbox being left".into(),
-                        ));
-                    }
-                    Takes::Own => {
-                        leaving_refused = true;
-                        break;
-                    }
-                },
-            }
-        }
-    }
-    if matches!(takes, Takes::OwnElseHome) && copies.is_empty() {
-        // An own copy in the trash: the server did this delete before, and its answer was lost.
-        if let (Some(id), Some(trash)) = (&message_id, targets.first()) {
-            match copies_in(session, trash, &[id.as_str()]).await? {
-                Copies::Found(found) if found.is_empty() => {}
-                Copies::Found(_) => return Ok(Applied::Unchanged),
-                Copies::Unopened | Copies::Refused => {
-                    return Err(Error::Rejected(
-                        "the server cannot search for a copy in the trash".into(),
-                    ));
-                }
-            }
-        }
-        leaving.push(&home);
-        copies.push((home.clone(), uid));
-    }
-    if targets.len() > copies.len()
-        && let Some(id) = &message_id
-    {
-        targets = empty_first(session, targets, copies.len(), id).await?;
-    }
-
-    // The Message must stay somewhere: in a new mailbox, in its own mailbox, or in a copy
-    // outside the mailboxes it leaves (virtual mailboxes do not count).
-    let stays = !targets.is_empty()
-        || !leaving.contains(&&home)
-        || match &message_id {
-            Some(id) => copy_outside(session, id, &leaving, None, false)
-                .await?
-                .unwrap_or(false),
-            None => false,
-        };
-    if !stays {
-        return Err(Error::Rejected(
-            "the move has no destination: the message would be in no mailbox".into(),
-        ));
-    }
-
-    let moves = copies.len().min(targets.len());
-    let deletes = copies.len() - moves;
-    // A plain EXPUNGE also removes other messages marked \Deleted in the mailbox, so a copy
-    // leaves a mailbox only by MOVE or by UID EXPUNGE (UIDPLUS). Check before any change.
-    let uidplus = session.has("UIDPLUS");
-    if (deletes > 0 && !uidplus) || (moves > 0 && !uidplus && !session.has("MOVE")) {
-        return Err(Error::Rejected(
-            "the server cannot take one message out of a mailbox (no MOVE or UIDPLUS)".into(),
-        ));
-    }
-    let one = |uid: u32| UidSet::from_iter([uid]);
-    // Extra mailboxes first, from the Message's own copy, while it is still there.
-    if targets.len() > moves {
-        session.select(&home).await?;
-        for target in &targets[moves..] {
-            session.uid_copy(&one(uid), target).await?;
-        }
-    }
-    let mut moved_home = None;
-    for ((path, copy), target) in copies.iter().zip(&targets[..moves]) {
-        session.select(path).await?;
-        let moved = session.uid_move(&one(*copy), target).await?;
-        if *path == home && *copy == uid {
-            moved_home = moved.map(|(uidvalidity, new)| (*target, uidvalidity, new));
-        }
-    }
-    for (path, copy) in &copies[moves..] {
-        session.select(path).await?;
-        session.delete(&one(*copy)).await?;
-    }
-
-    if !leaving.contains(&&home) {
-        return Ok(Applied::Unchanged);
-    }
-    // The new remote_id, by the rule of the sync: the old copy is gone, and the moved copy
-    // names the Message when no other copy is left (else the first other copy would). With
-    // more than one new mailbox, or no COPYUID, the source cannot tell.
-    let Some((target, uidvalidity, new)) = moved_home.filter(|_| targets.len() == 1) else {
-        return Ok(Applied::Unknown);
-    };
-    if leaving_refused {
-        return Ok(Applied::Unknown);
-    }
-    if let Some(id) = &message_id
-        && copy_outside(session, id, &leaving, Some((target, new)), true)
-            .await?
-            .unwrap_or(true)
-    {
-        return Ok(Applied::Unknown);
-    }
-    Ok(Applied::Renamed(remote_id_of(target, uidvalidity, new)))
-}
-
-/// The `targets` that get a copy, the ones without the Message first. The Undo of a delete names
-/// each former folder, also a shared one that kept its copy, and that one gets no second copy.
-/// Only when more copies move than there are empty targets, a filled one takes a copy too.
-async fn empty_first<'a>(
-    session: &mut Session,
-    targets: Vec<&'a String>,
-    moves: usize,
-    id: &str,
-) -> Result<Vec<&'a String>> {
-    let (mut empty, mut filled) = (Vec::new(), Vec::new());
-    for target in targets {
-        match copies_in(session, target, &[id]).await? {
-            Copies::Found(found) if found.iter().any(|c| !c.marked) => filled.push(target),
-            _ => empty.push(target),
-        }
-    }
-    let others = moves.saturating_sub(empty.len());
-    empty.extend(filled.into_iter().take(others));
-    Ok(empty)
-}
-
-/// The items in their first order, without repeats.
-fn unique<'a>(items: impl Iterator<Item = &'a String>) -> Vec<&'a String> {
-    let mut seen = HashSet::new();
-    items.filter(|item| seen.insert(*item)).collect()
-}
-
-/// The Message-ID of a message in the selected mailbox, and whether it waits for an expunge.
-async fn message_id_of(session: &mut Session, uid: u32) -> Result<(Option<String>, bool)> {
-    let answer = session
-        .uid_fetch(&uid.to_string(), COPY_ITEMS, None, Budget::Listing)
-        .await?;
-    let message = answer.messages.first();
-    let id = message
-        .and_then(|m| m.header.as_deref())
-        .and_then(headers::message_id);
-    Ok((id, message.is_some_and(|m| m.marked)))
-}
-
-/// A copy of the Message in a mailbox that it does not leave, other than `skip`. Virtual
-/// mailboxes, and copies that wait for their expunge, count only with `every_copy`. Returns
-/// `None` only when the server refused `UID SEARCH HEADER Message-ID`; a mailbox that does not
-/// open is skipped.
-async fn copy_outside(
-    session: &mut Session,
-    id: &str,
-    leaving: &[&String],
-    skip: Option<(&String, u32)>,
-    every_copy: bool,
-) -> Result<Option<bool>> {
-    for folder in session.list().await? {
-        if leaving.contains(&&folder.remote_id) || (!every_copy && is_virtual(folder.role)) {
-            continue;
-        }
-        let copies = match copies_in(session, &folder.remote_id, &[id]).await? {
-            Copies::Found(copies) => copies,
-            Copies::Unopened => continue,
-            Copies::Refused => return Ok(None),
-        };
-        let other = |c: &crate::sync::Copy| {
-            skip != Some((&folder.remote_id, c.uid)) && (every_copy || !c.marked)
-        };
-        if copies.iter().any(other) {
-            return Ok(Some(true));
-        }
-    }
-    Ok(Some(false))
-}
-
-/// Virtual mailboxes only show mail that is somewhere else.
-fn is_virtual(role: Option<FolderRole>) -> bool {
-    matches!(
-        role,
-        Some(FolderRole::All | FolderRole::Starred | FolderRole::Important)
-    )
-}
 /// What a person reads of a message.
 #[derive(Clone, Copy)]
 pub(crate) enum Content<'a> {
@@ -693,6 +400,15 @@ pub(crate) async fn open_mailbox(
     uidvalidity: u32,
     write: bool,
 ) -> Result<Mailbox> {
+    let mailbox = open_path(session, path, write).await?;
+    if mailbox.uidvalidity != uidvalidity {
+        return Err(not_found());
+    }
+    Ok(mailbox)
+}
+
+/// Opens a mailbox by its path. `NotFound` when the server does not have it any more.
+pub(crate) async fn open_path(session: &mut Session, path: &str, write: bool) -> Result<Mailbox> {
     let opened = if write {
         session.select(path).await
     } else {
@@ -700,9 +416,9 @@ pub(crate) async fn open_mailbox(
     };
     // An answer too large is the server's fault.
     // A mailbox that is there and does not open says nothing about its message.
-    let mailbox = match opened {
+    match opened {
         Err(Error::Rejected(refused)) if session.usable() => {
-            return Err(if is_gone(session, path, &refused).await? {
+            Err(if is_gone(session, path, &refused).await? {
                 not_found()
             } else if write {
                 Error::Server {
@@ -711,14 +427,10 @@ pub(crate) async fn open_mailbox(
                 }
             } else {
                 Error::Rejected(refused)
-            });
+            })
         }
-        other => other?,
-    };
-    if mailbox.uidvalidity != uidvalidity {
-        return Err(not_found());
+        other => other,
     }
-    Ok(mailbox)
 }
 
 /// Whether the mailbox that the server did not open is gone. Only NONEXISTENT (RFC 5530) or a

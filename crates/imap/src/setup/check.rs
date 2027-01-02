@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use hyperbox_core::contract::model::FolderRole;
 use hyperbox_core::contract::{Blocked, Error};
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -76,7 +75,8 @@ pub struct Checked {
     /// The server can take a message out of a mailbox (MOVE or UIDPLUS): Archive and Move
     /// work (F14).
     pub can_move: bool,
-    /// A Folder for Archive: the Archive role, one named "Archive", or the `All` role (F14).
+    /// A Folder for Archive: the Archive role, one named "Archive" at the top of the account, or
+    /// the `All` role (F14).
     pub has_archive: bool,
     /// The server has Gmail's ids (`X-GM-EXT-1`).
     pub gmail: bool,
@@ -193,20 +193,16 @@ async fn check_imap(
             }
         };
         let folders = session
-            .list()
+            .tree()
             .await
             .map_err(|_| problem(ProblemKind::CannotConnect))?;
-        let has_archive = folders.iter().any(|f| {
-            matches!(f.role, Some(FolderRole::Archive | FolderRole::All))
-                || f.name.eq_ignore_ascii_case("archive")
-        });
         let checked = Checked {
             settings: ImapSettings {
                 sent_copy: settings.sent_copy && !session.has("X-GM-EXT-1"),
                 ..settings.clone()
             },
             can_move: session.has("MOVE") || session.has("UIDPLUS"),
-            has_archive,
+            has_archive: folders.has_archive,
             gmail: session.has("X-GM-EXT-1"),
         };
         return Ok((checked, user.to_owned()));

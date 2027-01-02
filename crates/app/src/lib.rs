@@ -24,6 +24,7 @@ pub mod desktop_theme;
 pub mod diagnostics;
 mod file_url;
 pub mod fold_rule;
+mod folder_menu;
 pub mod graphics;
 pub mod hidden_popups;
 pub mod html;
@@ -33,6 +34,7 @@ pub mod install;
 pub mod instance;
 mod invitation_card;
 pub mod keyring;
+mod large_changes;
 pub mod mail_service;
 pub mod mail_theme;
 pub mod mailbox;
@@ -63,6 +65,8 @@ pub mod startup;
 pub mod system_setup;
 pub mod text_editor;
 pub mod themes;
+// Its bridge has a signal with one argument more than Clippy allows, and takes no attribute itself.
+#[allow(clippy::too_many_arguments)]
 pub mod thread_list_model;
 pub mod thread_reader;
 pub mod tray;

@@ -36,6 +36,8 @@ pub const DRAFTS: &str = "DRAFT";
 pub const TRASH: &str = "TRASH";
 pub const STARRED: &str = "STARRED";
 pub const TRAVEL: &str = "Label_1";
+/// The third Account's folder inside Clients/North.
+pub const CONTRACTS: &str = "Label_5";
 
 /// One Message as the demo server keeps it.
 #[derive(Clone)]
@@ -256,6 +258,9 @@ pub fn mail(demo: &Demo, tone: u8, owner: &str) -> Vec<DemoMessage> {
         out.extend(long_thread(owner));
         out.extend(quoted_images_thread(owner));
     }
+    if tone == 3 {
+        out.push(contract(owner));
+    }
     out.sort_by_key(|m| std::cmp::Reverse(m.date));
     out
 }
@@ -429,6 +434,9 @@ const QUOTED_IMAGES_REPLY: &str = "<div><p>Looks great, let us book it.</p><p>Li
     height=\"160\" alt=\"image002.png\"></p><p>See you on Monday.</p><p>Karim</p></blockquote>";
 
 const CODE_ROW: usize = 102;
+const CONTRACT_ROW: usize = 103;
+/// Its subject.
+pub const CONTRACT: &str = "Signed copy for North";
 
 /// A sign-in code that Codeyard sent two minutes ago, unread in the Inbox.
 pub(crate) fn code(owner: &str) -> DemoMessage {
@@ -447,6 +455,29 @@ pub(crate) fn code(owner: &str) -> DemoMessage {
         remote_id: remote_id(CODE_ROW, 0),
         provider_thread: remote_id(CODE_ROW, 0),
         folders: vec![INBOX.into()],
+        flags: Flags::default(),
+        date,
+        raw: hyperbox_mime::build(&draft, date, &message_id).expect("demo mail builds"),
+        files: Vec::new(),
+    }
+}
+
+/// An unread mail deep in the folders, not in the Inbox, so the approved Inbox keeps its rows.
+fn contract(owner: &str) -> DemoMessage {
+    let karim = sender("Karim Mansour");
+    let date = TODAY - 3 * DAY + 11 * HOUR;
+    let draft = Draft {
+        from: Some(address(Some(karim.name), karim.email)),
+        to: vec![address(None, owner)],
+        subject: CONTRACT.into(),
+        text: "The signed copy came back today.\n\nThe original is with the front desk.".into(),
+        ..Draft::default()
+    };
+    let message_id = format!("demo-{}-1@mail.example.com", CONTRACT_ROW + 1);
+    DemoMessage {
+        remote_id: remote_id(CONTRACT_ROW, 0),
+        provider_thread: remote_id(CONTRACT_ROW, 0),
+        folders: vec![CONTRACTS.into()],
         flags: Flags::default(),
         date,
         raw: hyperbox_mime::build(&draft, date, &message_id).expect("demo mail builds"),
@@ -665,6 +696,9 @@ fn approved_reader(demo: &Demo, owner: &str, date: Timestamp) -> Vec<Letter> {
     ]
 }
 
+/// A thread of the third Account that is in the Inbox and in three nested Folders.
+const FILED: (&str, [&str; 3]) = ("Re: Hyperbox name", ["Label_3", "Label_11", "Label_12"]);
+
 /// Builds a thread's Messages, oldest first: replies name the earlier ones, the newest of an
 /// unread row is not seen, and thread 1 is in Travel too.
 fn build_thread(row: usize, summary: &ThreadSummary, letters: Vec<Letter>) -> Vec<DemoMessage> {
@@ -717,6 +751,9 @@ fn build_thread(row: usize, summary: &ThreadSummary, letters: Vec<Letter>) -> Ve
         let mut folders = vec![if letter.mine { SENT } else { INBOX }.to_string()];
         if row == 0 {
             folders.push(TRAVEL.into());
+        }
+        if summary.subject == FILED.0 {
+            folders.extend(FILED.1.map(String::from));
         }
         out.push(DemoMessage {
             remote_id: remote_id(row, n),

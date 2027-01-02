@@ -171,6 +171,16 @@ Item {
         check(signin.Accessible.role === Accessible.StatusBar, "a warning banner is a status")
         check(buttons(signin)[1].variant === "primary" && !buttons(signin)[0].visible, "a primary action, and no secondary button without a secondary action")
         signin.destroy()
+        // Two lines, and an action that runs or cannot run.
+        const closed = make(`Banner { width: 420; tone: "warning"; text: "Example did not open this folder"; detail: "Its mail is still here."; action: "Try again"; busyLabel: "Asking…" }`)
+        check(closed.implicitHeight === 46, "a banner with a second line is 46 px high, got " + closed.implicitHeight)
+        check(closed.Accessible.name === "Example did not open this folder. Its mail is still here.", "a screen reader hears both lines")
+        closed.busy = true
+        check(closed.actionItem.loading && closed.actionItem.loadingLabel === "Asking…", "the action shows that it runs")
+        closed.busy = false
+        closed.actionOff = "Connect to the internet to try again."
+        check(!closed.actionItem.enabled && closed.actionItem.tooltip === closed.actionOff, "an action that is off says why")
+        closed.destroy()
         // At motion scale 0 a hidden banner still fades (duration-exit), then takes no space.
         banner = make(`Banner { text: "Remote images are blocked."; action: "Load once" }`)
         check(banner.implicitHeight === 40, "a one-line banner is 40 px high, got " + banner.implicitHeight)

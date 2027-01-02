@@ -67,7 +67,7 @@ QtObject {
         { action: "mail.delete", label: qsTr("Delete") },
         { action: "mail.star", label: qsTr("Star") },
         { action: "mail.toggleRead", label: qsTr("Mark as read or unread") },
-        { action: "mail.move", label: qsTr("Move to folder") },
+        { action: "mail.move", label: qsTr("Move to folder…") },
         { action: "mail.select", label: qsTr("Select") },
         { action: "mail.selectDown", label: qsTr("Select the next") },
         { action: "mail.selectUp", label: qsTr("Select the previous") },
@@ -82,6 +82,13 @@ QtObject {
         { action: "mail.goSent", label: qsTr("Go to Sent") },
         { action: "mail.goDrafts", label: qsTr("Go to Drafts") },
         { action: "mail.goArchive", label: qsTr("Go to Archive") },
+        { action: "mail.goFolders", label: qsTr("Go to folders") },
+        { action: "folders.create", label: qsTr("New folder") },
+        { action: "folders.rename", label: qsTr("Rename the folder") },
+        { action: "folders.delete", label: qsTr("Delete the folder") },
+        { action: "folders.hide", label: qsTr("Hide or show the folder") },
+        { action: "folders.empty", label: qsTr("Empty Trash or Spam") },
+        { action: "folders.markAllRead", label: qsTr("Mark all as read") },
         { action: "mail.compose", label: qsTr("New message") },
         { action: "mail.reply", label: qsTr("Reply") },
         { action: "mail.replyAll", label: qsTr("Reply all") },
@@ -161,7 +168,7 @@ QtObject {
         { name: qsTr("Mail"), word: qsTr("mail"), sub: qsTr("In the mail list and the reader."),
           actions: ["mail.open", "mail.archive", "mail.delete", "mail.star", "mail.toggleRead", "mail.move", "mail.select", "mail.selectDown",
                     "mail.selectUp", "mail.selectAll", "mail.details", "mail.viewOriginal", "mail.viewOptions", "mail.togglePane", "mail.toggleFullView", "mail.goInbox", "mail.goStarred", "mail.goSent",
-                    "mail.goDrafts", "mail.goArchive", "mail.compose", "mail.reply", "mail.replyAll", "mail.replyList", "mail.forward"] },
+                    "mail.goDrafts", "mail.goArchive", "mail.goFolders", "folders.create", "folders.rename", "folders.delete", "folders.hide", "folders.empty", "folders.markAllRead", "mail.compose", "mail.reply", "mail.replyAll", "mail.replyList", "mail.forward"] },
         { name: qsTr("Calendar"), word: qsTr("calendar"), sub: "",
           actions: ["calendar.newEvent", "calendar.today", "calendar.dayView", "calendar.weekView", "calendar.monthView", "calendar.editEvent"] },
         { name: qsTr("Composer"), word: qsTr("composer"), sub: qsTr("While you write a message. One press only. A key that types text needs %1.").arg(typingMods),
@@ -194,7 +201,7 @@ QtObject {
         const place = {
             mail: qsTr("in mail"), calendar: qsTr("in the calendar"), compose: qsTr("in a message you write"),
             editor: qsTr("in the text editor"), attachment: qsTr("on a focused attachment or in the previewer"),
-            preview: qsTr("in the previewer"), dialog: qsTr("in a dialog"), signature: qsTr("in the signature editor"),
+            folders: qsTr("on a focused folder"), preview: qsTr("in the previewer"), dialog: qsTr("in a dialog"), signature: qsTr("in the signature editor"),
             original: qsTr("in the window of View original"),
             booking: qsTr("in a booking form"), menuBar: qsTr("in the menu bar")
         }
@@ -205,6 +212,7 @@ QtObject {
         const scopes = Keymap.actions[action]?.scopes ?? []
         if (scopes.includes("attachment")) return qsTr("on a focused attachment or in the previewer")
         if (scopes.includes("editor")) return qsTr("in the text editor")
+        if (scopes.includes("folders")) return qsTr("on a focused folder")
         if (scopes.includes("preview")) return qsTr("in the previewer")
         if (scopes.includes("dialog")) return qsTr("in a dialog")
         if (scopes.includes("menuBar")) return qsTr("in the menu bar")
@@ -215,6 +223,7 @@ QtObject {
         compose: { start: qsTr("A message you write"), inner: qsTr("a message you write"), types: true },
         editor: { start: qsTr("The text editor"), inner: qsTr("the text editor"), types: true },
         attachment: { start: qsTr("An attachment"), inner: qsTr("an attachment"), types: false },
+        folders: { start: qsTr("The folder list"), inner: qsTr("the folder list"), types: false },
         preview: { start: qsTr("The previewer"), inner: qsTr("the previewer"), types: false },
         dialog: { start: qsTr("A dialog"), inner: qsTr("a dialog"), types: false }
     })

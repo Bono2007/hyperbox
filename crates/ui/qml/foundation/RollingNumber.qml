@@ -5,6 +5,8 @@ import Hyperbox.Ui
 // fades, the new one comes from below; down when the count falls. Figures are tabular, so the
 // width follows the digits only.
 //     RollingNumber { value: 3; style: Theme.text.micro; color: Theme.fg }
+// With `rolls: false` the new number fades in at its place: from 0.35 when it takes another
+// number's place, from 0 when there was none.
 Item {
     id: root
 
@@ -12,6 +14,9 @@ Item {
     readonly property string text: Format.count(value)
     property QtObject style: Theme.text.label
     property color color: Theme.fg
+    property bool rolls: true
+    // The value belongs to another thing now (a row of a list that is used again): no motion.
+    property bool still: false
 
     implicitWidth: current.implicitWidth
     implicitHeight: current.implicitHeight
@@ -21,9 +26,21 @@ Item {
     property bool rising: true
     onValueChanged: {
         if (value === shown) return
+        const none = shown === 0
         rising = value > shown
         previous.text = current.text
         shown = value
+        if (still) {
+            roll.complete()
+            fade.complete()
+            return
+        }
+        if (!rolls) {
+            if (value === 0 || current.text === previous.text) return
+            fade.from = none ? 0 : 0.35
+            fade.restart()
+            return
+        }
         // "14k+" stays "14k+" when one mail is read: nothing rolls.
         if (Theme.motionScale > 0 && visible && current.text !== previous.text) roll.restart()
     }
@@ -52,6 +69,14 @@ Item {
         text: Format.count(root.shown)
     }
 
+    OpacityAnimator {
+        id: fade
+        target: current
+        to: 1
+        duration: Theme.fade(Theme.duration.base)
+        easing.type: Easing.BezierSpline
+        easing.bezierCurve: Theme.easing.enter
+    }
     ParallelAnimation {
         id: roll
         readonly property int ms: Theme.duration.base * Theme.motionScale

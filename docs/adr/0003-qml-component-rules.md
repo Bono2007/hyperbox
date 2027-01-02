@@ -7,7 +7,7 @@ Every component in `Hyperbox.Ui` follows these rules, so it stays correct at any
 
 1. **Flexbox-style layouts; no absolute geometry.** Never `x`, `y`, or a `width`/`height` computed from
    other items (`x: a.x + a.width + 8`, `width: parent.width - 36`). The only exceptions: a modal or
-   popup placed over the window, and the specific cases in rule 4.
+   popup placed over the window, the specific cases in rule 4, and the rows of the folder tree (rule 10).
    - Structure comes from `QtQuick.Layouts`: `RowLayout`, `ColumnLayout`, `GridLayout`, with `spacing`,
      `Layout.fillWidth`, `Layout.preferredWidth`, `Layout.minimumWidth`, `Layout.maximumWidth` and
      `Layout.alignment`. A fixed CSS column (`112px`) sets all three widths equal: when a row is short
@@ -49,6 +49,10 @@ Every component in `Hyperbox.Ui` follows these rules, so it stays correct at any
    style (`font: Theme.text.body.font`) gives the default font in compiled QML. For a CSS `ch` value use
    `StyleMetrics.ch`, a property: a binding on a function call such as `advanceWidth("0")` does not
    re-run when the font changes.
+10. **The folder tree places its rows itself.** `SidebarTree` sets the `y` of each row: the sum of the fixed
+   row heights above it. It makes items only for the rows on screen, so 2,000 folders cost as much as 40.
+   A layout or a `ListView` places every row again on each frame while a branch opens or closes, and a
+   `ListView` cannot cut the rows of a branch at its moving edge.
 
 ## Why
 Hand-computed positions broke twice in HB-017 (a `ListView` delegate lost its `x`; a line width depended on

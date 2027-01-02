@@ -3,14 +3,16 @@
 //! QML (`Format`), with the locale.
 
 use hyperbox_core::contract::model::{
-    Account, Address, Folder, FolderRole, MessageBody, MessageMeta, Timestamp,
+    Account, Address, Folder, FolderId, FolderRole, MessageBody, MessageMeta, Timestamp,
 };
 use hyperbox_core::contract::source::DraftMirror;
 use hyperbox_core::folder_path::Paths;
+use hyperbox_providers::Labels;
 use hyperbox_sync::{OutboxId, OutboxPreview};
 use serde::Serialize;
 
 use crate::i18n::tr;
+use crate::menu_actions::{destination, provider};
 use crate::plain::Block;
 
 /// A thread opened in the reader.
@@ -20,12 +22,41 @@ pub struct Reader {
     pub account: AccountView,
     /// The Folders the thread is in, without system roles (Sent, Drafts, All, Starred,
     /// Important): what the header chips show.
-    pub folders: Vec<String>,
+    pub folders: Vec<Chip>,
+    /// Whether the thread can get one more Folder: its Account keeps a message in several ones.
+    #[serde(rename = "canAdd")]
+    pub can_add: bool,
+    /// Who holds the Account's mail, for people.
+    pub provider: String,
     /// Oldest first.
     pub messages: Vec<MessageView>,
     /// A "Remind me if no reply" reminder fired for the thread: the header says "No reply yet".
     #[serde(rename = "noReply")]
     pub no_reply: bool,
+}
+
+/// A Folder of the thread in the reader's header.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Chip {
+    pub id: i64,
+    /// The names in its path, its own as the last.
+    pub path: Vec<String>,
+    /// What a sentence calls it: its own name, or its path when another Folder has the same name.
+    pub name: String,
+    pub role: &'static str,
+    pub removal: Removal,
+}
+
+/// Whether the person can take the thread out of a Folder.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Removal {
+    Offered,
+    /// No: a message would be in no Folder, and the server keeps each one in a Folder.
+    Last,
+    /// The header offers none: the Account keeps a message in one Folder, the thread is in Trash
+    /// or Spam, or the person may only read the Folder.
+    None,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -106,6 +137,68 @@ const HIDDEN_ROLES: [FolderRole; 5] = [
     FolderRole::Important,
 ];
 
+/// The Folders of the thread that its header shows: the Inbox first, then the others with a role,
+/// then by path.
+fn chips(
+    thread: &[(MessageMeta, MessageBody)],
+    account: &Account,
+    folders: &[Folder],
+    can_change: bool,
+) -> Vec<Chip> {
+    let paths = Paths::new(folders);
+    let mut shown: Vec<&Folder> = folders
+        .iter()
+        .filter(|f| f.role.is_none_or(|r| !HIDDEN_ROLES.contains(&r)))
+        .filter(|f| thread.iter().any(|(m, _)| m.folders.contains(&f.id)))
+        .collect();
+    shown.sort_by_cached_key(|f| {
+        let inbox = f.role == Some(FolderRole::Inbox);
+        (!inbox, f.role.is_none(), paths.of(f).to_lowercase())
+    });
+    let alone = |f: &Folder| thread.iter().any(|(m, _)| m.folders == [f.id]);
+    let labels = Labels::of(account);
+    let is_label = |id: &FolderId| folders.iter().any(|f| f.id == *id && labels.has(f));
+    let bare = || thread.iter().any(|(m, _)| m.folders.iter().all(is_label));
+    let only = shown.len() == 1;
+    let removal = |f: &Folder| match f.role {
+        Some(FolderRole::Trash | FolderRole::Spam) => Removal::None,
+        _ if !can_change || !f.rights.remove_mail => Removal::None,
+        _ if account.semantics.no_folder => Removal::Offered,
+        _ if labels.has(f) && bare() => Removal::Last,
+        _ if labels.has(f) => Removal::Offered,
+        // An email has one real Folder next to its labels.
+        _ if !account.semantics.many_folders => Removal::None,
+        // Out of the Inbox is an archive, which gives a message another Folder.
+        Some(FolderRole::Inbox) if !only => Removal::Offered,
+        Some(FolderRole::Inbox) => Removal::Last,
+        _ if alone(f) => Removal::Last,
+        _ => Removal::Offered,
+    };
+    let leaf = |f: &Folder| paths.names(f).last().map(|name| name.to_lowercase());
+    let chip = |f: &Folder| {
+        let path: Vec<String> = match paths.names(f)[..] {
+            ["Inbox"] if f.role == Some(FolderRole::Inbox) => vec![tr("Inbox")],
+            ref names => names.iter().map(|name| (*name).to_owned()).collect(),
+        };
+        let same = folders
+            .iter()
+            .filter(|other| leaf(other) == leaf(f))
+            .count();
+        let name = match path.last() {
+            Some(own) if same < 2 => own.clone(),
+            _ => path.join(" › "),
+        };
+        Chip {
+            id: f.id.0,
+            path,
+            name,
+            role: destination(f, account).unwrap_or_default(),
+            removal: removal(f),
+        }
+    };
+    shown.into_iter().map(chip).collect()
+}
+
 /// The reader of a thread in `account`, whose Folders are `folders`.
 pub fn reader(
     thread: &[(MessageMeta, MessageBody)],
@@ -113,33 +206,30 @@ pub fn reader(
     folders: &[Folder],
     own: &[&str],
 ) -> Reader {
-    // Gmail keeps the draft flag and the Draft label in Trash. Do not offer a discarded reply as a
-    // draft or as a message to answer. Keep a draft-only thread readable.
-    let has_reply_target = thread.iter().any(|(meta, _)| !is_draft(meta, folders));
-    let discarded = |meta: &MessageMeta| {
-        has_reply_target && is_draft(meta, folders) && has_role(meta, folders, FolderRole::Trash)
-    };
-    let paths = Paths::new(folders);
-    let mut shown: Vec<(bool, String)> = folders
+    // Do not offer a discarded reply as a draft or as a message to answer. Keep a draft-only
+    // thread readable.
+    let has_reply_target = thread
         .iter()
-        .filter(|f| f.role.is_none_or(|r| !HIDDEN_ROLES.contains(&r)))
-        .filter(|f| thread.iter().any(|(m, _)| m.folders.contains(&f.id)))
-        .map(|f| (f.role != Some(FolderRole::Inbox), paths.of(f)))
-        .collect();
-    // The Inbox first, then by path.
-    shown.sort_by_cached_key(|(other, path)| (*other, path.to_lowercase()));
+        .any(|(meta, _)| !is_draft_in(meta, account, folders));
+    let discarded = |meta: &MessageMeta| {
+        has_reply_target
+            && is_draft_in(meta, account, folders)
+            && has_role(meta, folders, FolderRole::Trash)
+    };
+    let can_add = hyperbox_sync::filed(thread.iter().map(|(m, _)| m), folders, account).is_some();
     Reader {
-        subject: title(thread, folders).unwrap_or_default().to_owned(),
+        subject: title(thread, Some(account), folders)
+            .unwrap_or_default()
+            .to_owned(),
         account: AccountView {
             id: account.id.0,
             name: account.name.clone(),
             address: account.address.clone(),
             tone: account.tone,
         },
-        folders: shown
-            .into_iter()
-            .map(|(other, path)| if other { path } else { tr("Inbox") })
-            .collect(),
+        folders: chips(thread, account, folders, can_add),
+        can_add,
+        provider: provider(account).to_owned(),
         messages: thread
             .iter()
             .filter(|(meta, _)| !discarded(meta))
@@ -151,8 +241,15 @@ pub fn reader(
 
 /// The title of a thread, as its row in the list has it: the subject of its oldest message that is
 /// not a draft. A thread of drafts has that of the oldest one.
-pub fn title<'a>(thread: &'a [(MessageMeta, MessageBody)], folders: &[Folder]) -> Option<&'a str> {
-    let sent = thread.iter().find(|(m, _)| !is_draft(m, folders));
+pub fn title<'a>(
+    thread: &'a [(MessageMeta, MessageBody)],
+    account: Option<&Account>,
+    folders: &[Folder],
+) -> Option<&'a str> {
+    let sent = thread.iter().find(|(m, _)| match account {
+        Some(account) => !is_draft_in(m, account, folders),
+        None => !is_draft(m, folders),
+    });
     sent.or(thread.first()).map(|(m, _)| m.subject.as_str())
 }
 
@@ -165,6 +262,19 @@ fn has_role(meta: &MessageMeta, folders: &[Folder], role: FolderRole) -> bool {
 /// The draft flag, or a message in Drafts. `folders` are those of its Account.
 fn is_draft(meta: &MessageMeta, folders: &[Folder]) -> bool {
     meta.flags.draft || has_role(meta, folders, FolderRole::Drafts)
+}
+
+/// [`is_draft`], or a Hyperbox server-draft mirror that landed in Trash without the flag (and not
+/// in Sent), for example from an older store or an IMAP expunge-to-Trash server.
+fn is_draft_in(meta: &MessageMeta, account: &Account, folders: &[Folder]) -> bool {
+    is_draft(meta, folders)
+        || (has_role(meta, folders, FolderRole::Trash)
+            && !has_role(meta, folders, FolderRole::Sent)
+            && is_own(&meta.from, account)
+            && meta
+                .message_id
+                .as_deref()
+                .is_some_and(hyperbox_mime::headers::is_draft_mirror_id))
 }
 
 /// The person's own Message while it leaves, as the reader shows it, from its Outbox preview: under
@@ -189,7 +299,7 @@ pub fn message_view(
 ) -> MessageView {
     let html = crate::html::shows_html(body);
     let plain = !html && crate::html::renders(body);
-    let draft = is_draft(meta, folders);
+    let draft = is_draft_in(meta, account, folders);
     let paths = Paths::new(folders);
     MessageView {
         id: meta.id.0,
@@ -316,7 +426,9 @@ fn local_part(email: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hyperbox_core::contract::model::{AccountId, AttachmentInfo, Flags, FolderId, MessageId};
+    use hyperbox_core::contract::model::{
+        AccountId, AttachmentInfo, Flags, MailSemantics, MessageId, ProfileId,
+    };
     use hyperbox_core::contract::source::FolderRights;
 
     fn account() -> Account {
@@ -417,10 +529,146 @@ mod tests {
                 MessageBody::default(),
             ),
         ];
-        assert_eq!(
-            reader(&thread, &account(), &folders, &[&account().address]).folders,
-            ["Inbox", "Travel"]
+        assert_eq!(chips_of(&thread, &account(), &folders), ["Inbox", "Travel"]);
+    }
+
+    /// Each chip as its path, with "!" when the server keeps the thread in it and "-" when the
+    /// header offers no removal.
+    fn chips_of(
+        thread: &[(MessageMeta, MessageBody)],
+        account: &Account,
+        folders: &[Folder],
+    ) -> Vec<String> {
+        let view = reader(thread, account, folders, &[&account.address]);
+        let sign = |chip: &Chip| match chip.removal {
+            Removal::Offered => "",
+            Removal::Last => "!",
+            Removal::None => "-",
+        };
+        let chip = |chip: &Chip| format!("{}{}", chip.path.join("/"), sign(chip));
+        view.folders.iter().map(chip).collect()
+    }
+
+    #[test]
+    fn a_chip_says_whether_the_thread_can_leave_its_folder() {
+        use FolderRole::{Archive, Inbox, Sent, Spam, Trash};
+        let folders = [
+            folder(1, "Legal", None),
+            folder(2, "Travel", None),
+            folder(3, "Inbox", Some(Inbox)),
+            folder(4, "Trash", Some(Trash)),
+            folder(5, "Sent", Some(Sent)),
+            folder(6, "Archive", Some(Archive)),
+            folder(7, "Spam", Some(Spam)),
+        ];
+        let semantics = |many_folders, no_folder| {
+            let mut account = account();
+            account.semantics.many_folders = many_folders;
+            account.semantics.no_folder = no_folder;
+            account
+        };
+        let (labels, jmap, one) = (
+            semantics(true, true),
+            semantics(true, false),
+            semantics(false, false),
         );
+        // The folders of each email, and the chips at Gmail, over JMAP and at a server with one folder.
+        type Case<'a> = (&'a [&'a [i64]], [&'a [&'a str]; 3]);
+        let cases: [Case; 8] = [
+            (&[&[1]], [&["Legal"], &["Legal!"], &["Legal-"]]),
+            (&[&[3]], [&["Inbox"], &["Inbox!"], &["Inbox-"]]),
+            (
+                &[&[1, 2]],
+                [
+                    &["Legal", "Travel"],
+                    &["Legal", "Travel"],
+                    &["Legal-", "Travel-"],
+                ],
+            ),
+            // One email is only in Legal, the other one only in the Inbox: an archive moves it.
+            (
+                &[&[1, 6], &[1], &[3]],
+                [
+                    &["Inbox", "Archive", "Legal"],
+                    &["Inbox", "Archive", "Legal!"],
+                    &["Inbox-", "Archive-", "Legal-"],
+                ],
+            ),
+            (&[&[1, 5]], [&["Legal"], &["Legal"], &["Legal-"]]),
+            (
+                &[&[1, 4]],
+                [
+                    &["Trash-", "Legal-"],
+                    &["Trash-", "Legal-"],
+                    &["Trash-", "Legal-"],
+                ],
+            ),
+            (&[&[7], &[5]], [&["Spam-"], &["Spam-"], &["Spam-"]]),
+            // A new answer to a deleted email.
+            (
+                &[&[4], &[1, 3]],
+                [
+                    &["Inbox", "Trash-", "Legal"],
+                    &["Inbox", "Trash-", "Legal"],
+                    &["Inbox-", "Trash-", "Legal-"],
+                ],
+            ),
+        ];
+        for (mail, expected) in cases {
+            let lina = person(Some("Lina"), "lina@example.com");
+            let message = |ids: &&[i64]| {
+                let ids = ids.iter().copied().map(FolderId).collect();
+                (message(lina.clone(), vec![], ids), MessageBody::default())
+            };
+            let thread: Vec<_> = mail.iter().map(message).collect();
+            for (account, expected) in [&labels, &jmap, &one].into_iter().zip(expected) {
+                assert_eq!(chips_of(&thread, account, &folders), expected, "{mail:?}");
+            }
+        }
+    }
+
+    /// An email at Proton has one folder, which it cannot leave here, and any labels.
+    #[test]
+    fn only_a_label_has_a_remove_button_at_proton() {
+        let at = |id, remote: &str, role| Folder {
+            remote_id: remote.to_owned(),
+            ..folder(id, remote, role)
+        };
+        let folders = [
+            at(1, "INBOX", Some(FolderRole::Inbox)),
+            at(2, "Folders/Travel", None),
+            at(3, "Labels/Blue", None),
+            at(4, "Labels/Red", None),
+            at(5, "Trash", Some(FolderRole::Trash)),
+        ];
+        let plain = Account {
+            semantics: MailSemantics::folders(),
+            ..account()
+        };
+        let proton = Account {
+            profile: ProfileId::Proton,
+            ..plain.clone()
+        };
+        let lina = person(Some("Lina"), "lina@example.com");
+        let signs = |mail: &[&[i64]], account: &Account| -> String {
+            let message = |ids: &&[i64]| {
+                let ids = ids.iter().copied().map(FolderId).collect();
+                (message(lina.clone(), vec![], ids), MessageBody::default())
+            };
+            let thread: Vec<_> = mail.iter().map(message).collect();
+            chips_of(&thread, account, &folders).join(" ")
+        };
+        for (mail, expected) in [
+            (&[&[1, 3, 4][..]][..], "INBOX- Labels/Blue Labels/Red"),
+            (&[&[2, 3], &[1]], "INBOX- Folders/Travel- Labels/Blue"),
+            (&[&[2]], "Folders/Travel-"),
+            // The server told of the label first.
+            (&[&[3]], "Labels/Blue!"),
+            (&[&[5, 3]], "Trash- Labels/Blue-"),
+        ] {
+            assert_eq!(signs(mail, &proton), expected, "{mail:?}");
+        }
+        assert_eq!(signs(&[&[1, 3]], &plain), "INBOX- Labels/Blue-");
     }
 
     #[test]
@@ -438,7 +686,7 @@ mod tests {
             MessageBody::default(),
         )];
         let view = reader(&thread, &account(), &folders, &[&account().address]);
-        assert_eq!(view.folders, ["Travel/2026"]);
+        assert_eq!(view.folders[0].path, ["Travel", "2026"]);
         assert_eq!(view.messages[0].folders, ["Travel/2026"]);
     }
 
@@ -521,6 +769,94 @@ mod tests {
         assert_eq!(cards(&thread), [(7, false)]);
         thread[1].0.folders = vec![FolderId(2)];
         assert_eq!(cards(&thread), [(7, false), (8, true)]);
+    }
+
+    #[test]
+    fn a_trashed_hyperbox_draft_mirror_without_the_flag_stays_hidden_in_its_thread() {
+        const KEY: &str = "01234567-89ab-4cde-8fab-0123456789ab";
+        let folders = [
+            folder(1, "Inbox", Some(FolderRole::Inbox)),
+            folder(2, "Sent", Some(FolderRole::Sent)),
+            folder(3, "Drafts", Some(FolderRole::Drafts)),
+            folder(4, "Trash", Some(FolderRole::Trash)),
+        ];
+        let me = person(None, "me@example.com");
+        let lina = person(Some("Lina"), "lina@example.com");
+        let received = MessageMeta {
+            subject: "The plan".into(),
+            ..message(lina.clone(), vec![me.clone()], vec![FolderId(1)])
+        };
+        let trashed_mirror = MessageMeta {
+            id: MessageId(8),
+            subject: "Re: The plan".into(),
+            message_id: Some(DraftMirror::message_id_of(KEY)),
+            ..message(me.clone(), vec![lina.clone()], vec![FolderId(4)])
+        };
+        assert!(!trashed_mirror.flags.draft);
+
+        let thread = [
+            (trashed_mirror, MessageBody::default()),
+            (received.clone(), MessageBody::default()),
+        ];
+        let view = reader(&thread, &account(), &folders, &["me@example.com"]);
+        let cards: Vec<_> = view.messages.iter().map(|m| (m.id, m.draft)).collect();
+        assert_eq!(cards, [(7, false)], "discarded reply mirror is hidden");
+        assert_eq!(view.subject, "The plan", "mirror does not hijack subject");
+        assert_eq!(
+            title(&thread, Some(&account()), &folders),
+            Some("The plan"),
+            "view::title matches reader subject for trashed draft mirror"
+        );
+
+        // Standalone trashed mirror stays readable as a draft card, not a sent message.
+        let solo = reader(&thread[..1], &account(), &folders, &["me@example.com"]);
+        assert_eq!(
+            solo.messages
+                .iter()
+                .map(|m| (m.id, m.draft, m.draft_key.as_deref()))
+                .collect::<Vec<_>>(),
+            [(8, true, Some(KEY))]
+        );
+
+        // Forged received mail from Lina in Trash with a mirror-like Message-ID stays visible.
+        let forged = MessageMeta {
+            id: MessageId(9),
+            message_id: Some(DraftMirror::message_id_of(KEY)),
+            ..message(lina.clone(), vec![me.clone()], vec![FolderId(4)])
+        };
+        let with_forged = [
+            (received.clone(), MessageBody::default()),
+            (forged, MessageBody::default()),
+        ];
+        let forged_cards: Vec<_> = reader(&with_forged, &account(), &folders, &["me@example.com"])
+            .messages
+            .into_iter()
+            .map(|m| (m.id, m.draft))
+            .collect();
+        assert_eq!(forged_cards, [(7, false), (9, false)]);
+
+        // A message in Sent + Trash (or a normal sent reply in Trash) is never hidden.
+        let sent_in_trash = MessageMeta {
+            id: MessageId(10),
+            message_id: Some("sent-reply@example.com".into()),
+            ..message(me.clone(), vec![lina.clone()], vec![FolderId(4)])
+        };
+        let sent_and_trash = MessageMeta {
+            id: MessageId(11),
+            message_id: Some(DraftMirror::message_id_of(KEY)),
+            ..message(me, vec![lina], vec![FolderId(2), FolderId(4)])
+        };
+        let with_sent = [
+            (received, MessageBody::default()),
+            (sent_in_trash, MessageBody::default()),
+            (sent_and_trash, MessageBody::default()),
+        ];
+        let sent_cards: Vec<_> = reader(&with_sent, &account(), &folders, &["me@example.com"])
+            .messages
+            .into_iter()
+            .map(|m| (m.id, m.draft))
+            .collect();
+        assert_eq!(sent_cards, [(7, false), (10, false), (11, false)]);
     }
 
     /// The answer to a message can have an older date than that message while it is a draft.

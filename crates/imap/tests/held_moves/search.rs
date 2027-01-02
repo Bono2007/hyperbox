@@ -57,7 +57,7 @@ async fn a_search_in_one_of_two_folders_with_the_same_name_finds_only_its_mail()
     engine.start(id, session, DEFAULT_POLL).unwrap();
     until("first sync", &engine, id, || async {
         let folders = engine.read(move |s| s.folders(id)).await.unwrap();
-        engine.sync_phase(id).is_none() && folders.len() == 3
+        engine.sync_phase(id).is_none() && folders.iter().filter(|f| f.holds_mail).count() == 3
     })
     .await;
     assert!(stored(&engine, id).await.is_empty());

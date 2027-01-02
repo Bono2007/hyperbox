@@ -6,6 +6,7 @@
 //! stay; a person adds keys of their own beside them.
 
 use crate::scope::Scope::{self, *};
+use crate::system::Os;
 
 /// The systems an action exists on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +20,8 @@ pub struct ActionDef {
     pub id: &'static str,
     pub scopes: &'static [Scope],
     pub keys: &'static [&'static str],
+    /// The keys on macOS, where its own apps use others; `None` for the same keys.
+    pub mac_keys: Option<&'static [&'static str]>,
     pub platforms: Platforms,
 }
 
@@ -31,7 +34,30 @@ const fn action(
         id,
         scopes,
         keys,
+        mac_keys: None,
         platforms: Platforms::All,
+    }
+}
+
+impl ActionDef {
+    /// The table's keys on `os`.
+    pub fn keys_on(&self, os: Os) -> &'static [&'static str] {
+        self.mac_keys
+            .filter(|_| os == Os::MacOs)
+            .unwrap_or(self.keys)
+    }
+}
+
+/// An action with other keys on macOS.
+const fn action_by_system(
+    id: &'static str,
+    scopes: &'static [Scope],
+    keys: &'static [&'static str],
+    mac_keys: &'static [&'static str],
+) -> ActionDef {
+    ActionDef {
+        mac_keys: Some(mac_keys),
+        ..action(id, scopes, keys)
     }
 }
 
@@ -40,6 +66,7 @@ const fn menu_bar(id: &'static str, keys: &'static [&'static str]) -> ActionDef 
         id,
         scopes: &[MenuBar],
         keys,
+        mac_keys: None,
         platforms: Platforms::NativeMenuBar,
     }
 }
@@ -103,6 +130,19 @@ pub const ACTIONS: &[ActionDef] = &[
     action("mail.goSent", &[Mail], &["G,T"]),
     action("mail.goDrafts", &[Mail], &["G,D"]),
     action("mail.goArchive", &[Mail], &["G,A"]),
+    action("mail.goFolders", &[Mail], &["G,F"]),
+    action("folders.create", &[Mail], &["Ctrl+Shift+N"]),
+    action("folders.rename", &[Mail], &["F2"]),
+    // As in Finder on macOS, where Delete alone does nothing to a folder.
+    action_by_system(
+        "folders.delete",
+        &[Folders],
+        &["Delete"],
+        &["Ctrl+Backspace"],
+    ),
+    action("folders.hide", &[Mail], &[]),
+    action("folders.empty", &[Mail], &[]),
+    action("folders.markAllRead", &[Mail], &[]),
     action("mail.compose", &[Mail], &["C"]),
     action("mail.reply", &[Mail], &["R"]),
     action("mail.replyAll", &[Mail], &["Shift+R"]),

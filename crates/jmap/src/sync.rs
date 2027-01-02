@@ -7,9 +7,10 @@
 //!   sync does not move the pages, and the changes since the saved state give it later. When
 //!   the query ends, `more` stays true: the changes since that state come next, in the same
 //!   round.
-//! - **Changes.** `Email/changes` since the saved state, at most `limit`, and the Emails it
-//!   names by result reference, in one request; `hasMoreChanges` is `more`. `created` gives a `Summary` (`arrived` when it is in the Inbox); `updated` gives
-//!   `Flags` and `Folders` (JMAP does not say which property changed).
+//! - **Changes.** `Email/changes` since the saved state, at most `limit` or [`CHANGES`], and the
+//!   Emails it names by result reference, in one request; `hasMoreChanges` is `more`. `created`
+//!   gives a `Summary` (`arrived` when it is in the Inbox); `updated` gives `Flags` and `Folders`
+//!   (JMAP does not say which property changed).
 //! - **A delete is checked.** An Email keeps its id when it moves (§4.1.1: `id` is immutable,
 //!   and a move is an update of `mailboxIds`), so `destroyed` names Emails that left the
 //!   account. Still, each destroyed id is asked for again, and only the server's own
@@ -22,7 +23,7 @@
 //!   after the window edge (`after`); `older` gives the mail before it (`before`), page by
 //!   page with the same anchor.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use hyperbox_core::contract::source::{Change, Changes, SyncCursor};
 use hyperbox_core::contract::{Error, Result};
@@ -40,6 +41,9 @@ const OLDER_TAG: &str = "jmap-older1";
 const FOLDER_TAG: &str = "jmap-folder1";
 /// The most Emails in one page: headers only, a few KB each.
 const PAGE: usize = 200;
+/// The changes that one sync asks for at least. Most of them are only flags and Mailboxes: after a
+/// move of 5,000 Emails, pages of the engine's size keep the new mail behind them waiting.
+const CHANGES: usize = 250;
 /// The longest state string kept in a cursor.
 const MAX_STATE: usize = 1024;
 const DAY: i64 = 86_400;
@@ -206,7 +210,7 @@ async fn changes(api: &Api, mut state: State, limit: usize) -> Result<Changes> {
             args: json!({
                 "accountId": state.account,
                 "sinceState": state.email,
-                "maxChanges": limit.clamp(1, objects),
+                "maxChanges": limit.max(CHANGES).clamp(1, objects),
             }),
         },
         of("/created", email::SUMMARY),
@@ -386,6 +390,114 @@ pub(crate) async fn folder_page(
     })
 }
 
+/// How many times [`folder_ids`] starts again when the last Email of a page leaves the list.
+const STARTS: usize = 5;
+/// Ids in one page of [`folder_ids`]. A server that gives fewer says so or gives the total.
+const IDS: usize = 5000;
+
+/// The ids of all Emails in a mailbox, or of its unread ones. A page continues after the last id of
+/// the page before, so mail that comes or goes meanwhile moves no other Email between the pages.
+/// When that last Email itself left the list, the list starts again and the ids so far stay.
+pub(crate) async fn folder_ids(api: &Api, folder: &str, unread_only: bool) -> Result<Vec<String>> {
+    if !is_id(folder) {
+        return Err(Error::Invalid("not a JMAP mailbox id".into()));
+    }
+    let account = api.session_in(Lane::Bulk).await?.account.clone();
+    let mailbox = || Call {
+        name: "Mailbox/get",
+        args: json!({ "accountId": account, "ids": [folder], "properties": ["id"] }),
+    };
+    let mut filter = json!({ "inMailbox": folder });
+    if unread_only {
+        filter["notKeyword"] = json!("$seen");
+    }
+    let mut ids = HashSet::new();
+    let mut starts = 0;
+    let mut anchor: Option<String> = None;
+    let mut anchors = HashSet::new();
+    loop {
+        let mut args = json!({
+            "accountId": account,
+            "filter": filter,
+            "sort": [{ "property": "receivedAt", "isAscending": false }],
+            "collapseThreads": false,
+            "calculateTotal": true,
+            "limit": IDS,
+        });
+        let mut calls = Vec::new();
+        match &anchor {
+            Some(anchor) => {
+                args["anchor"] = json!(anchor);
+                args["anchorOffset"] = json!(1);
+            }
+            None => {
+                args["position"] = json!(0);
+                calls.push(mailbox());
+            }
+        }
+        calls.push(Call {
+            name: "Email/query",
+            args,
+        });
+        let answers = match api.call_in(&calls, Lane::Bulk).await {
+            Err(Error::CursorExpired(message)) => {
+                starts += 1;
+                if starts == STARTS {
+                    return Err(Error::Server {
+                        message,
+                        retry_after: None,
+                    });
+                }
+                anchor = None;
+                anchors.clear();
+                continue;
+            }
+            Err(Error::Rejected(refused)) if anchor.is_none() => {
+                exists(&api.call_in(&[mailbox()], Lane::Bulk).await?.remove(0))?;
+                return Err(Error::Rejected(refused));
+            }
+            answers => answers?,
+        };
+        if anchor.is_none() {
+            exists(&answers[0])?;
+        }
+        let answer = answers.last().ok_or_else(error::unreadable)?;
+        let page = answer.get("ids").and_then(Value::as_array);
+        let page = page.ok_or_else(error::unreadable)?;
+        let number = |key: &str| answer.get(key).and_then(Value::as_u64);
+        let last = page.last().map(id).transpose()?;
+        for value in page {
+            ids.insert(id(value)?);
+        }
+        let read_all = match (number("position"), number("total")) {
+            (Some(position), Some(total)) => position + page.len() as u64 >= total,
+            _ => false,
+        };
+        match last {
+            Some(last) if !read_all => {
+                if !anchors.insert(last.clone()) {
+                    return Err(error::unreadable());
+                }
+                anchor = Some(last);
+            }
+            // Without a total, an empty page is the end.
+            None if !read_all && number("total").is_some() => return Err(error::unreadable()),
+            _ => return Ok(ids.into_iter().collect()),
+        }
+    }
+}
+
+/// `NotFound` when `answer`, a `Mailbox/get` of one mailbox, does not have it.
+fn exists(answer: &Value) -> Result<()> {
+    let list = answer.get("list").and_then(Value::as_array);
+    match list.ok_or_else(error::unreadable)?.is_empty() {
+        true => Err(Error::NotFound(
+            "the JMAP server has no such mailbox".into(),
+        )),
+        false => Ok(()),
+    }
+}
+
 /// The current state of the Emails `ids` (`MailSource::recheck_members`): the flags and
 /// folders of each one the server has, `Deleted` for each one its own `notFound` names.
 pub(crate) async fn recheck(api: &Api, ids: &[String]) -> Result<Vec<Change>> {
@@ -492,22 +604,24 @@ fn got(answer: Value, ids: &[String]) -> Result<Got> {
     reading.done()
 }
 
-/// One look at an Email: the Email state of the account (for `ifInState`), and the mailboxes
-/// that hold the Email, `None` when the server has no such Email.
+/// One look at some Emails, as many as one `Email/get` takes: the Email state of the account (for
+/// `ifInState`), and the mailboxes that hold each Email. One that the server does not have is not
+/// in the answer.
 pub(crate) async fn look(
     api: &Api,
     account: &str,
-    id: &str,
-) -> Result<(String, Option<Vec<String>>)> {
-    let ids = [id.to_owned()];
+    ids: &[String],
+    lane: Lane,
+) -> Result<(String, HashMap<String, Vec<String>>)> {
     let get = Call {
         name: "Email/get",
         args: json!({ "accountId": account, "ids": ids, "properties": ["id", "mailboxIds"] }),
     };
-    let answer = api.call_in(&[get], Lane::Now).await?.remove(0);
+    let answer = api.call_in(&[get], lane).await?.remove(0);
     let state = state_of(&answer, "state")?;
-    let email = got(answer, &ids)?.found.pop();
-    Ok((state, email.map(|email| email.folders()).transpose()?))
+    let found = got(answer, ids)?.found.into_iter();
+    let found = found.map(|email| Ok((email.id.clone(), email.folders()?)));
+    Ok((state, found.collect::<Result<_>>()?))
 }
 
 /// The answers of `Email/get` for a set of asked ids: every one is found or not found, once,

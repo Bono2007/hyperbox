@@ -1,6 +1,8 @@
-//! Changes to one message: read, flag, answered, move, archive and trash, each one `Email/set`
-//! update (RFC 8621 §4.6); its permanent delete; and a copy stored in a mailbox (`Email/import`).
+//! Changes to messages: read, flag, answered, move, archive, trash and permanent delete, many of
+//! them in one `Email/set` (RFC 8621 §4.6); and a copy stored in a mailbox (`Email/import`).
 //!
+//! - The updates of one `Email/set` are independent of each other (RFC 8620 §5.3): the server can
+//!   refuse one Email and change the others, and its answer names each of them.
 //! - A flag change patches only the keywords that changed (`keywords/$seen`), so a change made
 //!   in another client stays. A keyword is removed with `null`, never `false`: some servers
 //!   refuse `false` as an invalid property.
@@ -10,14 +12,19 @@
 //!   destroyed: the server decides when trashed mail goes, or the person deletes it for good.
 //! - A permanent delete destroys an Email only while it is in the Trash or in Spam, and in no
 //!   other mailbox. `ifInState` makes the look and the delete one step.
-//! - Every change is safe to send again after a lost answer: the same patch gives the same
-//!   Email. JMAP ids survive a move, so the id never changes (`Applied::Unchanged`).
+//! - Every change is safe to send again after a lost answer: a patch sets a value and never
+//!   toggles one, and a `null` for a keyword or a mailbox that is not there does nothing. So the
+//!   same patch gives the same Email. JMAP ids survive a move, so the id never changes (`Applied::Unchanged`).
 //! - An Email that the server has no more (`notFound`) is a success: the change has nothing
 //!   left to do, and the next sync removes it.
 
+use std::collections::HashSet;
+
+use hyperbox_core::bins::Bins;
 use hyperbox_core::contract::model::{FlagChanges, Flags};
 use hyperbox_core::contract::source::{Action, Applied};
 use hyperbox_core::contract::{Error, Result};
+use hyperbox_core::groups::stops_account;
 use hyperbox_net::Lane;
 use serde_json::{Map, Value, json};
 
@@ -25,81 +32,281 @@ use crate::api::{Api, Body, Call};
 use crate::session::is_id;
 use crate::{error, folders, sync};
 
-/// The looks at an Email right before its delete. Each change of mail in the account after a
+/// The looks at some Emails right before their delete. Each change of mail in the account after a
 /// look, also a new message, needs a new one.
 const LOOKS: usize = 5;
 
+/// The change of one Email in an `Email/set`.
+struct Update<'a> {
+    /// The place of its action, and of its result.
+    at: usize,
+    id: &'a str,
+    patch: Value,
+}
+
+type Results = [Option<Result<Applied>>];
+
 pub(crate) async fn apply(api: &Api, action: &Action) -> Result<Applied> {
-    let (remote_id, patch) = match action {
-        Action::SetFlags { remote_id, changes } => (remote_id, flags(changes)),
-        Action::Move {
-            remote_id,
-            add,
-            remove,
-        } => (remote_id, moved(add, remove)?),
-        Action::Trash { remote_id } => {
-            let trash = trash(api).await?;
-            (remote_id, json!({ "mailboxIds": { trash: true } }))
+    apply_all(api, std::slice::from_ref(action), Lane::Now)
+        .await
+        .remove(0)
+}
+
+/// One result for each action, in the same order. After an error of the server or the connection
+/// for a whole request, nothing more goes out: the actions without an answer get this error.
+pub(crate) async fn apply_all(api: &Api, actions: &[Action], lane: Lane) -> Vec<Result<Applied>> {
+    let mut results = vec![None; actions.len()];
+    let stop = change(api, actions, lane, &mut results).await.err();
+    results
+        .into_iter()
+        .map(|result| result.or_else(|| stop.clone().map(Err)))
+        .map(|result| result.expect("only a stop leaves an action out"))
+        .collect()
+}
+
+/// Fills `results`. `Err`: the error that ended the call.
+async fn change(api: &Api, actions: &[Action], lane: Lane, results: &mut Results) -> Result<()> {
+    // Found again for each call: another client can replace the Trash.
+    let mut trash_folder = None;
+    let mut updates = Vec::new();
+    let mut deletes = Vec::new();
+    for (at, action) in actions.iter().enumerate() {
+        // Two changes of one Email keep their order.
+        if matches!(action, Action::Delete { .. }) {
+            update(api, &std::mem::take(&mut updates), lane, results).await?;
+        } else {
+            delete_forever(api, &std::mem::take(&mut deletes), lane, results).await?;
         }
-        Action::Delete { remote_id } => return delete_forever(api, remote_id).await,
-    };
-    if !is_id(remote_id) {
-        return Err(Error::Invalid("not a JMAP message id".into()));
+        let (id, patch) = match action {
+            Action::SetFlags { remote_id, changes } => (remote_id, Ok(flags(changes))),
+            Action::Move {
+                remote_id,
+                add,
+                remove,
+            } => (remote_id, moved(add, remove)),
+            Action::Trash { remote_id } => {
+                if trash_folder.is_none() {
+                    trash_folder = Some(or_stop(trash(api, lane).await)?);
+                }
+                let folder = trash_folder.clone().expect("found above");
+                (
+                    remote_id,
+                    folder.map(|trash| json!({ "mailboxIds": { trash: true } })),
+                )
+            }
+            Action::Delete { remote_id } => {
+                if is_id(remote_id) {
+                    deletes.push((at, remote_id.as_str()));
+                } else {
+                    results[at] = Some(Err(Error::Invalid("not a JMAP message id".into())));
+                }
+                continue;
+            }
+        };
+        match patch {
+            Err(error) => results[at] = Some(Err(error)),
+            Ok(_) if !is_id(id) => {
+                results[at] = Some(Err(Error::Invalid("not a JMAP message id".into())));
+            }
+            Ok(patch) if patch.as_object().is_some_and(Map::is_empty) => {
+                results[at] = Some(Ok(Applied::Unchanged));
+            }
+            Ok(patch) => updates.push(Update { at, id, patch }),
+        }
     }
-    if patch.as_object().is_some_and(Map::is_empty) {
-        return Ok(Applied::Unchanged);
-    }
-    let session = api.session_in(Lane::Now).await?;
-    let call = Call {
-        name: "Email/set",
-        args: json!({ "accountId": session.account, "update": { remote_id: patch } }),
-    };
-    let answer = api.call_in(&[call], Lane::Now).await?.remove(0);
-    if answer["updated"].get(remote_id).is_some() {
-        return Ok(Applied::Unchanged);
-    }
-    match answer["notUpdated"].get(remote_id) {
-        Some(refusal) if refusal["type"] == "notFound" => Ok(Applied::Unchanged),
-        Some(refusal) => Err(set_error(refusal)),
-        None => Err(error::unreadable()),
+    update(api, &updates, lane, results).await?;
+    delete_forever(api, &deletes, lane, results).await
+}
+
+/// An error that stops the account ends the call; any other one is the action's own.
+fn or_stop<T>(result: Result<T>) -> Result<Result<T>> {
+    match result {
+        Err(error) if stops_account(&error) => Err(error),
+        result => Ok(result),
     }
 }
 
-/// Destroys an Email that is only in the Trash or in Spam. One that is also in another mailbox
-/// only leaves these two, and one that is in neither stays.
+/// Sends the updates in as few `Email/set` as the server takes, in order. A part that is too large
+/// goes again in smaller ones. A part that the server refuses for another reason goes again in two
+/// halves, until the Email that it does not take is alone.
+async fn update(
+    api: &Api,
+    updates: &[Update<'_>],
+    lane: Lane,
+    results: &mut Results,
+) -> Result<()> {
+    let mut most = usize::MAX;
+    // The parts that are left, the first one last.
+    let mut parts = vec![updates];
+    while let Some(part) = parts.pop() {
+        if part.is_empty() {
+            continue;
+        }
+        // An answer can say that the session changed, so each request asks for it.
+        let session = api.session_in(lane).await?;
+        let fits = distinct(part).min(most).min(session.limits.set_objects);
+        if part.len() > fits {
+            let (now, later) = part.split_at(fits);
+            parts.extend([later, now]);
+            continue;
+        }
+        let patches: Map<_, _> = part
+            .iter()
+            .map(|one| (one.id.to_owned(), one.patch.clone()))
+            .collect();
+        let call = Call {
+            name: "Email/set",
+            args: json!({ "accountId": session.account, "update": patches }),
+        };
+        match api.set(call, lane).await {
+            Ok(Some(answer)) => read(&answer, part, results),
+            Ok(None) if part.len() > 1 => {
+                most = part.len() / 2;
+                parts.push(part);
+            }
+            Ok(None) => results[part[0].at] = Some(Err(error::call_too_large())),
+            Err(error) if stops_account(&error) || matches!(error, Error::Server { .. }) => {
+                return Err(error);
+            }
+            Err(error) if part.len() == 1 => results[part[0].at] = Some(Err(error)),
+            Err(_) => {
+                let (first, second) = part.split_at(part.len() / 2);
+                parts.extend([second, first]);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// How many of the first updates are for different Emails: one `Email/set` names an Email once.
+fn distinct(updates: &[Update<'_>]) -> usize {
+    let mut seen = HashSet::new();
+    updates.iter().take_while(|one| seen.insert(one.id)).count()
+}
+
+/// What `Email/set` did with each Email of `part`. One that the answer does not name is not done.
+fn read(answer: &Value, part: &[Update<'_>], results: &mut Results) {
+    let mut unnamed = None;
+    for one in part {
+        // The value in `updated` can be null.
+        let result = if answer["updated"].get(one.id).is_some() {
+            Ok(Applied::Unchanged)
+        } else {
+            match answer["notUpdated"].get(one.id) {
+                Some(refusal) if refusal["type"] == "notFound" => Ok(Applied::Unchanged),
+                Some(refusal) => Err(error::from_set("Email/set", refusal)),
+                None => Err(unnamed.get_or_insert_with(error::unreadable).clone()),
+            }
+        };
+        results[one.at] = Some(result);
+    }
+}
+
+/// Destroys the Emails that are only in the Trash, in Spam or in one mailbox inside the Trash
+/// ([`Bins::leaves`]). One that is also in another mailbox only leaves these, and one that is in
+/// none of them stays. Each id comes with the place of its result.
 ///
 /// The change names the state of the look (`ifInState`). When any mail of the account changed after
 /// it, the server refuses the whole change, and Hyperbox looks again. So an Email that leaves the
 /// Trash right before its delete stays.
-async fn delete_forever(api: &Api, id: &str) -> Result<Applied> {
-    if !is_id(id) {
-        return Err(Error::Invalid("not a JMAP message id".into()));
+///
+/// A part that the server refuses goes again in two halves, as in [`update`].
+async fn delete_forever(
+    api: &Api,
+    deletes: &[(usize, &str)],
+    lane: Lane,
+    results: &mut Results,
+) -> Result<()> {
+    if deletes.is_empty() {
+        return Ok(());
     }
-    let bins = folders::trash_and_spam(api).await?;
-    let session = api.session_in(Lane::Now).await?;
-    for _ in 0..LOOKS {
-        let (state, mailboxes) = sync::look(api, &session.account, id).await?;
-        let Some(mailboxes) = mailboxes else {
-            return Ok(Applied::Gone);
-        };
-        let (leaves, stays): (Vec<_>, Vec<_>) =
-            mailboxes.into_iter().partition(|m| bins.contains(m));
-        if leaves.is_empty() {
-            return Ok(Applied::Unchanged);
+    let bins = match or_stop(folders::bins(api, lane).await)? {
+        Ok(bins) => bins,
+        Err(error) => {
+            for (at, _) in deletes {
+                results[*at] = Some(Err(error.clone()));
+            }
+            return Ok(());
         }
-        let mut args = if stays.is_empty() {
-            json!({ "destroy": [id] })
-        } else {
-            json!({ "update": { id: moved(&[], &leaves)? } })
-        };
-        args["accountId"] = json!(session.account);
-        args["ifInState"] = json!(state);
+    };
+    // The parts that are left, the first one last.
+    let mut parts = vec![deletes];
+    while let Some(part) = parts.pop() {
+        let session = api.session_in(lane).await?;
+        let fits = session.limits.objects.min(session.limits.set_objects);
+        if part.len() > fits.max(1) {
+            let (now, later) = part.split_at(fits.max(1));
+            parts.extend([later, now]);
+            continue;
+        }
+        match delete_part(api, &session.account, &bins, part, lane, results).await {
+            Ok(()) => {}
+            Err(error) if stops_account(&error) || matches!(error, Error::Server { .. }) => {
+                return Err(error);
+            }
+            Err(error) if part.len() == 1 => results[part[0].0] = Some(Err(error)),
+            Err(_) => {
+                let (first, second) = part.split_at(part.len() / 2);
+                parts.extend([second, first]);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// One look and one `Email/set`, again while the mail of the account changes between the two.
+async fn delete_part(
+    api: &Api,
+    account: &str,
+    bins: &Bins,
+    part: &[(usize, &str)],
+    lane: Lane,
+    results: &mut Results,
+) -> Result<()> {
+    let mut ids: Vec<String> = part.iter().map(|(_, id)| (*id).to_owned()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    for _ in 0..LOOKS {
+        let (state, found) = sync::look(api, account, &ids, lane).await?;
+        let mut destroy = Vec::new();
+        let mut update = Map::new();
+        let mut asked = Vec::new();
+        for &(at, id) in part {
+            let Some(mailboxes) = found.get(id) else {
+                results[at] = Some(Ok(Applied::Gone));
+                continue;
+            };
+            let leaves = bins.leaves(mailboxes.iter().map(String::as_str));
+            let (leaves, stays): (Vec<_>, Vec<_>) =
+                (mailboxes.iter().cloned()).partition(|m| leaves.contains(&&**m));
+            if leaves.is_empty() {
+                results[at] = Some(Ok(Applied::Unchanged));
+                continue;
+            }
+            if !stays.is_empty() {
+                update.insert(id.to_owned(), moved(&[], &leaves)?);
+            } else if !destroy.contains(&id) {
+                destroy.push(id);
+            }
+            asked.push((at, id));
+        }
+        if asked.is_empty() {
+            return Ok(());
+        }
         let set = Call {
             name: "Email/set",
-            args,
+            args: json!({
+                "accountId": account,
+                "ifInState": state,
+                "destroy": destroy,
+                "update": update,
+            }),
         };
-        if let Some(answer) = api.set_in_state(set, Lane::Now).await? {
-            return deleted(&answer, id);
+        if let Some(answer) = api.set_in_state(set, lane).await? {
+            for (at, id) in asked {
+                results[at] = Some(deleted(&answer, id));
+            }
+            return Ok(());
         }
     }
     Err(Error::Server {
@@ -122,7 +329,7 @@ fn deleted(answer: &Value, id: &str) -> Result<Applied> {
         .or_else(|| answer["notUpdated"].get(id));
     match refusal {
         Some(refusal) if refusal["type"] == "notFound" => Ok(Applied::Gone),
-        Some(refusal) => Err(set_error(refusal)),
+        Some(refusal) => Err(error::from_set("Email/set", refusal)),
         None => Err(error::unreadable()),
     }
 }
@@ -161,7 +368,7 @@ pub(crate) async fn append(api: &Api, folder: &str, raw: &[u8], flags: Flags) ->
     if answer["created"].get("m").is_some() {
         return Ok(());
     }
-    Err(set_error(&answer["notCreated"]["m"]))
+    Err(error::from_set("Email/set", &answer["notCreated"]["m"]))
 }
 
 /// The keywords that change, as patch paths; `null` removes one.
@@ -198,13 +405,13 @@ fn moved(add: &[String], remove: &[String]) -> Result<Value> {
 }
 
 /// The id of the mailbox with the `trash` role.
-async fn trash(api: &Api) -> Result<String> {
-    let session = api.session_in(Lane::Now).await?;
+async fn trash(api: &Api, lane: Lane) -> Result<String> {
+    let session = api.session_in(lane).await?;
     let call = Call {
         name: "Mailbox/query",
         args: json!({ "accountId": session.account, "filter": { "role": "trash" } }),
     };
-    let answer = api.call_in(&[call], Lane::Now).await?.remove(0);
+    let answer = api.call_in(&[call], lane).await?.remove(0);
     let id = answer["ids"]
         .as_array()
         .and_then(|ids| ids.first())
@@ -214,19 +421,6 @@ async fn trash(api: &Api) -> Result<String> {
         return Err(error::unreadable());
     }
     Ok(id.to_owned())
-}
-
-/// A refused update (a SetError, RFC 8620 §5.3). Only `rateLimit` (RFC 8621 §7.5) can work
-/// later; every other refusal fails again the same way.
-fn set_error(refusal: &Value) -> Error {
-    let kind = refusal["type"].as_str().unwrap_or("");
-    if kind == "rateLimit" {
-        return Error::Server {
-            message: "the JMAP server asked Hyperbox to wait".into(),
-            retry_after: None,
-        };
-    }
-    error::from_method("Email/set", &json!({ "type": kind }))
 }
 
 #[cfg(test)]
@@ -263,7 +457,7 @@ mod tests {
     #[test]
     fn set_errors_map_to_what_the_app_does() {
         assert!(matches!(
-            set_error(&json!({ "type": "rateLimit" })),
+            error::from_set("Email/set", &json!({ "type": "rateLimit" })),
             Error::Server { .. }
         ));
         for kind in [
@@ -274,7 +468,10 @@ mod tests {
             "x",
         ] {
             assert!(
-                matches!(set_error(&json!({ "type": kind })), Error::Rejected(_)),
+                matches!(
+                    error::from_set("Email/set", &json!({ "type": kind })),
+                    Error::Rejected(_)
+                ),
                 "{kind}"
             );
         }

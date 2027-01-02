@@ -9,10 +9,14 @@
 - QML tests and captures start on a private D-Bus (`tools/dbus/session.conf`). Never run a test copy of the app on the desktop's session bus: a running Hyperbox owns the bus name, and the copy waits.
 - A test fixture that names a real font reads differently on a platform that ships it: name a font no platform has.
 - A step waits (`until`) for the state it checks, not for the signal or label that comes before it: a record, a drawn page or the demo's own answer from another thread can come a turn later, and the test then fails only on a loaded machine. After a search is cleared, `searching` is false at once, but the rows of the results stay until the reload: wait for the rows of the folder.
-- A mail key (archive, delete, move, star, read) needs an open thread, also when threads are checked: a test of a selection clicks its bar. The bar shows only icons at a window width of 1280, so find a button by its `icon.name`.
+- A mail key (archive, delete, move, star, read) needs an open thread or a selection. The selection bar shows only icons at a window width of 1280, so find a button by its `icon.name`.
+- The toast of an archive, a delete or a move comes when the store has the change, a moment after the rows left: wait for it in a step of its own.
+- A list longer than one page needs `// env: HYPERBOX_DEMO_COPIES=8` (128 threads in the Inbox).
+- To measure how long the window stops, run a capture driver with a 1 ms Timer that keeps its longest gap, on a copy of a store (`HYPERBOX_DATA_DIR`). `BEGIN IMMEDIATE` from a second process every few ms shows how long the store is held.
 - A test that needs a file before the app starts (a damaged store) runs with `// env: HYPERBOX_DATA_DIR=.` (the test's own TMPDIR, offline) and `// env: QML_XHR_ALLOW_FILE_WRITE=1`, writes the file with an asynchronous `XMLHttpRequest` PUT to `StandardPaths.TempLocation` (a synchronous PUT left the file empty), then loads Main when it is done (`tst_StartupProblemMain`). Nothing may touch `Startup` before the write: its first touch opens the store.
 - To find a flaky test, run it 20 or more times with 10 at once under one `xvfb-run`. Several `xvfb-run -a` started together can take the same display, and the first to end kills the others.
 - A test of a double click sends the second click in a later step, after the first one changed the screen. Two clicks in one step both land on the old rows, and the test cannot fail.
+- Two clicks at the same place in the thread list within `Application.styleHints.mouseDoubleClickInterval` are a double click, and it opens a window. A test that clicks there again waits longer than that first.
 - `xvfb-run` has no window manager: when a second window (a reader window) closes, the main window does not get the focus back, and a key sent after that does nothing. Click a control in that step.
 - A key with a modifier (Ctrl+Return) that closes its window crashes the test at random: Qt Quick Test still sends the key releases to the deleted window. Click the button in that step. To see such a crash each time, run the test with `MALLOC_PERTURB_=165`.
 
@@ -30,6 +34,7 @@
 - A capture of real mail runs with `HYPERBOX_DATA_DIR=<store copy>` and a driver that opens a row. Only on a scratch copy, never in the PR.
 - For GPU-only problems, run the capture in a headless Weston: `weston --backend=headless --renderer=gl --idle-time=0 --socket=hbrepro`, then `WAYLAND_DISPLAY=hbrepro HYPERBOX_CAPTURE_PLATFORM=wayland hb.py capture …`.
 - If a window test finds no GL (`xvfb-run` has one), run `xvfb-run -a -s "-screen 0 1920x1200x24" python3 tools/hb.py qmltest …`: it also keeps the windows off the desktop.
+- Every QML test ends with exit 139 at once: read `journalctl -k`. When the NVIDIA driver has no channel left (`GspRmAlloc failed`), use Mesa on your own X server: start `Xvfb :101`, then set `DISPLAY=:101 LIBGL_ALWAYS_SOFTWARE=1 __GLX_VENDOR_LIBRARY_NAME=mesa __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json`. A crash is no proof that a test can fail.
 - `hb.py run` passes an argument it does not know, `--help` too, to the app and starts it on the Devel profile. Use only the arguments in `tools/hb.py`.
 - To see the drawing without a GPU (what a start with failed graphics shows), set `HYPERBOX_CAPTURE_BACKEND=software`. No shader or layer effect draws there: check a part that uses one.
 - To measure motion at 240 Hz, run Weston as above with `--refresh-rate=240000` and the capture with `QSG_RENDER_TIMING=1`, on a machine with no other GPU work.

@@ -171,13 +171,16 @@ fn choices(account: &mut Account, choices: &Map<String, Value>) {
 /// changed it.
 pub fn fill(account: &mut Account, row: &AccountRow) -> bool {
     let mut changed = false;
-    if let Some(name) = row.sender_name.as_deref().map(str::trim)
-        && !name.is_empty()
-        && name.chars().count() <= 200
-        && sender::sender_name(account).is_none()
-    {
-        sender::set_sender_name(account, name);
-        changed = true;
+    if let Some(name) = row.sender_name.as_deref() {
+        let decoded = hyperbox_mime::decode_encoded_words(name);
+        let name = decoded.trim();
+        if !name.is_empty() && name.chars().count() <= 200 && sender::sender_name(account).is_none()
+        {
+            sender::set_sender_name(account, name);
+            if sender::sender_name(account).is_some() {
+                changed = true;
+            }
+        }
     }
     let signatures = row.signatures.as_ref().and_then(Value::as_object);
     for (email, stored) in signatures.into_iter().flatten() {

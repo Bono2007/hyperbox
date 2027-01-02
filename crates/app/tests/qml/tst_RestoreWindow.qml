@@ -61,6 +61,7 @@ Item {
               then: () => {
                   const shell = test.shell
                   test.account = shell.nav.accounts[0].id
+                  shell.goAccount(0)
                   shell.go(test.account, "sent", "")
                   shell.setOpen(test.account, false)
                   shell.sidebarExpanded = false

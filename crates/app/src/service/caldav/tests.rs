@@ -80,7 +80,6 @@ fn open(dir: &Path, secrets: Arc<dyn Secrets>, net: Arc<FakeCalDav>) -> Service 
         sign_in: sign_in::BrowserSignIn::system(),
         backends: Backends::new(Some(secrets), None).with_caldav_net(net),
         calendar_epoch: Default::default(),
-        trashed: Default::default(),
         undo_log: Default::default(),
         now: None,
     }

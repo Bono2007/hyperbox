@@ -13,6 +13,7 @@ fake = []
 
 [dependencies]
 base64 = "0.22"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hyperbox-core.workspace = true
 hyperbox-ical = { path = "../ical" }
 hyperbox-mime = { path = "../mime" }

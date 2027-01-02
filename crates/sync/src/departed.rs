@@ -113,7 +113,7 @@ fn remove(s: &mut State, account: AccountId, mut ids: Vec<String>) -> Result<boo
             without_folder.push(id.clone());
         }
     }
-    let removed = sweep_chunk(s, account, &without_folder, &[])?;
+    let removed = sweep_chunk(s, account, &without_folder, &[], s.queue.last_finished()?)?;
     s.queue.forget_departed(account, &ids)?;
     Ok(removed)
 }

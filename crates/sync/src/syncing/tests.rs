@@ -13,8 +13,10 @@ use super::*;
 use crate::jobs::{Job, Target};
 use crate::queue::{Queue, json};
 
+mod finished;
+
 struct World {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     s: State,
     account: AccountId,
     folders: HashMap<String, FolderId>,
@@ -27,7 +29,7 @@ fn world() -> World {
     let account = store.add_account(&imap_account()).unwrap();
     let folders = store.set_folders(account, &imap_folders()).unwrap();
     World {
-        _dir: dir,
+        dir,
         s: State {
             store: Box::new(store),
             queue,
@@ -44,6 +46,7 @@ enum Waiting {
     HeldMoves,
     Deletes,
     Rechecks,
+    Finished,
 }
 
 impl World {
@@ -74,6 +77,7 @@ impl World {
         };
         let moved = Job::Moved {
             folder: Some("Archive".into()),
+            found: false,
         };
         let sql = match kind {
             Waiting::Changes => vec![job(&Job::Apply(star), "queued")],
@@ -86,6 +90,10 @@ impl World {
                 ),
             ],
             Waiting::Rechecks => vec![rows("'flags', 1", "action_reconcile")],
+            Waiting::Finished => vec![rows(
+                &format!("'{}', 0, '[1,2]'", json(&star).unwrap()),
+                "finished (account, remote_id, action, gone, folders)",
+            )],
         };
         let conn = &self.s.queue.conn;
         conn.execute_batch("BEGIN").unwrap();
@@ -98,7 +106,8 @@ impl World {
 
     fn save(&mut self, changes: Vec<Change>) -> Saved {
         let page = parse_page(self.account, changes, &self.folders, Read::Changes, 0);
-        save(&mut self.s, self.account, page, None, false, true).unwrap()
+        let asked = self.s.queue.asked().unwrap();
+        save(&mut self.s, self.account, page, asked, None, false, true).unwrap()
     }
 }
 
@@ -140,8 +149,15 @@ fn steps_per_row(kind: Waiting, f: impl Fn(&mut World)) -> f64 {
 
 #[test]
 fn a_page_does_not_read_the_waiting_changes_of_other_messages() {
-    let page = |w: &mut World| drop(w.save((1..=50).map(inbox).collect()));
-    for kind in [Waiting::Changes, Waiting::Rechecks] {
+    let page = |w: &mut World| {
+        let page = (1..=50).map(inbox).collect();
+        let page = parse_page(w.account, page, &w.folders, Read::Changes, 0);
+        // All finished changes can go on top of it.
+        let (after, more) = (0, true);
+        let asked = Asked { after, more };
+        save(&mut w.s, w.account, page, asked, None, false, true).unwrap();
+    };
+    for kind in [Waiting::Changes, Waiting::Rechecks, Waiting::Finished] {
         let each = steps_per_row(kind, page);
         assert!(each < 0.1, "{each} steps for each {kind:?}");
     }
@@ -154,11 +170,13 @@ fn a_page_does_not_read_the_waiting_changes_of_other_messages() {
 
 #[test]
 fn a_sweep_does_not_read_the_waiting_changes_of_other_messages() {
-    let each = steps_per_row(Waiting::Changes, |w| {
-        let ids: Vec<String> = (0..500).map(|i| format!("x{i}")).collect();
-        sweep_chunk(&mut w.s, w.account, &ids, &[]).unwrap();
-    });
-    assert!(each < 0.1, "{each} steps for each change");
+    for kind in [Waiting::Changes, Waiting::Finished] {
+        let each = steps_per_row(kind, |w| {
+            let ids: Vec<String> = (0..500).map(|i| format!("x{i}")).collect();
+            sweep_chunk(&mut w.s, w.account, &ids, &[], 0).unwrap();
+        });
+        assert!(each < 0.1, "{each} steps for each {kind:?}");
+    }
 }
 
 #[test]
@@ -174,6 +192,7 @@ impl World {
         let target = Target {
             remote_id: id.into(),
             header: None,
+            change: None,
         };
         let conn = &self.s.queue.conn;
         crate::jobs::insert(
@@ -283,7 +302,11 @@ fn a_held_move_takes_its_new_id_from_the_page() {
     }
     w.save(vec![moved, inbox(2)]);
     assert_eq!(w.shown("m1"), None);
-    assert_eq!(w.shown("u9"), Some((false, vec!["Archive"])));
+    assert_eq!(
+        w.shown("u9"),
+        Some((true, vec!["Archive"])),
+        "the page puts the star that waits on top"
+    );
     assert!(before.is_some());
     assert_eq!(row(&w, "u9"), before);
 }
@@ -304,7 +327,7 @@ fn a_full_sync_keeps_a_message_with_a_waiting_change_and_forgets_the_others() {
     let ask = "INSERT INTO action_reconcile VALUES (?1, 'm1', 'flags', 1), (?1, 'm5', 'flags', 1)";
     w.s.queue.conn.execute(ask, [w.account.0]).unwrap();
     let ids: Vec<String> = (1..=5).map(|n| format!("m{n}")).collect();
-    assert!(sweep_chunk(&mut w.s, w.account, &ids, &[]).unwrap());
+    assert!(sweep_chunk(&mut w.s, w.account, &ids, &[], 0).unwrap());
     assert_eq!(
         w.s.store.remote_ids(w.account).unwrap(),
         ["m1", "m2", "m3", "m4"]

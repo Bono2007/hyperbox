@@ -2307,6 +2307,7 @@ dependencies = [
  "hyperbox-sync",
  "jiff 0.2.43",
  "log",
+ "rusqlite",
  "serde_json",
  "tempfile",
  "tokio",
@@ -2354,6 +2355,7 @@ name = "hyperbox-conformance"
 version = "0.0.0-dev"
 dependencies = [
  "base64 0.22.1",
+ "fastrand",
  "hyperbox-caldav",
  "hyperbox-core",
  "hyperbox-gmail",
@@ -2361,6 +2363,7 @@ dependencies = [
  "hyperbox-ical",
  "hyperbox-imap",
  "hyperbox-mime",
+ "hyperbox-net",
  "hyperbox-store",
  "hyperbox-sync",
  "jiff 0.2.43",
@@ -2446,8 +2449,10 @@ dependencies = [
  "hyperbox-conformance",
  "hyperbox-core",
  "hyperbox-ical",
+ "hyperbox-mime",
  "hyperbox-net",
  "jiff 0.2.43",
+ "log",
  "reqwest",
  "serde",
  "serde_json",
@@ -2460,6 +2465,7 @@ name = "hyperbox-graph"
 version = "0.0.0-dev"
 dependencies = [
  "base64 0.22.1",
+ "futures-util",
  "hyperbox-auth",
  "hyperbox-conformance",
  "hyperbox-core",
@@ -2567,6 +2573,7 @@ version = "0.0.0-dev"
 dependencies = [
  "age",
  "hyperbox-core",
+ "hyperbox-mime",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2666,6 +2673,7 @@ dependencies = [
  "hyperbox-auth",
  "hyperbox-core",
  "hyperbox-ical",
+ "hyperbox-mime",
  "jiff 0.2.43",
  "log",
  "rusqlite",
@@ -2684,6 +2692,7 @@ dependencies = [
  "hyperbox-gmail",
  "hyperbox-graph",
  "hyperbox-ical",
+ "hyperbox-imap",
  "hyperbox-jmap",
  "hyperbox-mime",
  "hyperbox-net",

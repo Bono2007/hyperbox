@@ -69,6 +69,7 @@ pub const GMX_COM: Profile = Profile {
         credential: CredentialRef::SameAsMail,
     }),
     authserv_id: None,
+    label_root: None,
     help: Help {
         app_password: Some(
             "https://support.gmx.com/security/2fa/application-specific-passwords.html",
@@ -105,6 +106,7 @@ pub const GMX_NET: Profile = Profile {
         credential: CredentialRef::SameAsMail,
     }),
     authserv_id: None,
+    label_root: None,
     help: Help {
         app_password: Some(
             "https://hilfe.gmx.net/sicherheit/2fa/anwendungsspezifisches-passwort.html",

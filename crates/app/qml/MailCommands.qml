@@ -64,11 +64,15 @@ Item {
             const actions = [{id: "search", label: qsTr("Search"), icon: "search", kbd: Keymap.hint("workspace.search"), run: () => shell.listPane.search.input.forceActiveFocus()}]
                 .concat(select)
                 .concat(shell.folderGroupItems())
+                .concat(shell.folderMenuItems())
+                .concat(shell.newFolderItem())
                 .concat(shell.paneItems())
                 .concat([{id: "shortcuts", label: qsTr("Keyboard shortcuts"), icon: "keyboard", kbd: Keymap.hint("workspace.shortcuts"), run: () => commands.openShortcuts("palette")}])
             const folders = [{id: "folder:-1:inbox", label: qsTr("Unified Inbox"), icon: "inbox", run: () => shell.go(-1, "inbox")}]
             for (const a of shell.nav.accounts) {
                 for (const row of a.rows) {
+                    // It has no list to show.
+                    if (row.holdsMail === false) continue
                     folders.push({id: "folder:" + a.id + ":" + (row.key || row.id), label: row.folder || row.label, hint: a.name,
                                   account: a.tone, icon: row.icon, run: () => shell.go(a.id, row.key, row)})
                 }

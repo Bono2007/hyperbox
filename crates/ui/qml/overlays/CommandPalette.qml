@@ -11,10 +11,13 @@ import Hyperbox.Ui
 //         onQueryChanged: …
 //         onActivated: item => …
 //     }
-// An item is { label, hint, icon, account (tone 1 … 4), person, kbd, current }; a `current` item (the
-// thread's folder in the Move picker) shows a check and cannot be picked. Pickers built on it set
-// `prefix` ("Move to") and `placeholder`. Up and Down move the active item at once, Enter picks it
-// and closes, Esc closes and gives the focus back.
+// An item is { label, hint, icon, account (tone 1 … 4), person, kbd, current, path, marks, off, side,
+// tip }; a `current` item (the thread's folder in the Move picker) shows a check. It and an `off` one
+// cannot be picked: `side` at its end and `tip`, its tooltip, say why. A folder has its `path` with
+// the `marks` of FolderPath in place of the label. `unmarked`: its label shows no match. `keep`: the
+// palette stays open when it is picked; while its work runs it is `busy`. A group without a title has no heading. Pickers
+// built on it set `prefix` ("Move to") and `placeholder`. Up and Down move the active item at once,
+// Enter picks it and closes, Esc closes and gives the focus back.
 T.Popup {
     id: control
 
@@ -26,10 +29,30 @@ T.Popup {
     property string placeholder: qsTr("Type a command, folder, or person")
     // The accessible name when there is no prefix.
     property string title: qsTr("Command palette")
+    // One line under the input: why Enter does nothing.
+    property string note
+    // The note says what is wrong with the typed text.
+    property bool noteDanger: false
+    // No item is active at first.
+    property bool still: false
+    // The work of a picked item runs: the items change around it, and it stays the active one.
+    property bool held: false
+    // Under "No matches".
+    property string emptyText: qsTr("Try a sender, a folder name, or an action like “archive”.")
     // The index of the active item, counted over all groups.
     property int activeIndex: -1
 
     readonly property var items: groups.reduce((all, group) => all.concat(group.items), [])
+    // The title over an item, by the index of the item.
+    readonly property var headings: {
+        const out = {}
+        let first = 0
+        for (const group of groups) {
+            if (group.title && group.items.length > 0) out[first] = group.title
+            first += group.items.length
+        }
+        return out
+    }
     readonly property alias input: input
 
     property bool shortcutLink: false
@@ -40,67 +63,71 @@ T.Popup {
     function enabledFrom(from, step) {
         for (let n = 0; n < items.length; n++) {
             const i = ((from + step * n) % items.length + items.length) % items.length
-            if (!items[i].current)
+            if (!items[i].current && !items[i].off)
                 return i
         }
         return -1
     }
     function move(step) {
+        const from = activeIndex >= 0 ? activeIndex + step : step > 0 ? 0 : -1
         if (items.length > 0)
-            activeIndex = enabledFrom(activeIndex + step, step)
+            activeIndex = enabledFrom(from, step)
     }
     function activate(index) {
         const item = items[index]
-        if (!item || item.current)
+        if (!item || item.current || item.off || item.busy)
             return
         activated(item)
-        close()
+        if (!item.keep)
+            close()
     }
 
     // The list's most height: 420 px, or 96 px above the window bottom in a low window. The input
     // row (48 px) and the footer (34 px) take the rest of the card.
     readonly property int listMax: Math.max(120, Math.min(420, (parent ? parent.height : 800) - 96 - 96 - 82))
 
-    // Keeps the active item in view, clear of the edge fades.
+    // All rows, also the ones that the list has not made yet.
+    readonly property int rowsHeight: 34 * items.length + 12
+        + Object.keys(headings).length * (Theme.text.labelSm.lineHeight + 14)
+
+    // Keeps the active item in view, clear of the edge fades. The heading over it shows too.
     function reveal() {
-        const item = itemAt(activeIndex)
-        if (!item || !scroller.interactive)
+        if (activeIndex < 0 || !list.interactive)
             return
-        const top = item.mapToItem(list, 0, 0).y + 6
+        list.positionViewAtIndex(activeIndex, ListView.Contain)
+        const row = list.itemAtIndex(activeIndex)
+        if (!row)
+            return
         const margin = 24
-        if (top - margin < scroller.contentY)
-            scroller.contentY = Math.max(0, top - margin)
-        else if (top + item.height + margin > scroller.contentY + scroller.height)
-            scroller.contentY = Math.min(scroller.contentHeight - scroller.height, top + item.height + margin - scroller.height)
+        const top = list.originY - list.topMargin
+        const bottom = list.originY + list.contentHeight + list.bottomMargin - list.height
+        if (row.y - margin < list.contentY)
+            list.contentY = Math.max(top, row.y - margin)
+        else if (row.y + row.height + margin > list.contentY + list.height)
+            list.contentY = Math.min(bottom, row.y + row.height + margin - list.height)
     }
-    // The PaletteItem for a flat index, if it exists.
-    function itemAt(index) {
-        const walk = item => {
-            if (item.flatIndex === index) return item
-            for (const child of item.children) {
-                const found = walk(child)
-                if (found) return found
-            }
-            return null
-        }
-        return walk(list)
-    }
+    // The PaletteItem for a flat index, if it exists: only the rows in view do.
+    function itemAt(index) { return list.itemAtIndex(index)?.item ?? null }
     // After the list lays out new results, so the item's place is known.
     onActiveIndexChanged: Qt.callLater(reveal)
 
     // New results start on their first item that can be picked.
-    onItemsChanged: {
-        activeIndex = enabledFrom(0, 1)
-        scroller.contentY = 0
+    function start() {
+        activeIndex = still ? -1 : enabledFrom(0, 1)
+        Qt.callLater(toTop)
     }
-    Component.onCompleted: if (activeIndex < 0) activeIndex = enabledFrom(0, 1)
+    function toTop() { list.contentY = list.originY - list.topMargin }
+    onItemsChanged: if (!held) start()
+    onStillChanged: if (!held) start()
+    onHeldChanged: if (!held) start()
+    Component.onCompleted: if (activeIndex < 0) start()
 
-    // .hb-palette: 560 px wide, at most the window's width; centered, 96 px from the top. A modal
+    // .hb-palette: 560 px wide, 16 px from each side of a narrow window; centered, 96 px from the top. A modal
     // places itself (docs/adr/0003).
     parent: T.Overlay.overlay
     x: Math.round(((parent ? parent.width : 0) - width) / 2)
     y: 96
-    width: Math.min(560, parent ? parent.width : 560)
+    width: Math.min(560, parent ? parent.width - 32 : 560)
     implicitHeight: implicitContentHeight
     padding: 0
     modal: true
@@ -142,7 +169,9 @@ T.Popup {
                 // .hb-palette__prefix: padding 2px 8px, radius-sm.
                 T.Control {
                     visible: control.prefix !== ""
-                    implicitWidth: Math.round(Math.max(implicitBackgroundWidth + leftInset + rightInset, implicitContentWidth + leftPadding + rightPadding))
+                    // A prefix can hold a long name: the field keeps its room.
+                    Layout.maximumWidth: Math.round(control.width / 2)
+                    implicitWidth: Math.ceil(Math.max(implicitBackgroundWidth + leftInset + rightInset, implicitContentWidth + leftPadding + rightPadding))
                     implicitHeight: Math.round(Math.max(implicitBackgroundHeight + topInset + bottomInset, implicitContentHeight + topPadding + bottomPadding))
                     leftPadding: 8
                     rightPadding: 8
@@ -155,6 +184,7 @@ T.Popup {
                     contentItem: Label {
                         style: Theme.text.labelSm
                         color: Theme.fgMuted
+                        elide: Text.ElideMiddle
                         text: control.prefix
                     }
                 }
@@ -179,12 +209,13 @@ T.Popup {
                     // A combobox whose list is the results; the focus stays here.
                     Accessible.role: Accessible.ComboBox
                     Accessible.name: control.prefix !== "" ? control.prefix : control.title
-                    Accessible.description: control.items[control.activeIndex]?.label ?? ""
+                    Accessible.description: control.items[control.activeIndex]?.path?.join(" › ") ?? control.items[control.activeIndex]?.label ?? ""
 
                     Keys.onUpPressed: control.move(-1)
                     Keys.onDownPressed: control.move(1)
-                    Keys.onReturnPressed: control.activate(control.activeIndex)
-                    Keys.onEnterPressed: control.activate(control.activeIndex)
+                    // A key that stays down picks once.
+                    Keys.onReturnPressed: event => { if (!event.isAutoRepeat) control.activate(control.activeIndex) }
+                    Keys.onEnterPressed: event => { if (!event.isAutoRepeat) control.activate(control.activeIndex) }
 
                     // Templates draw no placeholder: this is it (see TextField).
                     Text {
@@ -210,24 +241,113 @@ T.Popup {
             }
             Separator {}
 
-            // .hb-palette__list: padding 6px. Groups are named by their title. At most 420 px (in a
-            // window under 720 px high, it stops 96 px above the bottom), then it scrolls; a 24 px
-            // fade at an edge says that more is there.
-            ScrollPage {
-                id: scroller
-                visible: !control.loading && control.groups.length > 0
+            RowLayout {
+                visible: control.note !== "" && !control.loading
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(contentHeight, control.listMax)
-                contentWidth: width
-                contentHeight: list.implicitHeight + 12
-                interactive: contentHeight > height
+                Layout.topMargin: 10
+                Layout.leftMargin: 18
+                Layout.rightMargin: 18
+                Layout.bottomMargin: 2
+                spacing: 10
+                Accessible.role: Accessible.StatusBar
+                Accessible.name: control.note
+
+                Icon {
+                    Layout.alignment: Qt.AlignTop
+                    Layout.topMargin: 1
+                    name: control.noteDanger ? "alert" : "info"
+                    size: 15
+                    color: control.noteDanger ? Theme.danger : Theme.fgSubtle
+                }
+                Label {
+                    objectName: "paletteNote"
+                    Layout.fillWidth: true
+                    style: Theme.text.row
+                    color: control.noteDanger ? Theme.danger : Theme.fgMuted
+                    wrapMode: Text.Wrap
+                    text: control.note
+                }
+            }
+
+            // .hb-palette__list: padding 6px. A group has its title over its first item. At most 420 px
+            // (in a window under 720 px high, it stops 96 px above the bottom), then it scrolls; a
+            // 24 px fade at an edge says that more is there. An account can have thousands of folders:
+            // only the rows in view exist.
+            ScrollList {
+                id: list
+                visible: !control.loading && control.items.length > 0
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(control.rowsHeight, control.listMax)
+                topMargin: 6
+                bottomMargin: 6
+                interactive: control.rowsHeight > height
                 clip: true
+                // Rows exist only while the palette shows: a closed palette costs no objects at
+                // start and no rebuild when its owner's groups change.
+                model: control.visible ? control.items.length : 0
+                Accessible.role: Accessible.List
+                Accessible.name: control.title
+
+                delegate: ColumnLayout {
+                    id: row
+                    required property int index
+                    readonly property alias item: item
+                    width: ListView.view?.width ?? 0
+                    spacing: 0
+
+                    // .hb-palette__group: padding 10px 12px 4px.
+                    Label {
+                        visible: text !== ""
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 6
+                        Layout.rightMargin: 6
+                        topPadding: 10
+                        leftPadding: 12
+                        rightPadding: 12
+                        bottomPadding: 4
+                        style: Theme.text.labelSm
+                        color: Theme.fgSubtle
+                        elide: Text.ElideRight
+                        text: control.headings[row.index] ?? ""
+                        Accessible.role: Accessible.Heading
+                    }
+                    PaletteItem {
+                        id: item
+                        readonly property var modelData: control.items[row.index] ?? ({})
+                        readonly property int flatIndex: row.index
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 6
+                        Layout.rightMargin: 6
+                        text: modelData.label ?? ""
+                        path: modelData.path ?? []
+                        marks: modelData.marks ?? []
+                        hint: modelData.hint ?? ""
+                        side: modelData.side ?? ""
+                        tip: modelData.tip ?? ""
+                        iconName: modelData.icon ?? "command"
+                        account: modelData.account ?? 0
+                        person: modelData.person ?? false
+                        kbd: modelData.kbd ?? ""
+                        current: modelData.current ?? false
+                        off: modelData.off ?? false
+                        query: control.query
+                        unmarked: modelData.unmarked ?? false
+                        busy: modelData.busy ?? false
+                        active: flatIndex === control.activeIndex
+                        onClicked: control.activate(flatIndex)
+                    }
+                    // On the row: an item that is off gets no hover.
+                    HoverHandler {
+                        onHoveredChanged: if (hovered) tooltip.row = item
+                            else if (tooltip.row === item) tooltip.row = null
+                    }
+                }
 
                 // Edge fades: surface-raised over 24 px while more is that way. On the Flickable
                 // itself, not its content, so they stay at the edges.
                 Rectangle {
-                    parent: scroller
-                    visible: !scroller.atYBeginning
+                    parent: list
+                    visible: list.interactive && !list.atYBeginning
                     anchors { left: parent.left; right: parent.right; top: parent.top }
                     height: 24
                     z: 1
@@ -237,8 +357,8 @@ T.Popup {
                     }
                 }
                 Rectangle {
-                    parent: scroller
-                    visible: !scroller.atYEnd
+                    parent: list
+                    visible: list.interactive && !list.atYEnd
                     anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
                     height: 24
                     z: 1
@@ -247,62 +367,13 @@ T.Popup {
                         GradientStop { position: 1; color: Theme.surfaceRaised }
                     }
                 }
-
-                ColumnLayout {
-                    id: list
-                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 6 }
-                    spacing: 0
-                    Accessible.role: Accessible.List
-                    Accessible.name: control.title
-
-                    Repeater {
-                        // Rows exist only while the palette shows: a closed palette costs no
-                        // objects at start and no rebuild when its owner's groups change.
-                        model: control.visible ? control.groups : []
-                        delegate: ColumnLayout {
-                            id: group
-                            required property var modelData
-                            required property int index
-                            // The flat index of this group's first item.
-                            readonly property int first: control.groups.slice(0, index).reduce((n, g) => n + g.items.length, 0)
-                            Layout.fillWidth: true
-                            spacing: 0
-                            Accessible.role: Accessible.Grouping
-                            Accessible.name: modelData.title
-
-                            // .hb-palette__group: padding 10px 12px 4px.
-                            Label {
-                                Layout.fillWidth: true
-                                topPadding: 10
-                                leftPadding: 12
-                                rightPadding: 12
-                                bottomPadding: 4
-                                style: Theme.text.labelSm
-                                color: Theme.fgSubtle
-                                elide: Text.ElideRight
-                                text: group.modelData.title
-                            }
-                            Repeater {
-                                model: group.modelData.items
-                                delegate: PaletteItem {
-                                    required property var modelData
-                                    required property int index
-                                    readonly property int flatIndex: group.first + index
-                                    Layout.fillWidth: true
-                                    text: modelData.label
-                                    hint: modelData.hint ?? ""
-                                    iconName: modelData.icon ?? "command"
-                                    account: modelData.account ?? 0
-                                    person: modelData.person ?? false
-                                    kbd: modelData.kbd ?? ""
-                                    current: modelData.current ?? false
-                                    query: control.query
-                                    active: flatIndex === control.activeIndex
-                                    onClicked: control.activate(flatIndex)
-                                }
-                            }
-                        }
-                    }
+                Tooltip {
+                    id: tooltip
+                    property PaletteItem row: null
+                    objectName: "paletteTooltip"
+                    parent: row ?? list
+                    text: row ? row.tip || (row.cut ? row.path.join(" › ") : "") : ""
+                    visible: text !== ""
                 }
             }
 
@@ -340,7 +411,7 @@ T.Popup {
 
             // No match: .hb-empty with padding 28px 24px, gap 8px.
             ColumnLayout {
-                visible: !control.loading && control.groups.length === 0
+                visible: !control.loading && control.items.length === 0
                 Layout.fillWidth: true
                 Layout.leftMargin: 24
                 Layout.rightMargin: 24
@@ -363,7 +434,7 @@ T.Popup {
                     maximumWidth: 280
                     style: Theme.text.row
                     color: Theme.fgMuted
-                    text: qsTr("Try a sender, a folder name, or an action like “archive”.")
+                    text: control.emptyText
                 }
             }
 

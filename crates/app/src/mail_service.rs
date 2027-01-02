@@ -40,11 +40,230 @@ pub mod qobject {
             NOTIFY,
             cxx_name = "accountStatesJson"
         )]
+        // The changes of whole folders that a server has not finished, the oldest first
+        // (`large_changes`).
+        #[qproperty(
+            QString,
+            large_changes_json,
+            READ,
+            NOTIFY,
+            cxx_name = "largeChangesJson"
+        )]
         type MailService = super::MailServiceRust;
 
         /// A short message for a toast, such as an action the server refused.
         #[qsignal]
         fn notice(self: Pin<&mut MailService>, text: QString);
+        /// The server refused a `fileThreads` of `ThreadListModel`, and the Threads are where
+        /// they were: JSON `{ threads, account, folder, name, added, provider }`.
+        #[qsignal]
+        #[cxx_name = "filingRefused"]
+        fn filing_refused(self: Pin<&mut MailService>, filing: QString);
+
+        /// The Folder is as it was before `hideFolders`: JSON `{ account, folder, name, hidden,
+        /// provider }`, where `hidden` is what the provider did not do.
+        #[qsignal]
+        #[cxx_name = "folderRefused"]
+        fn folder_refused(self: Pin<&mut MailService>, folder: QString);
+        /// Hides Folders of an Account from the folder list, or shows them again. `folders`: their
+        /// ids as JSON. The list has the change before the server knows it.
+        #[qinvokable]
+        #[cxx_name = "hideFolders"]
+        fn hide_folders(self: &MailService, account: f64, folders: &QString, hidden: bool);
+
+        /// Makes a Folder on the server, inside `parent` or at the top (-1). The answer is
+        /// `folderCreated` with the same `ask`.
+        #[qinvokable]
+        #[cxx_name = "createFolder"]
+        fn create_folder(self: &MailService, ask: i32, account: f64, parent: f64, name: &QString);
+        /// The new Folder, or -1 with why not. `kind`: `offline`, `exists`, `gone` (the Folder
+        /// around it), `signIn`, `later` (the same can work again) or `refused` with the `reason`.
+        #[qsignal]
+        #[cxx_name = "folderCreated"]
+        fn folder_created(
+            self: Pin<&mut MailService>,
+            ask: i32,
+            folder: f64,
+            kind: QString,
+            reason: QString,
+        );
+        /// Puts a Folder into `parent` or at the top (-1). The list has the change before the server
+        /// knows it. The answer is `folderMoved` with the same `ask`.
+        #[qinvokable]
+        #[cxx_name = "moveFolder"]
+        fn move_folder(self: &MailService, ask: i32, account: f64, folder: f64, parent: f64);
+        /// The move is in the list, with the old `parent` for the undo (-1: the top), or `kind`
+        /// and `reason` say why nothing changed, as in `folderCreated`.
+        #[qsignal]
+        #[cxx_name = "folderMoved"]
+        fn folder_moved(
+            self: Pin<&mut MailService>,
+            ask: i32,
+            parent: f64,
+            kind: QString,
+            reason: QString,
+        );
+        /// The Folder is in its old place again: JSON `{ account, folder, name, parent, provider }`,
+        /// where `parent` is the place that the provider did not take, or -1.
+        #[qsignal]
+        #[cxx_name = "folderMoveRefused"]
+        fn folder_move_refused(self: Pin<&mut MailService>, folder: QString);
+        /// Moves a Folder with all that is in it into Trash, or deletes the label (Gmail). The list
+        /// has the change before the server knows it. The answer is `folderDeleted` with the same
+        /// `ask`.
+        #[qinvokable]
+        #[cxx_name = "deleteFolder"]
+        fn delete_folder(self: &MailService, ask: i32, account: f64, folder: f64);
+        /// The Folder is out of its place. `deleted`, for `restoreFolder`: JSON
+        /// `{ folder, name, parent, labels, groups }`: `labels` is not null only for a label, and
+        /// `groups` only when the emails go to Trash in groups. Or it is empty, and `kind` and `reason` say why nothing changed, as in
+        /// `folderCreated`.
+        #[qsignal]
+        #[cxx_name = "folderDeleted"]
+        fn folder_deleted(
+            self: Pin<&mut MailService>,
+            ask: i32,
+            deleted: QString,
+            kind: QString,
+            reason: QString,
+        );
+        /// The undo of `deleteFolder`, with what `folderDeleted` gave. The answer is
+        /// `folderRestored` with the same `ask`.
+        #[qinvokable]
+        #[cxx_name = "restoreFolder"]
+        fn restore_folder(self: &MailService, ask: i32, account: f64, deleted: &QString);
+        /// The Folder is in its place again. `ids`: the Folders that have another id now, as JSON
+        /// `[[old, new]]`.
+        #[qsignal]
+        #[cxx_name = "folderRestored"]
+        fn folder_restored(
+            self: Pin<&mut MailService>,
+            ask: i32,
+            ids: QString,
+            kind: QString,
+            reason: QString,
+        );
+        /// The undo of a delete is gone from the screen: the server can hear of it. `deleted` as in
+        /// `restoreFolder`.
+        #[qinvokable]
+        #[cxx_name = "endFolderUndo"]
+        fn end_folder_undo(self: &MailService, account: f64, deleted: &QString);
+        /// The server did not delete the Folder, which is in its place again: JSON
+        /// `{ account, folder, name, provider }`.
+        #[qsignal]
+        #[cxx_name = "folderDeleteRefused"]
+        fn folder_delete_refused(self: Pin<&mut MailService>, folder: QString);
+        /// The server did not take the Folder out of Trash at the undo: JSON
+        /// `{ account, folder, name, parent, taken, provider }`. `taken`: `parent` (-1: the top)
+        /// has a Folder with this name.
+        #[qsignal]
+        #[cxx_name = "folderStaysInTrash"]
+        fn folder_stays_in_trash(self: Pin<&mut MailService>, folder: QString);
+        /// Gives a Folder another name on the server. The answer is `folderRenamed` with the same
+        /// `ask`.
+        #[qinvokable]
+        #[cxx_name = "renameFolder"]
+        fn rename_folder(self: &MailService, ask: i32, account: f64, folder: f64, name: &QString);
+        /// The renamed Folder, or -1 with why not, as in `folderCreated`. `gone` is the Folder
+        /// itself.
+        #[qsignal]
+        #[cxx_name = "folderRenamed"]
+        fn folder_renamed(
+            self: Pin<&mut MailService>,
+            ask: i32,
+            folder: f64,
+            kind: QString,
+            reason: QString,
+        );
+
+        /// How many emails the server would delete with `emptyFolder`. The answer is
+        /// `emailsCounted` with the same `ask`.
+        #[qinvokable]
+        #[cxx_name = "countEmails"]
+        fn count_emails(self: &MailService, ask: i32, account: f64, folder: f64);
+        /// The number, or -1 with why not (`large_changes::why_not`).
+        #[qsignal]
+        #[cxx_name = "emailsCounted"]
+        fn emails_counted(
+            self: Pin<&mut MailService>,
+            ask: i32,
+            emails: f64,
+            kind: QString,
+            reason: QString,
+        );
+        /// Deletes all the mail that Trash or Spam has now, forever. `largeChangesJson` shows how
+        /// far the server is.
+        #[qinvokable]
+        #[cxx_name = "emptyFolder"]
+        fn empty_folder(self: &MailService, account: f64, folder: f64);
+        /// The mail is out of the folder on this computer, or `kind` says why it is not. `undos`:
+        /// the actions that have no undo any more, for their mail is gone, as JSON.
+        #[qsignal]
+        #[cxx_name = "folderEmptied"]
+        fn folder_emptied(
+            self: Pin<&mut MailService>,
+            folder: f64,
+            emails: f64,
+            kind: QString,
+            reason: QString,
+            undos: QString,
+        );
+        /// What the server has in a Folder inside Trash, with the Folders in it. The answer is
+        /// `folderContents` with the same `ask`. Hyperbox keeps what the last answer counted.
+        #[qinvokable]
+        #[cxx_name = "askFolderContents"]
+        fn ask_folder_contents(self: &MailService, ask: i32, account: f64, folder: f64);
+        /// The numbers, `folders` with the Folder itself, or -1 with why not
+        /// (`large_changes::why_not`).
+        #[qsignal]
+        #[cxx_name = "folderContents"]
+        fn folder_contents(
+            self: Pin<&mut MailService>,
+            ask: i32,
+            folders: f64,
+            emails: f64,
+            kind: QString,
+            reason: QString,
+        );
+        /// Deletes for good what `folderContents` counted for this `ask`, and nothing else.
+        /// `largeChangesJson` shows how far the server is with the emails.
+        #[qinvokable]
+        #[cxx_name = "deleteFolderForever"]
+        fn delete_folder_forever(self: &MailService, ask: i32);
+        /// The Folder is out of the list, or `kind` and `reason` say why nothing changed. `undos` as
+        /// in `folderEmptied`.
+        #[qsignal]
+        #[cxx_name = "folderDeletedForever"]
+        fn folder_deleted_forever(
+            self: Pin<&mut MailService>,
+            ask: i32,
+            kind: QString,
+            reason: QString,
+            undos: QString,
+        );
+        /// A Folder is in the list again after `deleteFolderForever`, with what is left in it: JSON
+        /// `{ account, folder, name, provider, refused }`. `refused`: the server did not delete it.
+        /// Else something came into it, or it left Trash.
+        #[qsignal]
+        #[cxx_name = "folderStays"]
+        fn folder_stays(self: Pin<&mut MailService>, folder: QString);
+        /// Marks every email of the folders as read, also the ones that are not on this computer.
+        /// `folders`: `[[account, folder], …]` as JSON. They do not wait for each other, and there
+        /// is one answer. `largeChangesJson` shows how far the servers are.
+        #[qinvokable]
+        #[cxx_name = "readFolders"]
+        fn read_folders(self: &MailService, ask: i32, folders: &QString);
+        /// `folders` has each one in the same order: `{ account, folder, emails, kind, reason }`, with
+        /// `emails` -1 when nothing changed and why not. `undo` is the number for `undoAction`, 0
+        /// when all of it was read before.
+        #[qsignal]
+        #[cxx_name = "foldersRead"]
+        fn folders_read(self: Pin<&mut MailService>, ask: i32, folders: QString, undo: i32);
+        /// The server answered for each email of a change: JSON, as in `largeChangesJson`. Not for
+        /// one that the person undid.
+        #[qsignal]
+        #[cxx_name = "largeChangeEnded"]
+        fn large_change_ended(self: Pin<&mut MailService>, change: QString);
 
         /// Syncs every Account that is synced, offline or failed now, without the wait ("Check for
         /// new mail"): a person's refresh, with the IMAP full check (contract v14c).
@@ -108,13 +327,8 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "unarchiveThread"]
         fn unarchive_thread(self: &MailService, thread: f64);
-        /// Undo of the thread's last delete: each Message goes back to its own folders. A refusal
-        /// is a notice.
-        #[qinvokable]
-        #[cxx_name = "undoTrash"]
-        fn undo_trash(self: &MailService, thread: f64);
-        /// Undo of the action with this number (`threadsMoved`, `threadsMarked`), once: every Thread it changed. A
-        /// refusal is one notice, and the other Threads still come back.
+        /// Undo of the action with this number (`threadsLeft`, `threadsMoved`, `threadsMarked`,
+        /// `foldersRead`), once: every Thread it changed. A refusal is one notice, and the other Threads still come back.
         #[qinvokable]
         #[cxx_name = "undoAction"]
         fn undo_action(self: &MailService, number: i32);
@@ -434,24 +648,30 @@ pub mod qobject {
     impl cxx_qt::Threading for MailService {}
 }
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
-use hyperbox_core::contract::model::{Account, AccountId, FlagChanges, MessageId, ThreadId};
+use hyperbox_core::contract::model::{
+    Account, AccountId, FlagChanges, Folder, FolderId, MessageId, ThreadId,
+};
 use hyperbox_core::contract::store::Store;
 use hyperbox_core::contract::{Error, Result};
-use hyperbox_sync::{AccountState, Event, OutboxState};
-use serde_json::Value;
+use hyperbox_core::new_folder;
+use hyperbox_sync::{AccountState, Event, FolderChange, FolderContents, OutboxState};
+use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::mpsc;
 
-use crate::commands::{self, ThreadMark};
+use crate::commands::{self, ThreadMark, Undo};
+use crate::large_changes::{self, LargeChanges};
 use crate::menu_actions;
-use crate::service::{Service, SyncWindow, service};
+use crate::service::{Refused, Service, SyncWindow, service};
+use crate::thread_list_model::whole;
 use account_state::{Since, accounts_text, state_texts};
 
 pub struct MailServiceRust {
@@ -459,11 +679,21 @@ pub struct MailServiceRust {
     menu_requests: HashMap<ThreadId, u64>,
     /// The number of the last question for a selection. The work for an older one stops.
     selection_menu: Arc<AtomicI32>,
+    /// The last question of `askFolderContents`.
+    contents: Arc<Mutex<Question>>,
     accounts_json: QString,
     now_ms: f64,
     status: QString,
     offline_json: QString,
     account_states_json: QString,
+    large_changes_json: QString,
+}
+
+#[derive(Default)]
+struct Question {
+    ask: i32,
+    /// What the server answered.
+    found: Option<(AccountId, FolderContents)>,
 }
 
 impl Default for MailServiceRust {
@@ -475,11 +705,13 @@ impl Default for MailServiceRust {
             menu_sequence: 0,
             menu_requests: HashMap::new(),
             selection_menu: Arc::default(),
+            contents: Arc::default(),
             accounts_json: QString::from(accounts_text(s).as_str()),
             now_ms: s.now.map_or(0.0, |t| t as f64 * 1000.0),
             status: QString::from(status),
             offline_json: QString::from("[]"),
             account_states_json: QString::from(states.as_str()),
+            large_changes_json: QString::from("[]"),
         }
     }
 }
@@ -488,6 +720,61 @@ pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
+}
+
+type Qt = cxx_qt::CxxQtThread<qobject::MailService>;
+
+fn notice_failure(qt: &Qt, error: &Error) -> std::result::Result<(), cxx_qt::ThreadingQueueError> {
+    let text = format!("Could not apply a change: {error}");
+    qt.queue(move |service| service.notice(QString::from(text.as_str())))
+}
+
+fn notice_delete_refused(
+    qt: &Qt,
+    error: &Error,
+) -> std::result::Result<(), cxx_qt::ThreadingQueueError> {
+    let text = delete_refused(error);
+    qt.queue(move |service| service.notice(QString::from(text.as_str())))
+}
+
+/// How long a refused change has to give the Threads back their Folders.
+const GIVEN_BACK: Duration = Duration::from_secs(2);
+
+/// Says which filings in the Account the server refused. The engine says first that a change
+/// failed, and gives the Threads their Folders back after that. `false`: no filing went back, so
+/// another change failed.
+async fn tell_refused(qt: &Qt, account: AccountId) -> bool {
+    let s = service();
+    let mut events = s.engine.events();
+    let end = tokio::time::Instant::now() + GIVEN_BACK;
+    let mut told = false;
+    loop {
+        let refused = s.undo_log.refused(&s.engine, account).await;
+        for Refused { filing, threads } in refused.unwrap_or_default() {
+            told = true;
+            let provider = s.account(account);
+            let provider = provider.as_ref().map_or("", menu_actions::provider);
+            let text = json!({
+                "threads": threads, "account": account, "folder": filing.folder,
+                "name": filing.name, "added": filing.added, "provider": provider,
+            })
+            .to_string();
+            let _ = qt.queue(move |service| service.filing_refused(QString::from(text.as_str())));
+        }
+        let changed = async {
+            loop {
+                match events.recv().await {
+                    Ok(Event::ThreadsChanged { account: a, .. }) if a == account => return,
+                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => std::future::pending().await,
+                }
+            }
+        };
+        if tokio::time::timeout_at(end, changed).await.is_err() {
+            break;
+        }
+    }
+    told
 }
 
 impl cxx_qt::Initialize for qobject::MailService {
@@ -501,11 +788,19 @@ impl cxx_qt::Initialize for qobject::MailService {
         s.spawn(async move {
             let mut since = Since::default();
             let mut syncing = false;
+            let mut large = LargeChanges::default();
+            // The Accounts with a `tell_refused` on its way.
+            let telling: Arc<Mutex<HashSet<AccountId>>> = Arc::default();
+            let (told, mut heard) = mpsc::unbounded_channel();
             loop {
                 let event = tokio::select! {
                     changed = accounts.changed() => {
                         if changed.is_err() { return; }
                         None
+                    }
+                    Some(account) = heard.recv() => {
+                        large.told(account);
+                        continue;
                     }
                     event = events.recv() => match event {
                         Ok(event) => Some(event),
@@ -514,14 +809,150 @@ impl cxx_qt::Initialize for qobject::MailService {
                     },
                 };
                 let membership_changed = event.is_none();
-                let sent = match event {
-                    Some(Event::ActionFailed { error, .. }) => {
-                        let text = format!("Could not apply a change: {error}");
-                        qt.queue(move |service| service.notice(QString::from(text.as_str())))
+                // The start, a missed event, or an Account that went with its changes.
+                if membership_changed {
+                    match s.engine.large_changes().await {
+                        Ok(changes) => large.read(changes),
+                        Err(e) => log::warn!("the changes of whole folders: {e}"),
                     }
-                    Some(Event::DeleteRefused { error, .. }) => {
-                        let text = delete_refused(&error);
-                        qt.queue(move |service| service.notice(QString::from(text.as_str())))
+                    let json = large.json();
+                    if qt
+                        .queue(move |service| service.set_large_changes(json))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                let sent = match event {
+                    Some(Event::ActionFailed { account, error }) => {
+                        let error = large.failed(account, error);
+                        if !s.undo_log.files(account) {
+                            error.map_or(Ok(()), |e| notice_failure(&qt, &e))
+                        } else {
+                            if telling.lock().is_ok_and(|mut on| on.insert(account)) {
+                                let (qt, telling) = (qt.clone(), telling.clone());
+                                let told = told.clone();
+                                s.spawn(async move {
+                                    if tell_refused(&qt, account).await {
+                                        let _ = told.send(account);
+                                    } else if let Some(error) = error {
+                                        let _ = notice_failure(&qt, &error);
+                                    }
+                                    let _ = telling.lock().map(|mut on| on.remove(&account));
+                                });
+                            }
+                            Ok(())
+                        }
+                    }
+                    Some(Event::DeleteRefused { account, error }) => {
+                        match large.refused(account, error) {
+                            Some(error) => notice_delete_refused(&qt, &error),
+                            None => Ok(()),
+                        }
+                    }
+                    Some(Event::LargeChange(change)) => {
+                        large.set(change);
+                        let untold = change.ended.then(|| large.untold(&change)).flatten();
+                        let json = large.json();
+                        let ended = (change.ended && !s.undo_log.undid(change.id))
+                            .then(|| large_changes::facts(&change).to_string());
+                        let sent = qt.queue(move |mut service| {
+                            service.as_mut().set_large_changes(json);
+                            if let Some(ended) = ended {
+                                service.large_change_ended(QString::from(ended.as_str()));
+                            }
+                        });
+                        match untold {
+                            Some(error) if change.change == FolderChange::DeleteForever => {
+                                notice_delete_refused(&qt, &error)
+                            }
+                            Some(error) => notice_failure(&qt, &error),
+                            None => sent,
+                        }
+                    }
+                    Some(Event::FolderRefused {
+                        account,
+                        folder,
+                        name,
+                        hidden,
+                    }) => {
+                        let provider = s.account(account);
+                        let provider = provider.as_ref().map_or("", menu_actions::provider);
+                        let text = json!({
+                            "account": account, "folder": folder, "name": name, "hidden": hidden,
+                            "provider": provider,
+                        })
+                        .to_string();
+                        qt.queue(move |service| {
+                            service.folder_refused(QString::from(text.as_str()))
+                        })
+                    }
+                    Some(Event::FolderMoveRefused {
+                        account,
+                        folder,
+                        name,
+                        parent,
+                    }) => {
+                        let provider = s.account(account);
+                        let provider = provider.as_ref().map_or("", menu_actions::provider);
+                        let text = json!({
+                            "account": account, "folder": folder, "name": name,
+                            "parent": parent.map_or(-1, |p| p.0), "provider": provider,
+                        })
+                        .to_string();
+                        qt.queue(move |service| {
+                            service.folder_move_refused(QString::from(text.as_str()))
+                        })
+                    }
+                    Some(Event::FolderDeleteRefused {
+                        account,
+                        folder,
+                        name,
+                    }) => {
+                        let provider = s.account(account);
+                        let provider = provider.as_ref().map_or("", menu_actions::provider);
+                        let text = json!({
+                            "account": account, "folder": folder, "name": name,
+                            "provider": provider,
+                        })
+                        .to_string();
+                        qt.queue(move |service| {
+                            service.folder_delete_refused(QString::from(text.as_str()))
+                        })
+                    }
+                    Some(Event::FolderStays {
+                        account,
+                        folder,
+                        name,
+                        refused,
+                    }) => {
+                        let provider = s.account(account);
+                        let provider = provider.as_ref().map_or("", menu_actions::provider);
+                        let text = json!({
+                            "account": account, "folder": folder, "name": name,
+                            "provider": provider, "refused": refused,
+                        })
+                        .to_string();
+                        qt.queue(move |service| service.folder_stays(QString::from(text.as_str())))
+                    }
+                    Some(Event::FolderStaysInTrash {
+                        account,
+                        folder,
+                        name,
+                        parent,
+                        taken,
+                    }) => {
+                        let provider = s.account(account);
+                        let provider = provider.as_ref().map_or("", menu_actions::provider);
+                        let text = json!({
+                            "account": account, "folder": folder, "name": name,
+                            "parent": parent.map_or(-1, |p| p.0), "taken": taken,
+                            "provider": provider,
+                        })
+                        .to_string();
+                        qt.queue(move |service| {
+                            service.folder_stays_in_trash(QString::from(text.as_str()))
+                        })
                     }
                     // Refresh on changes to either the configured accounts or their sync states.
                     // A sent Message can have switched its Account to Graph (no event says so).
@@ -581,6 +1012,15 @@ fn thread_ids(json: &str) -> Result<Vec<ThreadId>> {
     serde_json::from_str(json).map_err(|e| Error::Invalid(format!("threads: {e}")))
 }
 
+/// What the menus need to know about the Folders of each Account.
+async fn known_folders(s: &Service) -> Result<menu_actions::Known> {
+    let accounts = s.accounts().iter().map(|a| a.id).collect();
+    Ok(menu_actions::Known {
+        unopened: s.engine.unopened(),
+        deleted: s.engine.folders_being_deleted(accounts).await?,
+    })
+}
+
 /// Takes the facts of many Threads (`threads`: their ids as JSON) into what `new` makes, in
 /// slices, so that the reader gets the store between them. `None` when it is not `wanted` any
 /// more.
@@ -626,6 +1066,61 @@ fn delete_refused(error: &Error) -> String {
         .to_owned()
 }
 
+/// A number of emails for QML, or -1 with why not.
+fn emails_answer(emails: Result<usize>) -> (f64, QString, QString) {
+    match emails {
+        Ok(emails) => (emails as f64, QString::default(), QString::default()),
+        Err(e) => {
+            log::info!("a folder was not emptied: {e}");
+            let (kind, reason) = large_changes::why_not(e);
+            (-1.0, QString::from(kind), QString::from(&reason))
+        }
+    }
+}
+
+/// Why a Folder was not created, changed or deleted, as `folderCreated` says it.
+fn not_done(error: Error) -> (&'static str, String) {
+    match error {
+        Error::Offline(_) => ("offline", String::new()),
+        Error::Auth(_) => ("signIn", String::new()),
+        Error::NotFound(_) => ("gone", String::new()),
+        Error::Rejected(reason) if reason == new_folder::EXISTS => ("exists", String::new()),
+        Error::Rejected(reason) | Error::Invalid(reason) => ("refused", reason),
+        _ => ("later", String::new()),
+    }
+}
+
+/// The words of `folderDeleted` and `folderRestored`: what was done, the kind and the reason.
+fn json_answer(answer: Result<impl serde::Serialize>) -> (QString, QString, QString) {
+    match answer {
+        Ok(done) => {
+            let done = json!(done).to_string();
+            (QString::from(&done), QString::default(), QString::default())
+        }
+        Err(e) => {
+            log::info!("a folder was not deleted or restored: {e}");
+            let (kind, reason) = not_done(e);
+            (
+                QString::default(),
+                QString::from(kind),
+                QString::from(&reason),
+            )
+        }
+    }
+}
+
+/// The words of `folderCreated` and `folderRenamed`: the Folder, the kind and the reason.
+fn folder_answer(answer: Result<Folder>) -> (f64, QString, QString) {
+    match answer {
+        Ok(folder) => (folder.id.0 as f64, QString::default(), QString::default()),
+        Err(e) => {
+            log::info!("a folder was not created or renamed: {e}");
+            let (kind, reason) = not_done(e);
+            (-1.0, QString::from(kind), QString::from(&reason))
+        }
+    }
+}
+
 impl qobject::MailService {
     fn set_offline(mut self: Pin<&mut Self>, json: String) {
         let json = QString::from(json.as_str());
@@ -648,6 +1143,14 @@ impl qobject::MailService {
         if self.account_states_json != json {
             self.as_mut().rust_mut().account_states_json = json;
             self.account_states_json_changed();
+        }
+    }
+
+    fn set_large_changes(mut self: Pin<&mut Self>, json: String) {
+        let json = QString::from(json.as_str());
+        if self.large_changes_json != json {
+            self.as_mut().rust_mut().large_changes_json = json;
+            self.large_changes_json_changed();
         }
     }
 
@@ -717,6 +1220,211 @@ impl qobject::MailService {
         });
     }
 
+    fn hide_folders(&self, account: f64, folders: &QString, hidden: bool) {
+        let (account, folders) = (AccountId(account as i64), folders.to_string());
+        self.change(async move {
+            let folders: Vec<FolderId> = serde_json::from_str(&folders)
+                .map_err(|e| Error::Invalid(format!("folders: {e}")))?;
+            let engine = &service().engine;
+            engine.set_hidden(account, folders, hidden).await.map(drop)
+        });
+    }
+
+    fn create_folder(&self, ask: i32, account: f64, parent: f64, name: &QString) {
+        let (account, name) = (AccountId(account as i64), name.to_string());
+        let parent = (parent >= 0.0).then_some(FolderId(parent as i64));
+        let qt = self.qt_thread();
+        service().spawn(async move {
+            let made = service().engine.create_folder(account, parent, &name).await;
+            let (folder, kind, reason) = folder_answer(made);
+            let _ = qt.queue(move |service| service.folder_created(ask, folder, kind, reason));
+        });
+    }
+
+    fn move_folder(&self, ask: i32, account: f64, folder: f64, parent: f64) {
+        let (account, folder) = (AccountId(account as i64), FolderId(folder as i64));
+        let parent = (parent >= 0.0).then_some(FolderId(parent as i64));
+        let qt = self.qt_thread();
+        service().spawn(async move {
+            let moved = service().engine.move_folder(account, folder, parent).await;
+            let (old, kind, reason) = match moved {
+                Ok(old) => (old.map_or(-1.0, |p| p.0 as f64), "", String::new()),
+                Err(e) => {
+                    log::info!("a folder was not moved: {e}");
+                    let (kind, reason) = not_done(e);
+                    (-1.0, kind, reason)
+                }
+            };
+            let (kind, reason) = (QString::from(kind), QString::from(&reason));
+            let _ = qt.queue(move |service| service.folder_moved(ask, old, kind, reason));
+        });
+    }
+
+    fn delete_folder(&self, ask: i32, account: f64, folder: f64) {
+        let (account, folder) = (AccountId(account as i64), FolderId(folder as i64));
+        let qt = self.qt_thread();
+        service().spawn(async move {
+            let deleted = service().engine.delete_folder(account, folder).await;
+            let (deleted, kind, reason) = json_answer(deleted);
+            let _ = qt.queue(move |service| service.folder_deleted(ask, deleted, kind, reason));
+        });
+    }
+
+    fn restore_folder(&self, ask: i32, account: f64, deleted: &QString) {
+        let account = AccountId(account as i64);
+        let deleted = serde_json::from_str(&deleted.to_string());
+        let qt = self.qt_thread();
+        service().spawn(async move {
+            let restored = match deleted {
+                Ok(deleted) => service().engine.restore_folder(account, &deleted).await,
+                Err(e) => Err(Error::Invalid(e.to_string())),
+            };
+            let (ids, kind, reason) = json_answer(restored);
+            let _ = qt.queue(move |service| service.folder_restored(ask, ids, kind, reason));
+        });
+    }
+
+    fn end_folder_undo(&self, account: f64, deleted: &QString) {
+        let account = AccountId(account as i64);
+        let Ok(deleted) = serde_json::from_str(&deleted.to_string()) else {
+            return log::warn!("the undo of no deleted folder ended");
+        };
+        service().spawn(async move {
+            // The engine also ends it by itself, later.
+            if let Err(e) = service().engine.end_folder_undo(account, &deleted).await {
+                log::warn!("the undo of a deleted folder did not end: {e}");
+            }
+        });
+    }
+
+    fn rename_folder(&self, ask: i32, account: f64, folder: f64, name: &QString) {
+        let (account, name) = (AccountId(account as i64), name.to_string());
+        let folder = FolderId(folder as i64);
+        let qt = self.qt_thread();
+        service().spawn(async move {
+            let engine = &service().engine;
+            let renamed = engine.rename_folder(account, folder, &name).await;
+            let (folder, kind, reason) = folder_answer(renamed);
+            let _ = qt.queue(move |service| service.folder_renamed(ask, folder, kind, reason));
+        });
+    }
+
+    fn count_emails(&self, ask: i32, account: f64, folder: f64) {
+        let (account, folder) = (AccountId(account as i64), FolderId(folder as i64));
+        let qt = self.qt_thread();
+        service().spawn(async move {
+            let counted = service().engine.count_deletable(account, folder).await;
+            let (emails, kind, reason) = emails_answer(counted);
+            let _ = qt.queue(move |service| service.emails_counted(ask, emails, kind, reason));
+        });
+    }
+
+    fn empty_folder(&self, account: f64, folder: f64) {
+        let (account, folder) = (AccountId(account as i64), FolderId(folder as i64));
+        let qt = self.qt_thread();
+        service().spawn(async move {
+            let s = service();
+            let all = FolderChange::DeleteForever;
+            let emptied = s.engine.change_folder(account, folder, false, all).await;
+            let undos = match &emptied {
+                Ok(_) => s.undo_log.forget_gone(&s.engine).await,
+                Err(_) => Ok(Vec::new()),
+            };
+            let undos = undos.unwrap_or_else(|e| {
+                log::warn!("the undo of mail that is gone: {e}");
+                Vec::new()
+            });
+            let undos = QString::from(&json!(undos).to_string());
+            let (emails, kind, reason) = emails_answer(emptied.map(|done| done.emails));
+            let _ = qt.queue(move |service| {
+                service.folder_emptied(folder.0 as f64, emails, kind, reason, undos);
+            });
+        });
+    }
+
+    fn ask_folder_contents(&self, ask: i32, account: f64, folder: f64) {
+        let (account, folder) = (AccountId(account as i64), FolderId(folder as i64));
+        let (qt, question) = (self.qt_thread(), Arc::clone(&self.contents));
+        *question.lock().unwrap() = Question { ask, found: None };
+        service().spawn(async move {
+            let found = service().engine.folder_contents(account, folder).await;
+            let (folders, emails, kind, reason) = match found {
+                Ok(contents) => {
+                    let numbers = (contents.folders as f64, contents.emails as f64);
+                    let mut last = question.lock().unwrap();
+                    if last.ask == ask {
+                        last.found = Some((account, contents));
+                    }
+                    (numbers.0, numbers.1, "", String::new())
+                }
+                Err(e) => {
+                    log::info!("the emails of a folder were not counted: {e}");
+                    let (kind, reason) = large_changes::why_not(e);
+                    (-1.0, -1.0, kind, reason)
+                }
+            };
+            let (kind, reason) = (QString::from(kind), QString::from(&reason));
+            let _ = qt.queue(move |service| {
+                service.folder_contents(ask, folders, emails, kind, reason);
+            });
+        });
+    }
+
+    fn delete_folder_forever(&self, ask: i32) {
+        let counted = {
+            let mut last = self.contents.lock().unwrap();
+            last.found.take().filter(|_| last.ask == ask)
+        };
+        let qt = self.qt_thread();
+        service().spawn_change(async move {
+            let s = service();
+            let deleted = match counted {
+                Some((account, contents)) => {
+                    s.engine.delete_folder_forever(account, &contents).await
+                }
+                None => Err(Error::Invalid("The folder was not counted.".into())),
+            };
+            let undos = match &deleted {
+                Ok(()) => s.undo_log.forget_gone(&s.engine).await,
+                Err(_) => Ok(Vec::new()),
+            };
+            let undos = undos.unwrap_or_else(|e| {
+                log::warn!("the undo of mail that is gone: {e}");
+                Vec::new()
+            });
+            let (kind, reason) = match deleted {
+                Ok(()) => ("", String::new()),
+                Err(e) => {
+                    log::info!("a folder was not deleted forever: {e}");
+                    large_changes::why_not(e)
+                }
+            };
+            let (kind, reason) = (QString::from(kind), QString::from(&reason));
+            let undos = QString::from(&json!(undos).to_string());
+            let _ = qt.queue(move |service| {
+                service.folder_deleted_forever(ask, kind, reason, undos);
+            });
+        });
+    }
+
+    fn read_folders(&self, ask: i32, folders: &QString) {
+        let folders: Vec<(AccountId, FolderId)> =
+            serde_json::from_str(&folders.to_string()).unwrap_or_default();
+        let qt = self.qt_thread();
+        service().spawn_change(async move {
+            let s = service();
+            let done = commands::read_folders(&s.engine, folders.clone()).await;
+            let steps = done.iter().flatten().filter_map(|changed| changed.undo);
+            let steps = steps.map(Undo::from).collect();
+            let undo = s.undo_log.keep(&s.engine, steps, None).await;
+            let answers = (folders.into_iter().zip(done)).map(|((account, folder), done)| {
+                whole::answer(account, folder, done.map(|done| done.emails))
+            });
+            let answers = QString::from(&Value::Array(answers.collect()).to_string());
+            let _ = qt.queue(move |service| service.folders_read(ask, answers, undo));
+        });
+    }
+
     fn mark_threads(&self, threads: &QString, mark: &QString) {
         let (threads, name) = (threads.to_string(), mark.to_string());
         let qt = self.qt_thread();
@@ -728,7 +1436,7 @@ impl qobject::MailService {
             let marked = commands::mark_threads(&s.engine, threads, mark).await?;
             // One Thread changes without a word, as with its own button.
             if marked.changed > 1 {
-                let undo = s.undo_log.keep(marked.undo);
+                let undo = s.undo_log.keep(&s.engine, marked.undo, None).await;
                 let changed = i32::try_from(marked.changed).unwrap_or(i32::MAX);
                 let _ = qt.queue(move |service| {
                     service.threads_marked(QString::from(name.as_str()), changed, undo);
@@ -745,12 +1453,11 @@ impl qobject::MailService {
         let qt = self.qt_thread();
         service().spawn(async move {
             let wanted = || latest.load(Ordering::Relaxed) == number;
-            let read = read_threads(
-                &threads,
-                menu_actions::Selection::new,
-                |all, store, id| all.add(store, id),
-                wanted,
-            );
+            let read = async {
+                let known = known_folders(service()).await?;
+                let new = |accounts| menu_actions::Selection::new(accounts, known);
+                read_threads(&threads, new, |all, store, id| all.add(store, id), wanted).await
+            };
             let (facts, rows, error) = match read.await {
                 Ok(None) => return,
                 Ok(Some(all)) => {
@@ -805,10 +1512,12 @@ impl qobject::MailService {
         let s = service();
         let qt = self.qt_thread();
         s.spawn(async move {
-            let accounts = s.accounts();
-            let result = s
-                .read(move |store| menu_actions::context(store, id, &accounts))
-                .await;
+            let result = async {
+                let (accounts, known) = (s.accounts(), known_folders(s).await?);
+                s.read(move |store| menu_actions::context(store, id, &accounts, &known))
+                    .await
+            }
+            .await;
             let _ = qt.queue(move |mut service| {
                 if service.menu_requests.get(&id) != Some(&sequence) {
                     return;
@@ -831,12 +1540,6 @@ impl qobject::MailService {
     fn unarchive_thread(&self, thread: f64) {
         self.run(thread, |s, id| async move {
             commands::unarchive(&s.engine, id).await.map(drop)
-        });
-    }
-
-    fn undo_trash(&self, thread: f64) {
-        self.run(thread, |s, id| async move {
-            s.trashed.undo(&s.engine, id).await
         });
     }
 
@@ -1203,6 +1906,27 @@ impl qobject::MailService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_that_was_not_created_says_what_to_do() {
+        let of = |error| not_done(error).0;
+        assert_eq!(of(Error::Offline("x".into())), "offline");
+        assert_eq!(of(Error::Auth("x".into())), "signIn");
+        assert_eq!(of(Error::NotFound("x".into())), "gone");
+        assert_eq!(of(Error::Rejected(new_folder::EXISTS.into())), "exists");
+        assert_eq!(
+            not_done(Error::Rejected("Too many folders.".into())),
+            ("refused", "Too many folders.".to_owned())
+        );
+        // Only a try again helps, and the words of the server do not.
+        assert_eq!(
+            not_done(Error::Server {
+                message: "500".into(),
+                retry_after: None
+            }),
+            ("later", String::new())
+        );
+    }
 
     #[test]
     fn a_refused_permanent_delete_says_why_in_a_sentence() {

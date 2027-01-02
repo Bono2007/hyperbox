@@ -2,6 +2,7 @@
 
 pub mod answer_log;
 pub mod archive;
+pub mod bins;
 pub mod contract;
 pub mod debug_fetch;
 pub mod demo;
@@ -11,6 +12,7 @@ pub mod gmail_search;
 pub mod groups;
 pub mod ipc;
 pub mod mail;
+pub mod new_folder;
 pub mod private_fs;
 pub mod profile;
 

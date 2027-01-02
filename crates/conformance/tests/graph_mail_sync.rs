@@ -565,6 +565,133 @@ fn folders_after(changes: &[Change], id: &str) -> Option<Vec<String>> {
     })
 }
 
+fn moved(id: &str, from: &str, to: &str) -> Action {
+    Action::Move {
+        remote_id: id.into(),
+        add: vec![to.into()],
+        remove: vec![from.into()],
+    }
+}
+
+/// The sync after a large move of this computer does not look at each message that left.
+#[tokio::test]
+async fn a_message_that_this_computer_moved_needs_no_look() {
+    let fake = FakeGraphMail::start().await;
+    seed(&fake, INBOX, "in", 4);
+    let mail = source(&fake);
+    let (_, cursor) = drain(&mail, None, 10).await;
+    mail.apply(&moved("in00", INBOX, PROJECTS)).await.unwrap();
+    mail.apply(&moved("in01", INBOX, CLIENTS)).await.unwrap();
+    let trash = Action::Trash {
+        remote_id: "in02".into(),
+    };
+    mail.apply(&trash).await.unwrap();
+    fake.take_seen();
+
+    let (changes, cursor) = drain(&mail, Some(&cursor), 10).await;
+    for (id, to) in [("in00", PROJECTS), ("in01", CLIENTS), ("in02", TRASH)] {
+        assert_eq!(folders_after(&changes, id), Some(vec![to.to_owned()]));
+    }
+    let looks = |fake: &FakeGraphMail| {
+        let seen = fake.take_seen();
+        let looks = seen.iter().filter(|s| s.path.contains("/me/messages/"));
+        looks.count()
+    };
+    assert_eq!(looks(&fake), 0);
+
+    // The next time it leaves the same folder, another device did it.
+    let mut cursor = cursor;
+    for place in [INBOX, CLIENTS] {
+        fake.move_to("in00", place);
+        let (changes, next) = drain(&mail, Some(&cursor), 10).await;
+        assert_eq!(
+            folders_after(&changes, "in00"),
+            Some(vec![place.to_owned()])
+        );
+        assert_eq!(looks(&fake), 1, "{place}");
+        cursor = next;
+    }
+}
+
+/// What another device does after the move of this computer wins, whatever page was read before or
+/// between the two.
+#[tokio::test]
+async fn a_newer_move_of_another_device_wins() {
+    let mut runs = tokio::task::JoinSet::new();
+    for (from, to) in [(INBOX, PROJECTS), (PROJECTS, INBOX)] {
+        for third in [from, CLIENTS] {
+            for (own, other) in (0..4).flat_map(|own| (0..4).map(move |other| (own, other))) {
+                runs.spawn(newer_move(from, to, third, own, other));
+            }
+        }
+    }
+    runs.join_all().await;
+}
+
+/// `own` pages come before the move of this computer, `other` ones before the next move.
+async fn newer_move(
+    from: &'static str,
+    to: &'static str,
+    third: &'static str,
+    own: usize,
+    other: usize,
+) {
+    let fake = FakeGraphMail::start().await;
+    fake.deliver(from, "m1", "Moved", "2026-11-20T09:00:00Z");
+    let mail = source(&fake);
+    let (_, mut cursor) = drain(&mail, None, 10).await;
+    // Each folder has a page to give.
+    for folder in [INBOX, PROJECTS, CLIENTS] {
+        fake.deliver(folder, folder, "New", "2026-11-20T10:00:00Z");
+    }
+    let mut changes = Vec::new();
+    for turn in 0..=own + other {
+        if turn == own {
+            mail.apply(&moved("m1", from, to)).await.unwrap();
+        }
+        if turn < own + other {
+            let page = mail.sync(Some(&cursor), 10).await.unwrap();
+            changes.extend(page.changes);
+            cursor = page.cursor;
+        }
+    }
+    fake.move_to("m1", third);
+    for _ in 0..2 {
+        let (rest, next) = drain(&mail, Some(&cursor), 10).await;
+        changes.extend(rest);
+        cursor = next;
+    }
+    assert_eq!(
+        folders_after(&changes, "m1"),
+        Some(vec![third.to_owned()]),
+        "{from} to {to} after {own} pages, then {third} after {other}: {changes:?}"
+    );
+}
+
+/// Another device took the message on at once, and the folder in between never says so.
+#[tokio::test]
+async fn the_folder_that_gave_a_message_last_is_asked_not_the_own_move() {
+    let fake = FakeGraphMail::start().await;
+    fake.deliver(INBOX, "m1", "Moved", "2026-11-20T09:00:00Z");
+    let mail = source(&fake);
+    let (_, cursor) = drain(&mail, None, 10).await;
+    fake.state().silent = Some(PROJECTS);
+    fake.deliver(INBOX, "m2", "New", "2026-11-20T10:00:00Z");
+    let inbox = mail.sync(Some(&cursor), 10).await.unwrap();
+    assert_eq!(ids(&inbox.changes), ["m2"]);
+    mail.apply(&moved("m1", INBOX, PROJECTS)).await.unwrap();
+    fake.move_to("m1", CLIENTS);
+    let mut cursor = inbox.cursor;
+    for _ in 0..2 {
+        let (changes, next) = drain(&mail, Some(&cursor), 10).await;
+        assert_eq!(
+            folders_after(&changes, "m1"),
+            Some(vec![CLIENTS.to_owned()])
+        );
+        cursor = next;
+    }
+}
+
 /// Graph can refuse a message that left a folder (403 `ErrorAccessDenied`) for good. The message
 /// leaves that folder and is not deleted, and the round goes on: an error would give the same
 /// page for ever.

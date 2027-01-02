@@ -110,7 +110,7 @@ Item {
         timeout: 4000
         steps: [
             { what: "the Unified Inbox with three accounts", until: () => shell.nav.accounts.length === 3 && shell.threads.threadCount === 16,
-              then: () => shell.go(test.gmail.id, "inbox") },
+              then: () => shell.goAccount(shell.nav.accounts.findIndex(a => a.id === test.gmail.id)) },
             { what: "Gmail's Inbox", until: () => shell.scope === test.gmail.id && test.inbox() && test.folder(test.travel) !== null,
               then: () => pane.search.text = "the" },
             { what: "a word of four threads", until: () => test.searched(4), then: () => {

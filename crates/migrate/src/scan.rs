@@ -97,7 +97,7 @@ fn tidy(account: &mut FoundAccount) {
     account.display_name = account
         .display_name
         .take()
-        .map(|name| name.trim().to_owned())
+        .map(|name| hyperbox_mime::decode_encoded_words(&name).trim().to_owned())
         .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case(address));
 }
 

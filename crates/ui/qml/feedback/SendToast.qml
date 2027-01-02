@@ -43,7 +43,7 @@ Toast {
     escDismisses: !sendRecord
     lifetime: sendRecord ? countdownWindow
         : error ? Theme.timing.durationToastErrorLife
-        : countdown ? countdownTime : Theme.timing.durationToastLife
+        : countdown ? countdownTime : messageTime
     announce: qsTr("Sending. Undo is available for %1 seconds.").arg(secondsLeft)
     spoken: counting || countdown ? announce : message
 

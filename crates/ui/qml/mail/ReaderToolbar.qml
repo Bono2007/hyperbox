@@ -165,7 +165,7 @@ T.ToolBar {
                 visible: root.threadActions && !root.labels
                 size: "sm"
                 icon.name: "move"
-                text: qsTr("Move to folder")
+                text: qsTr("Move to folder…")
                 kbd: Keymap.hint("mail.move")
                 onClicked: root.moveClicked()
             }

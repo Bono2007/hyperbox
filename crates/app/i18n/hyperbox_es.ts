@@ -17,31 +17,31 @@
     </message>
     <message>
         <source>Photo</source>
-        <translation type="unfinished"></translation>
+        <translation>Foto</translation>
     </message>
     <message>
         <source>Choose image…</source>
-        <translation type="unfinished"></translation>
+        <translation>Elegir imagen…</translation>
     </message>
     <message>
         <source>Fetching photo…</source>
-        <translation type="unfinished"></translation>
+        <translation>Obteniendo la foto…</translation>
     </message>
     <message>
         <source>Fetch photo from Gravatar</source>
-        <translation type="unfinished"></translation>
+        <translation>Obtener foto de Gravatar</translation>
     </message>
     <message>
         <source>Remove photo</source>
-        <translation type="unfinished"></translation>
+        <translation>Quitar foto</translation>
     </message>
     <message>
         <source>Choose an account photo</source>
-        <translation type="unfinished"></translation>
+        <translation>Elige una foto para la cuenta</translation>
     </message>
     <message>
         <source>Images (*.png *.jpg *.jpeg *.webp)</source>
-        <translation type="unfinished"></translation>
+        <translation>Imágenes (*.png *.jpg *.jpeg *.webp)</translation>
     </message>
     <message>
         <source>Icon for %1</source>
@@ -107,15 +107,15 @@
     </message>
     <message>
         <source>Automatic · %1</source>
-        <translation type="unfinished"></translation>
+        <translation>Automática · %1</translation>
     </message>
     <message>
         <source>Automatic · None</source>
-        <translation type="unfinished"></translation>
+        <translation>Automática · Ninguna</translation>
     </message>
     <message>
         <source>%1 · Not on the server</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 · No está en el servidor</translation>
     </message>
     <message>
         <source>Enter a name.</source>
@@ -159,7 +159,7 @@
     </message>
     <message>
         <source>Shows in the rail and the sidebar, and in the mail list when the list shows icons or avatars. Fetching a photo sends a hash of your address to Gravatar.</source>
-        <translation type="unfinished"></translation>
+        <translation>Se muestra en el raíl y en la barra lateral, y en la lista de correo cuando la lista muestra iconos o avatares. Al obtener una foto, se envía a Gravatar un hash de tu dirección.</translation>
     </message>
     <message>
         <source>Show in Unified Inbox</source>
@@ -175,23 +175,23 @@
     </message>
     <message>
         <source>Archive folder</source>
-        <translation type="unfinished"></translation>
+        <translation>Carpeta de archivo</translation>
     </message>
     <message>
         <source>%1 is not on the server, so Archive is off. Choose another folder.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 no está en el servidor, así que Archivar está desactivado. Elige otra carpeta.</translation>
     </message>
     <message>
         <source>Hyperbox found no Archive folder, so Archive is off. Choose the folder Archive moves mail to.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox no encontró ninguna carpeta de archivo, así que Archivar está desactivado. Elige la carpeta a la que Archivar mueve el correo.</translation>
     </message>
     <message>
         <source>Archive moves mail to this folder. Automatic uses the archive folder that Hyperbox finds on the server.</source>
-        <translation type="unfinished"></translation>
+        <translation>Archivar mueve el correo a esta carpeta. Automática usa la carpeta de archivo que Hyperbox encuentra en el servidor.</translation>
     </message>
     <message>
         <source>Loading…</source>
-        <translation type="unfinished">Cargando…</translation>
+        <translation>Cargando…</translation>
     </message>
     <message>
         <source>Sign-in</source>
@@ -247,19 +247,19 @@
     </message>
     <message>
         <source>Fastmail account</source>
-        <translation type="unfinished"></translation>
+        <translation>Cuenta de Fastmail</translation>
     </message>
     <message>
         <source>Signed in with Fastmail.</source>
-        <translation type="unfinished"></translation>
+        <translation>Sesión iniciada con Fastmail.</translation>
     </message>
     <message>
         <source>Fastmail ended the sign-in. Mail, sending and calendar are paused until you sign in again.</source>
-        <translation type="unfinished"></translation>
+        <translation>Fastmail cerró la sesión. El correo, el envío y el calendario están en pausa hasta que vuelvas a iniciar sesión.</translation>
     </message>
     <message>
         <source>Fastmail ended the sign-in. Mail and sending are paused until you sign in again.</source>
-        <translation type="unfinished"></translation>
+        <translation>Fastmail cerró la sesión. El correo y el envío están en pausa hasta que vuelvas a iniciar sesión.</translation>
     </message>
     <message>
         <source>Signed in with Microsoft.</source>
@@ -347,7 +347,7 @@
     </message>
     <message>
         <source>%1 signed you in but did not let Hyperbox read mail. The usual cause: IMAP is off in Outlook settings.</source>
-        <translation>%1 inició tu sesión, pero no dejó que Hyperbox lea el correo. La causa habitual: IMAP está desactivado en la configuración de Outlook.</translation>
+        <translation>%1 inició tu sesión, pero no dejó que Hyperbox leyera el correo. La causa habitual: IMAP está desactivado en la configuración de Outlook.</translation>
     </message>
     <message>
         <source>Fastmail did not accept the app password. Mail, sending and calendar are paused.</source>
@@ -752,11 +752,11 @@
     </message>
     <message>
         <source>Avatar</source>
-        <translation type="unfinished"></translation>
+        <translation>Avatar</translation>
     </message>
     <message>
         <source>The account’s avatar by the time</source>
-        <translation type="unfinished"></translation>
+        <translation>El avatar de la cuenta junto a la hora</translation>
     </message>
     <message>
         <source>Mon</source>
@@ -1090,7 +1090,7 @@
     </message>
     <message>
         <source>No calendar found</source>
-        <translation>No se encontró calendario</translation>
+        <translation>No se encontró ningún calendario</translation>
     </message>
     <message>
         <source>%1 says its calendars are on another server. Hyperbox sends your password there only if you say yes.</source>
@@ -1098,7 +1098,7 @@
     </message>
     <message>
         <source>%1 did not let this app password open your calendars. Mail keeps working with it.</source>
-        <translation>%1 no dejó que esta contraseña de aplicación abra tus calendarios. El correo sigue funcionando con ella.</translation>
+        <translation>%1 no dejó que esta contraseña de aplicación abriera tus calendarios. El correo sigue funcionando con ella.</translation>
     </message>
     <message>
         <source>Hyperbox could not find a calendar for %1. If your provider has one, paste its calendar address. Your provider’s help pages list it, often as the CalDAV address.</source>
@@ -1250,27 +1250,27 @@
     </message>
     <message>
         <source>Fastmail</source>
-        <translation type="unfinished">Fastmail</translation>
+        <translation>Fastmail</translation>
     </message>
     <message>
         <source>Fastmail did not accept this app password. Your Fastmail password does not work here: make an app password in your Fastmail settings.</source>
-        <translation type="unfinished"></translation>
+        <translation>Fastmail no aceptó esta contraseña de aplicación. Tu contraseña de Fastmail no funciona aquí: crea una contraseña de aplicación en la configuración de Fastmail.</translation>
     </message>
     <message>
         <source>Apple did not accept this app-specific password. Your Apple Account password does not work here: make an app-specific password in your Apple Account.</source>
-        <translation type="unfinished"></translation>
+        <translation>Apple no aceptó esta contraseña específica de app. La contraseña de tu cuenta de Apple no funciona aquí: crea una contraseña específica de app en tu cuenta de Apple.</translation>
     </message>
     <message>
         <source>Yahoo did not accept this app password. Your Yahoo password does not work here: make an app password in your Yahoo account security settings.</source>
-        <translation type="unfinished"></translation>
+        <translation>Yahoo no aceptó esta contraseña de aplicación. Tu contraseña de Yahoo no funciona aquí: crea una contraseña de aplicación en la configuración de seguridad de tu cuenta de Yahoo.</translation>
     </message>
     <message>
         <source>Fastmail account found</source>
-        <translation type="unfinished"></translation>
+        <translation>Cuenta de Fastmail encontrada</translation>
     </message>
     <message>
         <source>Continue with Fastmail</source>
-        <translation type="unfinished"></translation>
+        <translation>Continuar con Fastmail</translation>
     </message>
     <message>
         <source>Trust and connect</source>
@@ -1318,7 +1318,7 @@
     </message>
     <message>
         <source>Sign in to Fastmail, then come back.</source>
-        <translation type="unfinished"></translation>
+        <translation>Inicia sesión en Fastmail y vuelve.</translation>
     </message>
     <message>
         <source>Sign in to Google, then come back.</source>
@@ -1338,35 +1338,35 @@
     </message>
     <message>
         <source>Checking your account</source>
-        <translation type="unfinished"></translation>
+        <translation>Comprobando tu cuenta</translation>
     </message>
     <message>
         <source>Fastmail signed you in. Hyperbox checks each part before it saves the account.</source>
-        <translation type="unfinished"></translation>
+        <translation>Fastmail inició tu sesión. Hyperbox comprueba cada parte antes de guardar la cuenta.</translation>
     </message>
     <message>
         <source>Fastmail did not accept Hyperbox</source>
-        <translation type="unfinished"></translation>
+        <translation>Fastmail no aceptó Hyperbox</translation>
     </message>
     <message>
         <source>Fastmail refused the browser sign-in for this device. Use an app password: it gives the same mail, sending and calendar.</source>
-        <translation type="unfinished"></translation>
+        <translation>Fastmail rechazó el inicio de sesión en el navegador para este dispositivo. Usa una contraseña de aplicación: da el mismo acceso al correo, al envío y al calendario.</translation>
     </message>
     <message>
         <source>Sign-in stopped</source>
-        <translation type="unfinished"></translation>
+        <translation>Inicio de sesión detenido</translation>
     </message>
     <message>
         <source>The browser sign-in did not finish, so Hyperbox saved nothing. Sign in again when you are ready.</source>
-        <translation type="unfinished"></translation>
+        <translation>El inicio de sesión en el navegador no terminó, así que Hyperbox no guardó nada. Vuelve a iniciar sesión cuando quieras.</translation>
     </message>
     <message>
         <source>You are offline</source>
-        <translation type="unfinished">Estás sin conexión</translation>
+        <translation>Estás sin conexión</translation>
     </message>
     <message>
         <source>Hyperbox could not reach Fastmail. Connect to the internet, then try again.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox no pudo conectar con Fastmail. Conéctate a internet y vuelve a intentarlo.</translation>
     </message>
     <message>
         <source>Google did not let Hyperbox sign in</source>
@@ -1506,7 +1506,7 @@
     </message>
     <message>
         <source>Fastmail signed you in as %1.</source>
-        <translation type="unfinished"></translation>
+        <translation>Fastmail inició tu sesión como %1.</translation>
     </message>
     <message>
         <source>Getting your mail</source>
@@ -1554,7 +1554,7 @@
     </message>
     <message>
         <source>Use an app password instead</source>
-        <translation type="unfinished"></translation>
+        <translation>Usar una contraseña de aplicación en su lugar</translation>
     </message>
     <message>
         <source>Use the Google sign-in</source>
@@ -1574,11 +1574,11 @@
     </message>
     <message>
         <source>Hyperbox collects anonymous usage data.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox recopila datos de uso anónimos.</translation>
     </message>
     <message>
         <source>See more</source>
-        <translation type="unfinished"></translation>
+        <translation>Ver más</translation>
     </message>
     <message>
         <source>Found %1</source>
@@ -1602,7 +1602,7 @@
     </message>
     <message>
         <source>Import a Hyperbox file</source>
-        <translation type="unfinished"></translation>
+        <translation>Importar un archivo de Hyperbox</translation>
     </message>
     <message>
         <source>Cancel</source>
@@ -1638,7 +1638,7 @@
     </message>
     <message>
         <source>Signed in as %1</source>
-        <translation type="unfinished"></translation>
+        <translation>Sesión iniciada como %1</translation>
     </message>
     <message>
         <source>Calendar</source>
@@ -1646,7 +1646,7 @@
     </message>
     <message>
         <source>Hyperbox could not read your calendars. Connect them later on the calendar page.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox no pudo leer tus calendarios. Conéctalos más tarde en la página del calendario.</translation>
     </message>
     <message>
         <source>1 calendar</source>
@@ -1962,7 +1962,7 @@
     </message>
     <message>
         <source>, then paste the 16&#xa0;letters&#xa0;below.</source>
-        <translation> y pega abajo las 16&#xa0;letras&#xa0;.</translation>
+        <translation> y pega abajo las 16&#xa0;letras.</translation>
     </message>
     <message>
         <source>App password</source>
@@ -2006,7 +2006,7 @@
     </message>
     <message>
         <source>Hyperbox found no Archive folder. Archive is off until you choose a folder in Settings › Accounts.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox no encontró ninguna carpeta de archivo. Archivar está desactivado hasta que elijas una carpeta en Ajustes › Cuentas.</translation>
     </message>
     <message>
         <source>Other ways to connect</source>
@@ -2424,11 +2424,11 @@
     </message>
     <message>
         <source>OpenCode</source>
-        <translation type="unfinished"></translation>
+        <translation>OpenCode</translation>
     </message>
     <message>
         <source>Antigravity</source>
-        <translation type="unfinished"></translation>
+        <translation>Antigravity</translation>
     </message>
     <message>
         <source>Name</source>
@@ -2768,83 +2768,83 @@
     </message>
     <message>
         <source>Hyperbox checks this command when you leave the field.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox comprueba este comando al salir del campo.</translation>
     </message>
     <message>
         <source>Checking…</source>
-        <translation type="unfinished">Comprobando…</translation>
+        <translation>Comprobando…</translation>
     </message>
     <message>
         <source>Hyperbox could not read this command. Check its quotes.</source>
-        <translation type="unfinished">Hyperbox no pudo leer este comando. Revisa las comillas.</translation>
+        <translation>Hyperbox no pudo leer este comando. Revisa las comillas.</translation>
     </message>
     <message>
         <source>There is no program %1. Correct the command, or clear the field.</source>
-        <translation type="unfinished"></translation>
+        <translation>No existe el programa %1. Corrige el comando o vacía el campo.</translation>
     </message>
     <message>
         <source>%1 is not in the usual folders. Set its command if it is somewhere else.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 no está en las carpetas habituales. Define su comando si está en otro sitio.</translation>
     </message>
     <message>
         <source>Found at %1</source>
-        <translation type="unfinished"></translation>
+        <translation>Encontrado en %1</translation>
     </message>
     <message>
         <source>This command does not answer as %1. Correct it, or clear the field.</source>
-        <translation type="unfinished"></translation>
+        <translation>Este comando no responde como %1. Corrígelo o vacía el campo.</translation>
     </message>
     <message>
         <source>%1 %2 works with this command.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 %2 funciona con este comando.</translation>
     </message>
     <message>
         <source>Hyperbox saves it as plain text in its settings file.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox lo guarda como texto sin formato en su archivo de ajustes.</translation>
     </message>
     <message>
         <source>Choose the tool that you use.</source>
-        <translation type="unfinished"></translation>
+        <translation>Elige la herramienta que usas.</translation>
     </message>
     <message>
         <source>Hyperbox cannot start %1 with your command. Correct it under Advanced.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox no puede iniciar %1 con tu comando. Corrígelo en Avanzado.</translation>
     </message>
     <message>
         <source>Hyperbox cannot find %1 on this computer. Install it, or set its command under Advanced.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox no encuentra %1 en este equipo. Instálalo o define su comando en Avanzado.</translation>
     </message>
     <message>
         <source>Install Claude Code, Codex, OpenCode or Antigravity and sign in to it. Hyperbox finds it on its own.</source>
-        <translation type="unfinished"></translation>
+        <translation>Instala Claude Code, Codex, OpenCode o Antigravity e inicia sesión en él. Hyperbox lo encuentra por su cuenta.</translation>
     </message>
     <message>
         <source>Advanced</source>
-        <translation type="unfinished"></translation>
+        <translation>Avanzado</translation>
     </message>
     <message>
         <source>Expanded</source>
-        <translation type="unfinished">Desplegado</translation>
+        <translation>Desplegado</translation>
     </message>
     <message>
         <source>Collapsed</source>
-        <translation type="unfinished">Plegado</translation>
+        <translation>Plegado</translation>
     </message>
     <message>
         <source>Command</source>
-        <translation type="unfinished">Comando</translation>
+        <translation>Comando</translation>
     </message>
     <message>
         <source>How Hyperbox starts %1, as you type it in a terminal: variables first, then the program. Leave it empty and Hyperbox finds %1 on its own.</source>
-        <translation type="unfinished"></translation>
+        <translation>Cómo inicia Hyperbox %1, tal como lo escribes en un terminal: primero las variables y luego el programa. Déjalo vacío y Hyperbox encuentra %1 por su cuenta.</translation>
     </message>
     <message>
         <source>NAME=value ~/bin/%1</source>
-        <translation type="unfinished"></translation>
+        <translation>NOMBRE=valor ~/bin/%1</translation>
     </message>
     <message>
         <source>Connect Claude Code, Codex, OpenCode, Antigravity or another agent that uses MCP.</source>
-        <translation type="unfinished"></translation>
+        <translation>Conecta Claude Code, Codex, OpenCode, Antigravity u otro agente que use MCP.</translation>
     </message>
     <message>
         <source>Connect an agent</source>
@@ -2958,7 +2958,7 @@
     </message>
     <message>
         <source>%1 · %2 unread</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 · %2 sin leer</translation>
     </message>
     <message>
         <source>More · %1</source>
@@ -3036,12 +3036,24 @@
         <translation>%1 conversaciones</translation>
     </message>
     <message>
-        <source>Moved %1 to Trash</source>
-        <translation>A la Papelera: %1</translation>
+        <source>Marked %1 as read</source>
+        <translation>Marcado como leído: %1</translation>
     </message>
     <message>
-        <source>Moved %1 to Inbox</source>
-        <translation>A Bandeja de entrada: %1</translation>
+        <source>Marked %1 as unread</source>
+        <translation>Marcado como no leído: %1</translation>
+    </message>
+    <message>
+        <source>Starred %1</source>
+        <translation>Destacado: %1</translation>
+    </message>
+    <message>
+        <source>Unstarred %1</source>
+        <translation>Destacado quitado: %1</translation>
+    </message>
+    <message>
+        <source>Moved %1 to Trash</source>
+        <translation>A la Papelera: %1</translation>
     </message>
     <message>
         <source>Moved %1 to %2</source>
@@ -3054,6 +3066,18 @@
     <message>
         <source>Undo</source>
         <translation>Deshacer</translation>
+    </message>
+    <message>
+        <source>Deleted %1 forever</source>
+        <translation>Eliminado para siempre: %1</translation>
+    </message>
+    <message>
+        <source>Already in %1</source>
+        <translation>Ya está en %1</translation>
+    </message>
+    <message>
+        <source>Moved to %1</source>
+        <translation>Movida a %1</translation>
     </message>
     <message>
         <source>Mark as read</source>
@@ -3074,10 +3098,6 @@
     <message>
         <source>Pick threads from one account to move them.</source>
         <translation>Elige conversaciones de una sola cuenta para moverlas.</translation>
-    </message>
-    <message>
-        <source>Delete forever is not available yet.</source>
-        <translation>Eliminar para siempre aún no está disponible.</translation>
     </message>
     <message>
         <source>Unified Inbox</source>
@@ -3125,35 +3145,35 @@
     </message>
     <message>
         <source>Back to list</source>
-        <translation type="unfinished">Volver a la lista</translation>
+        <translation>Volver a la lista</translation>
     </message>
     <message>
         <source>Close pane</source>
-        <translation type="unfinished"></translation>
+        <translation>Cerrar panel</translation>
     </message>
     <message>
         <source>Open thread</source>
-        <translation type="unfinished"></translation>
+        <translation>Abrir conversación</translation>
     </message>
     <message>
         <source>Open pane</source>
-        <translation type="unfinished"></translation>
+        <translation>Abrir panel</translation>
     </message>
     <message>
         <source>Exit full view</source>
-        <translation type="unfinished"></translation>
+        <translation>Salir de la vista completa</translation>
     </message>
     <message>
         <source>Full view</source>
-        <translation type="unfinished"></translation>
+        <translation>Vista completa</translation>
     </message>
     <message>
         <source>Show the thread below the list</source>
-        <translation type="unfinished"></translation>
+        <translation>Mostrar la conversación debajo de la lista</translation>
     </message>
     <message>
         <source>Show the thread beside the list</source>
-        <translation type="unfinished"></translation>
+        <translation>Mostrar la conversación al lado de la lista</translation>
     </message>
     <message>
         <source>Resize sidebar</source>
@@ -3213,7 +3233,7 @@
     </message>
     <message>
         <source>%1 asked Hyperbox to wait until %2.</source>
-        <translation>%1 pidió a Hyperbox que espere hasta %2.</translation>
+        <translation>%1 pidió a Hyperbox que esperara hasta %2.</translation>
     </message>
     <message>
         <source>%1 does not support this search.</source>
@@ -3322,7 +3342,7 @@
     </message>
     <message>
         <source>All %1 drafts in view are selected.</source>
-        <translation type="unfinished"></translation>
+        <translation>Están seleccionados los %1 borradores a la vista.</translation>
     </message>
     <message>
         <source>Nothing in %1</source>
@@ -3493,7 +3513,7 @@
     </message>
     <message>
         <source>%1 asked Hyperbox to wait. Your mail downloads when syncing goes on.</source>
-        <translation>%1 pidió a Hyperbox que espere. Tu correo se descarga cuando siga la sincronización.</translation>
+        <translation>%1 pidió a Hyperbox que esperara. Tu correo se descarga cuando siga la sincronización.</translation>
     </message>
     <message>
         <source>Open the account in Settings to sign in again.</source>
@@ -3521,15 +3541,15 @@
     </message>
     <message>
         <source>Every draft in view</source>
-        <translation type="unfinished"></translation>
+        <translation>Todos los borradores a la vista</translation>
     </message>
     <message>
         <source>To %1</source>
-        <translation type="unfinished">Para %1</translation>
+        <translation>Para %1</translation>
     </message>
     <message>
         <source>No recipients</source>
-        <translation type="unfinished">Sin destinatarios</translation>
+        <translation>Sin destinatarios</translation>
     </message>
     <message>
         <source>Every thread in view</source>
@@ -3599,11 +3619,11 @@
     </message>
     <message>
         <source>Downloading… %1%</source>
-        <translation>Descargando… %1%</translation>
+        <translation>Descargando… %1&#xa0;%</translation>
     </message>
     <message>
         <source>Uploading… %1%</source>
-        <translation>Subiendo… %1%</translation>
+        <translation>Subiendo… %1&#xa0;%</translation>
     </message>
     <message>
         <source>Saved</source>
@@ -3885,7 +3905,7 @@
     </message>
     <message>
         <source>%1%</source>
-        <translation>%1%</translation>
+        <translation>%1&#xa0;%</translation>
     </message>
     <message>
         <source>Try again</source>
@@ -4911,7 +4931,7 @@
     </message>
     <message>
         <source>When people can book you. Hyperbox used weekdays, 9&#xa0;AM to 5&#xa0;PM.</source>
-        <translation>Cuándo puede reservar contigo la gente. Hyperbox puso días laborables, de 9&#xa0;AM a 5&#xa0;PM.</translation>
+        <translation>Cuándo puede reservar contigo la gente. Hyperbox puso días laborables, de 9:00 a 17:00.</translation>
     </message>
     <message>
         <source>Time zone</source>
@@ -5412,7 +5432,7 @@
     <name>BookingList</name>
     <message>
         <source>Saved %1</source>
-        <translation>Guardado en %1</translation>
+        <translation>%1 guardado</translation>
     </message>
     <message>
         <source>CSV files (*.csv)</source>
@@ -6661,7 +6681,7 @@
     <name>CalendarMonth</name>
     <message>
         <source>+%1 more</source>
-        <translation>%1 más</translation>
+        <translation>+%1 más</translation>
     </message>
     <message>
         <source>Show all events for this day</source>
@@ -6739,11 +6759,11 @@
     </message>
     <message>
         <source>Change start, %1</source>
-        <translation type="unfinished">Cambiar el inicio, %1</translation>
+        <translation>Cambiar el inicio, %1</translation>
     </message>
     <message>
         <source>Change end, %1</source>
-        <translation type="unfinished">Cambiar el final, %1</translation>
+        <translation>Cambiar el final, %1</translation>
     </message>
     <message>
         <source>Start time</source>
@@ -6763,19 +6783,19 @@
     </message>
     <message>
         <source>Choose start</source>
-        <translation type="unfinished">Elegir inicio</translation>
+        <translation>Elegir inicio</translation>
     </message>
     <message>
         <source>Choose end</source>
-        <translation type="unfinished">Elegir final</translation>
+        <translation>Elegir final</translation>
     </message>
     <message>
         <source>Apply</source>
-        <translation type="unfinished">Aplicar</translation>
+        <translation>Aplicar</translation>
     </message>
     <message>
         <source>All day</source>
-        <translation type="unfinished">Todo el día</translation>
+        <translation>Todo el día</translation>
     </message>
     <message>
         <source>Choose an end time after the start.</source>
@@ -6783,7 +6803,7 @@
     </message>
     <message>
         <source>Choose an end date on or after the start date.</source>
-        <translation type="unfinished"></translation>
+        <translation>Elige una fecha de fin igual o posterior a la de inicio.</translation>
     </message>
     <message>
         <source>Retry</source>
@@ -6813,7 +6833,7 @@
     <name>CalendarRecurrence</name>
     <message>
         <source>Start on a weekday, or choose another repeat.</source>
-        <translation type="unfinished"></translation>
+        <translation>Empieza en un día laborable o elige otra repetición.</translation>
     </message>
     <message>
         <source>Enter a repeat interval from 1 to 999.</source>
@@ -6969,7 +6989,7 @@
     </message>
     <message>
         <source>Repeats overlap: the event is longer than the repeat interval.</source>
-        <translation type="unfinished"></translation>
+        <translation>Las repeticiones se solapan: el evento dura más que el intervalo de repetición.</translation>
     </message>
     <message>
         <source>Last date</source>
@@ -7060,7 +7080,7 @@
     </message>
     <message>
         <source>Your mail password does not open the calendar. Make an app password with calendar access in your %1 settings.</source>
-        <translation>La contraseña de tu correo no abre el calendario. Crea una contraseña de aplicación con acceso al calendario en los ajustes de %1.</translation>
+        <translation>La contraseña de tu correo no abre el calendario. Crea una contraseña de aplicación con acceso al calendario en la configuración de %1.</translation>
     </message>
     <message>
         <source>No calendar found</source>
@@ -7164,7 +7184,7 @@
     </message>
     <message>
         <source>Open %1 settings</source>
-        <translation>Abrir los ajustes de %1</translation>
+        <translation>Abrir la configuración de %1</translation>
     </message>
     <message>
         <source>Back</source>
@@ -7586,7 +7606,7 @@
     <name>ComposeFileTray</name>
     <message>
         <source>Zipping… %1%</source>
-        <translation>Comprimiendo… %1%</translation>
+        <translation>Comprimiendo… %1&#xa0;%</translation>
     </message>
     <message>
         <source>Zipping…</source>
@@ -7594,7 +7614,7 @@
     </message>
     <message>
         <source>Adding… %1%</source>
-        <translation>Añadiendo… %1%</translation>
+        <translation>Añadiendo… %1&#xa0;%</translation>
     </message>
     <message>
         <source>Adding…</source>
@@ -7793,31 +7813,31 @@
     </message>
     <message>
         <source>%1 drafts discarded</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 borradores descartados</translation>
     </message>
     <message>
         <source>%1, but Hyperbox could not discard %2</source>
-        <translation type="unfinished"></translation>
+        <translation>%1, pero Hyperbox no pudo descartar %2</translation>
     </message>
     <message>
         <source>The draft is open or on its way, so Hyperbox did not discard it</source>
-        <translation type="unfinished"></translation>
+        <translation>El borrador está abierto o de camino, así que Hyperbox no lo descartó</translation>
     </message>
     <message>
         <source>%1 drafts are open or on their way, so Hyperbox did not discard them</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 borradores están abiertos o de camino, así que Hyperbox no los descartó</translation>
     </message>
     <message>
         <source>Downloading the original message…</source>
-        <translation type="unfinished"></translation>
+        <translation>Descargando el mensaje original…</translation>
     </message>
     <message>
         <source>Hyperbox could not restore 1 draft</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox no pudo recuperar 1 borrador</translation>
     </message>
     <message>
         <source>Hyperbox could not restore %1 drafts</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox no pudo recuperar %1 borradores</translation>
     </message>
     <message>
         <source>Hyperbox sends it %1 when it is open</source>
@@ -8279,230 +8299,230 @@
     <name>FaceStyleChoice</name>
     <message>
         <source>Initials</source>
-        <translation type="unfinished"></translation>
+        <translation>Iniciales</translation>
     </message>
     <message>
         <source>Senders with no photo</source>
-        <translation type="unfinished"></translation>
+        <translation>Remitentes sin foto</translation>
     </message>
 </context>
 <context>
     <name>FileImport</name>
     <message>
         <source>Choose a Hyperbox file</source>
-        <translation type="unfinished"></translation>
+        <translation>Elige un archivo de Hyperbox</translation>
     </message>
     <message>
         <source>Hyperbox file (*.hyperbox)</source>
-        <translation type="unfinished"></translation>
+        <translation>Archivo de Hyperbox (*.hyperbox)</translation>
     </message>
     <message>
         <source>All files (*)</source>
-        <translation type="unfinished">Todos los archivos (*)</translation>
+        <translation>Todos los archivos (*)</translation>
     </message>
     <message>
         <source>Exported on %1</source>
-        <translation type="unfinished"></translation>
+        <translation>Exportado el %1</translation>
     </message>
     <message>
         <source>Opening the file</source>
-        <translation type="unfinished"></translation>
+        <translation>Abriendo el archivo</translation>
     </message>
     <message>
         <source>This file has a password</source>
-        <translation type="unfinished"></translation>
+        <translation>Este archivo tiene contraseña</translation>
     </message>
     <message>
         <source>This file needs a newer Hyperbox</source>
-        <translation type="unfinished"></translation>
+        <translation>Este archivo necesita una versión más reciente de Hyperbox</translation>
     </message>
     <message>
         <source>A newer version of Hyperbox exported it. Update Hyperbox, then import the file again.</source>
-        <translation type="unfinished"></translation>
+        <translation>Lo exportó una versión más reciente de Hyperbox. Actualiza Hyperbox y vuelve a importar el archivo.</translation>
     </message>
     <message>
         <source>Hyperbox could not read this file</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox no pudo leer este archivo</translation>
     </message>
     <message>
         <source>The file is damaged or not complete. Copy it again from the other computer, or export a new one. Nothing changed here.</source>
-        <translation type="unfinished"></translation>
+        <translation>El archivo está dañado o incompleto. Vuelve a copiarlo desde el otro equipo o exporta uno nuevo. Aquí no cambió nada.</translation>
     </message>
     <message>
         <source>The file is gone, or this computer does not let Hyperbox open it. Nothing changed here.</source>
-        <translation type="unfinished"></translation>
+        <translation>El archivo ya no está o este equipo no deja que Hyperbox lo abra. Aquí no cambió nada.</translation>
     </message>
     <message>
         <source>There is not enough free space</source>
-        <translation type="unfinished"></translation>
+        <translation>No hay suficiente espacio libre</translation>
     </message>
     <message>
         <source>Hyperbox needs space to unlock the file. Free some space, then try again. Nothing changed here.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox necesita espacio para desbloquear el archivo. Libera espacio y vuelve a intentarlo. Aquí no cambió nada.</translation>
     </message>
     <message>
         <source>Import from Hyperbox</source>
-        <translation type="unfinished"></translation>
+        <translation>Importar de Hyperbox</translation>
     </message>
     <message>
         <source>Importing</source>
-        <translation type="unfinished"></translation>
+        <translation>Importando</translation>
     </message>
     <message>
         <source>Your Hyperbox is here</source>
-        <translation type="unfinished"></translation>
+        <translation>Tu Hyperbox está aquí</translation>
     </message>
     <message>
         <source>The import is done</source>
-        <translation type="unfinished"></translation>
+        <translation>La importación ha terminado</translation>
     </message>
     <message>
         <source>New mail syncs from your accounts now.</source>
-        <translation type="unfinished"></translation>
+        <translation>El correo nuevo ya se sincroniza desde tus cuentas.</translation>
     </message>
     <message>
         <source>The import did not finish</source>
-        <translation type="unfinished"></translation>
+        <translation>La importación no terminó</translation>
     </message>
     <message>
         <source>What came in stays. Import the file again to add the rest: nothing comes in twice.</source>
-        <translation type="unfinished"></translation>
+        <translation>Lo que ya llegó se queda. Vuelve a importar el archivo para añadir el resto: nada se duplica.</translation>
     </message>
     <message>
         <source>Accounts</source>
-        <translation type="unfinished">Cuentas</translation>
+        <translation>Cuentas</translation>
     </message>
     <message>
         <source>1 account</source>
-        <translation type="unfinished"></translation>
+        <translation>1 cuenta</translation>
     </message>
     <message>
         <source>%1 accounts</source>
-        <translation type="unfinished">%1 cuentas</translation>
+        <translation>%1 cuentas</translation>
     </message>
     <message>
         <source>All are here already</source>
-        <translation type="unfinished"></translation>
+        <translation>Todas están ya aquí</translation>
     </message>
     <message>
         <source>%1 new, %2 already here</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 nuevas, %2 ya aquí</translation>
     </message>
     <message>
         <source>Passwords and sign-ins</source>
-        <translation type="unfinished"></translation>
+        <translation>Contraseñas e inicios de sesión</translation>
     </message>
     <message>
         <source>No new sign-in</source>
-        <translation type="unfinished"></translation>
+        <translation>Ningún inicio de sesión nuevo</translation>
     </message>
     <message>
         <source>Settings</source>
-        <translation type="unfinished">Ajustes</translation>
+        <translation>Ajustes</translation>
     </message>
     <message>
         <source>Appearance, keyboard and more</source>
-        <translation type="unfinished"></translation>
+        <translation>Apariencia, teclado y más</translation>
     </message>
     <message>
         <source>Replaces the settings here</source>
-        <translation type="unfinished"></translation>
+        <translation>Reemplaza los ajustes de aquí</translation>
     </message>
     <message>
         <source>Hyperbox never deletes or replaces your accounts when it imports.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox nunca elimina ni reemplaza tus cuentas al importar.</translation>
     </message>
     <message>
         <source>This file has no passwords, so you sign in to the new account.</source>
-        <translation type="unfinished"></translation>
+        <translation>Este archivo no tiene contraseñas, así que tienes que iniciar sesión en la cuenta nueva.</translation>
     </message>
     <message>
         <source>This file has no passwords, so you sign in to the new accounts.</source>
-        <translation type="unfinished"></translation>
+        <translation>Este archivo no tiene contraseñas, así que tienes que iniciar sesión en las cuentas nuevas.</translation>
     </message>
     <message>
         <source>%1 added</source>
-        <translation type="unfinished">%1 añadida</translation>
+        <translation>Añadidas: %1</translation>
     </message>
     <message>
         <source>nothing new</source>
-        <translation type="unfinished"></translation>
+        <translation>nada nuevo</translation>
     </message>
     <message>
         <source>1 account did not come in</source>
-        <translation type="unfinished"></translation>
+        <translation>1 cuenta no llegó</translation>
     </message>
     <message>
         <source>%1 accounts did not come in</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 cuentas no llegaron</translation>
     </message>
     <message>
         <source>Sign in to 1 account</source>
-        <translation type="unfinished"></translation>
+        <translation>Inicia sesión en 1 cuenta</translation>
     </message>
     <message>
         <source>Sign in to %1 accounts</source>
-        <translation type="unfinished"></translation>
+        <translation>Inicia sesión en %1 cuentas</translation>
     </message>
     <message>
         <source>The file has no sign-in for it. Open Settings › Accounts.</source>
-        <translation type="unfinished"></translation>
+        <translation>El archivo no tiene su inicio de sesión. Abre Ajustes › Cuentas.</translation>
     </message>
     <message>
         <source>Password</source>
-        <translation type="unfinished">Contraseña</translation>
+        <translation>Contraseña</translation>
     </message>
     <message>
         <source>This password does not open the file. Try again.</source>
-        <translation type="unfinished"></translation>
+        <translation>Esta contraseña no abre el archivo. Vuelve a intentarlo.</translation>
     </message>
     <message>
         <source>In this file</source>
-        <translation type="unfinished"></translation>
+        <translation>En este archivo</translation>
     </message>
     <message>
         <source>Unlocking…</source>
-        <translation type="unfinished"></translation>
+        <translation>Desbloqueando…</translation>
     </message>
     <message>
         <source>Unlock</source>
-        <translation type="unfinished"></translation>
+        <translation>Desbloquear</translation>
     </message>
     <message>
         <source>Open hyperbox.email</source>
-        <translation type="unfinished"></translation>
+        <translation>Abrir hyperbox.email</translation>
     </message>
     <message>
         <source>Check for updates</source>
-        <translation type="unfinished">Buscar actualizaciones</translation>
+        <translation>Buscar actualizaciones</translation>
     </message>
     <message>
         <source>Choose another file</source>
-        <translation type="unfinished">Elegir otro archivo</translation>
+        <translation>Elegir otro archivo</translation>
     </message>
     <message>
         <source>Try again</source>
-        <translation type="unfinished">Volver a intentar</translation>
+        <translation>Volver a intentar</translation>
     </message>
     <message>
         <source>Import</source>
-        <translation type="unfinished"></translation>
+        <translation>Importar</translation>
     </message>
     <message>
         <source>Cancel</source>
-        <translation type="unfinished"></translation>
+        <translation>Cancelar</translation>
     </message>
     <message>
         <source>Open the inbox</source>
-        <translation type="unfinished">Abrir la bandeja de entrada</translation>
+        <translation>Abrir la bandeja de entrada</translation>
     </message>
     <message>
         <source>Import again</source>
-        <translation type="unfinished"></translation>
+        <translation>Volver a importar</translation>
     </message>
     <message>
         <source>Back</source>
-        <translation type="unfinished">Atrás</translation>
+        <translation>Atrás</translation>
     </message>
 </context>
 <context>
@@ -8530,47 +8550,47 @@
     <name>FontChoice</name>
     <message>
         <source>Font</source>
-        <translation type="unfinished"></translation>
+        <translation>Fuente</translation>
     </message>
     <message>
         <source>System font</source>
-        <translation type="unfinished"></translation>
+        <translation>Fuente del sistema</translation>
     </message>
     <message>
         <source>Default</source>
-        <translation type="unfinished">General</translation>
+        <translation>Predeterminada</translation>
     </message>
     <message>
         <source>Not installed</source>
-        <translation type="unfinished"></translation>
+        <translation>No instalada</translation>
     </message>
     <message>
         <source>Search fonts</source>
-        <translation type="unfinished"></translation>
+        <translation>Buscar fuentes</translation>
     </message>
     <message>
         <source>Fonts</source>
-        <translation type="unfinished"></translation>
+        <translation>Fuentes</translation>
     </message>
     <message>
         <source>No font matches “%1”</source>
-        <translation type="unfinished"></translation>
+        <translation>Ninguna fuente coincide con «%1»</translation>
     </message>
     <message>
         <source>Preview ·</source>
-        <translation type="unfinished"></translation>
+        <translation>Vista previa ·</translation>
     </message>
     <message>
         <source>Lunch on Friday</source>
-        <translation type="unfinished"></translation>
+        <translation>Comida el viernes</translation>
     </message>
     <message>
         <source>Your week: 12 issues closed</source>
-        <translation type="unfinished"></translation>
+        <translation>Tu semana: 12 incidencias cerradas</translation>
     </message>
     <message>
         <source>Tue</source>
-        <translation type="unfinished">mar</translation>
+        <translation>mar</translation>
     </message>
 </context>
 <context>
@@ -8695,7 +8715,7 @@
     </message>
     <message>
         <source>Copy booking link: %1</source>
-        <translation>Copiar enlace de reserva: %1</translation>
+        <translation>Copiar enlace de reservas: %1</translation>
     </message>
     <message>
         <source>New event type</source>
@@ -8792,183 +8812,183 @@
     <name>ImportExportPage</name>
     <message>
         <source>Import and export</source>
-        <translation type="unfinished"></translation>
+        <translation>Importar y exportar</translation>
     </message>
     <message>
         <source>Move your Hyperbox to another computer, or keep a copy of it.</source>
-        <translation type="unfinished"></translation>
+        <translation>Lleva tu Hyperbox a otro equipo o guarda una copia.</translation>
     </message>
     <message>
         <source>Exported to %1</source>
-        <translation type="unfinished"></translation>
+        <translation>Exportado a %1</translation>
     </message>
     <message>
         <source>Show in folder</source>
-        <translation type="unfinished">Mostrar en la carpeta</translation>
+        <translation>Mostrar en la carpeta</translation>
     </message>
     <message>
         <source>Export your Hyperbox</source>
-        <translation type="unfinished"></translation>
+        <translation>Exportar tu Hyperbox</translation>
     </message>
     <message>
         <source>Hyperbox file (*.hyperbox)</source>
-        <translation type="unfinished"></translation>
+        <translation>Archivo de Hyperbox (*.hyperbox)</translation>
     </message>
     <message>
         <source>today</source>
-        <translation type="unfinished"></translation>
+        <translation>hoy</translation>
     </message>
     <message>
         <source>on %1</source>
-        <translation type="unfinished"></translation>
+        <translation>el %1</translation>
     </message>
     <message>
         <source>Exported %1 at %2 to %3</source>
-        <translation type="unfinished"></translation>
+        <translation>Exportado %1 a las %2 en %3</translation>
     </message>
     <message>
         <source>The disk is full. Free some space, then export again.</source>
-        <translation type="unfinished"></translation>
+        <translation>El disco está lleno. Libera espacio y vuelve a exportar.</translation>
     </message>
     <message>
         <source>Hyperbox could not write the file. Choose another folder, then export again.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox no pudo escribir el archivo. Elige otra carpeta y vuelve a exportar.</translation>
     </message>
     <message>
         <source>Choose at least one part</source>
-        <translation type="unfinished"></translation>
+        <translation>Elige al menos una parte</translation>
     </message>
     <message>
         <source>About 60 KB</source>
-        <translation type="unfinished"></translation>
+        <translation>Unos 60 KB</translation>
     </message>
     <message>
         <source>Looking for other mail apps on this computer</source>
-        <translation type="unfinished"></translation>
+        <translation>Buscando otras apps de correo en este equipo</translation>
     </message>
     <message>
         <source>No other mail apps found on this computer</source>
-        <translation type="unfinished"></translation>
+        <translation>No se encontraron otras apps de correo en este equipo</translation>
     </message>
     <message>
         <source>Every account of your other mail apps is here already</source>
-        <translation type="unfinished"></translation>
+        <translation>Todas las cuentas de tus otras apps de correo están ya aquí</translation>
     </message>
     <message>
         <source>%1 and %2</source>
-        <translation type="unfinished">%1 y %2</translation>
+        <translation>%1 y %2</translation>
     </message>
     <message>
         <source>%1: 1 account you can add</source>
-        <translation type="unfinished"></translation>
+        <translation>%1: 1 cuenta que puedes añadir</translation>
     </message>
     <message>
         <source>%1: %2 accounts you can add</source>
-        <translation type="unfinished"></translation>
+        <translation>%1: %2 cuentas que puedes añadir</translation>
     </message>
     <message>
         <source>Export</source>
-        <translation type="unfinished"></translation>
+        <translation>Exportar</translation>
     </message>
     <message>
         <source>Choose what goes into the file. Your mail and events sync again from your accounts.</source>
-        <translation type="unfinished"></translation>
+        <translation>Elige qué va en el archivo. Tu correo y tus eventos vuelven a sincronizarse desde tus cuentas.</translation>
     </message>
     <message>
         <source>Accounts</source>
-        <translation type="unfinished">Cuentas</translation>
+        <translation>Cuentas</translation>
     </message>
     <message>
         <source>Servers, names, colors and signatures</source>
-        <translation type="unfinished"></translation>
+        <translation>Servidores, nombres, colores y firmas</translation>
     </message>
     <message>
         <source>1 account</source>
-        <translation type="unfinished"></translation>
+        <translation>1 cuenta</translation>
     </message>
     <message>
         <source>%1 accounts</source>
-        <translation type="unfinished">%1 cuentas</translation>
+        <translation>%1 cuentas</translation>
     </message>
     <message>
         <source>Settings</source>
-        <translation type="unfinished">Ajustes</translation>
+        <translation>Ajustes</translation>
     </message>
     <message>
         <source>Appearance, keyboard, notifications, privacy and your themes</source>
-        <translation type="unfinished"></translation>
+        <translation>Apariencia, teclado, notificaciones, privacidad y tus temas</translation>
     </message>
     <message>
         <source>Passwords and sign-ins</source>
-        <translation type="unfinished"></translation>
+        <translation>Contraseñas e inicios de sesión</translation>
     </message>
     <message>
         <source>You do not sign in again on the other computer.</source>
-        <translation type="unfinished"></translation>
+        <translation>No tienes que volver a iniciar sesión en el otro equipo.</translation>
     </message>
     <message>
         <source>Lock the file with a password</source>
-        <translation type="unfinished"></translation>
+        <translation>Bloquear el archivo con una contraseña</translation>
     </message>
     <message>
         <source>Always on for a file with passwords and sign-ins. Hyperbox cannot recover a lost password.</source>
-        <translation type="unfinished"></translation>
+        <translation>Siempre activado en un archivo con contraseñas e inicios de sesión. Hyperbox no puede recuperar una contraseña perdida.</translation>
     </message>
     <message>
         <source>Nobody can open the file without it. Hyperbox cannot recover a lost password.</source>
-        <translation type="unfinished"></translation>
+        <translation>Nadie puede abrir el archivo sin ella. Hyperbox no puede recuperar una contraseña perdida.</translation>
     </message>
     <message>
         <source>Password</source>
-        <translation type="unfinished">Contraseña</translation>
+        <translation>Contraseña</translation>
     </message>
     <message>
         <source>Repeat the password</source>
-        <translation type="unfinished"></translation>
+        <translation>Repite la contraseña</translation>
     </message>
     <message>
         <source>The two passwords are different.</source>
-        <translation type="unfinished"></translation>
+        <translation>Las dos contraseñas son distintas.</translation>
     </message>
     <message>
         <source>Writing the file</source>
-        <translation type="unfinished"></translation>
+        <translation>Escribiendo el archivo</translation>
     </message>
     <message>
         <source>Cancel</source>
-        <translation type="unfinished"></translation>
+        <translation>Cancelar</translation>
     </message>
     <message>
         <source>Export…</source>
-        <translation type="unfinished"></translation>
+        <translation>Exportar…</translation>
     </message>
     <message>
         <source>Import</source>
-        <translation type="unfinished"></translation>
+        <translation>Importar</translation>
     </message>
     <message>
         <source>Hyperbox file</source>
-        <translation type="unfinished"></translation>
+        <translation>Archivo de Hyperbox</translation>
     </message>
     <message>
         <source>A file that Hyperbox exported on this or another computer</source>
-        <translation type="unfinished"></translation>
+        <translation>Un archivo que Hyperbox exportó en este equipo o en otro</translation>
     </message>
     <message>
         <source>Show the import</source>
-        <translation type="unfinished"></translation>
+        <translation>Mostrar la importación</translation>
     </message>
     <message>
         <source>Choose file…</source>
-        <translation type="unfinished"></translation>
+        <translation>Elegir archivo…</translation>
     </message>
     <message>
         <source>Other mail apps</source>
-        <translation type="unfinished"></translation>
+        <translation>Otras apps de correo</translation>
     </message>
     <message>
         <source>Add accounts…</source>
-        <translation type="unfinished"></translation>
+        <translation>Añadir cuentas…</translation>
     </message>
 </context>
 <context>
@@ -9023,7 +9043,7 @@
     </message>
     <message>
         <source>Microsoft Store</source>
-        <translation type="unfinished"></translation>
+        <translation>Microsoft Store</translation>
     </message>
 </context>
 <context>
@@ -9310,1317 +9330,1317 @@
     <name>KeyCaps</name>
     <message>
         <source>then</source>
-        <translation type="unfinished"></translation>
+        <translation>luego</translation>
     </message>
 </context>
 <context>
     <name>KeyRecorder</name>
     <message>
         <source>New key</source>
-        <translation type="unfinished"></translation>
+        <translation>Atajo nuevo</translation>
     </message>
     <message>
         <source>Search by pressing keys</source>
-        <translation type="unfinished"></translation>
+        <translation>Buscar pulsando teclas</translation>
     </message>
     <message>
         <source>then</source>
-        <translation type="unfinished"></translation>
+        <translation>luego</translation>
     </message>
     <message>
         <source>Press keys</source>
-        <translation type="unfinished"></translation>
+        <translation>Pulsa las teclas</translation>
     </message>
 </context>
 <context>
     <name>KeyText</name>
     <message>
         <source>or</source>
-        <translation type="unfinished"></translation>
+        <translation>o</translation>
     </message>
     <message>
         <source>then</source>
-        <translation type="unfinished"></translation>
+        <translation>luego</translation>
     </message>
 </context>
 <context>
     <name>KeyboardProblems</name>
     <message>
         <source>Hyperbox could not read your saved keys</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox no pudo leer tus atajos guardados</translation>
     </message>
     <message>
         <source>%1 of your keys do not work</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 de tus atajos no funcionan</translation>
     </message>
     <message>
         <source>1 of your keys is set aside</source>
-        <translation type="unfinished"></translation>
+        <translation>1 de tus atajos está apartado</translation>
     </message>
     <message>
         <source>%1 of your keys are set aside</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 de tus atajos están apartados</translation>
     </message>
     <message>
         <source>1 of your keys did not load in this version</source>
-        <translation type="unfinished"></translation>
+        <translation>1 de tus atajos no se cargó en esta versión</translation>
     </message>
     <message>
         <source>%1 of your keys did not load in this version</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 de tus atajos no se cargaron en esta versión</translation>
     </message>
     <message>
         <source>Reset all</source>
-        <translation type="unfinished"></translation>
+        <translation>Restablecer todo</translation>
     </message>
     <message>
         <source>Remove %1</source>
-        <translation type="unfinished">Quitar %1</translation>
+        <translation>Quitar %1</translation>
     </message>
     <message>
         <source>Hyperbox keeps them until you remove them.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox los conserva hasta que los quites.</translation>
     </message>
     <message>
         <source>Your saved keys are too long for this version to read. Hyperbox keeps them until you select Reset all. Built-in keys work, and you can add keys of your own.</source>
-        <translation type="unfinished"></translation>
+        <translation>Tus atajos guardados son demasiado largos para que esta versión los lea. Hyperbox los conserva hasta que selecciones Restablecer todo. Los atajos integrados funcionan y puedes añadir los tuyos.</translation>
     </message>
     <message>
         <source>Your saved keys are not in a form this version reads. Hyperbox keeps them until you select Reset all. Built-in keys work, and you can add keys of your own.</source>
-        <translation type="unfinished"></translation>
+        <translation>Tus atajos guardados no tienen un formato que esta versión pueda leer. Hyperbox los conserva hasta que selecciones Restablecer todo. Los atajos integrados funcionan y puedes añadir los tuyos.</translation>
     </message>
     <message>
         <source>Unreadable</source>
-        <translation type="unfinished"></translation>
+        <translation>Ilegible</translation>
     </message>
 </context>
 <context>
     <name>KeyboardRow</name>
     <message>
         <source>%1, key %2</source>
-        <translation type="unfinished"></translation>
+        <translation>%1, atajo %2</translation>
     </message>
     <message>
         <source>%1, key %2; your key %3</source>
-        <translation type="unfinished"></translation>
+        <translation>%1, atajo %2; tu atajo %3</translation>
     </message>
     <message>
         <source>Built-in</source>
-        <translation type="unfinished">Integrado</translation>
+        <translation>Integrado</translation>
     </message>
     <message>
         <source>Yours</source>
-        <translation type="unfinished"></translation>
+        <translation>Tuyo</translation>
     </message>
     <message>
         <source>Cancel</source>
-        <translation type="unfinished"></translation>
+        <translation>Cancelar</translation>
     </message>
     <message>
         <source>Add a key to %1</source>
-        <translation type="unfinished"></translation>
+        <translation>Añadir un atajo a %1</translation>
     </message>
     <message>
         <source>Remove %1 from %2</source>
-        <translation type="unfinished"></translation>
+        <translation>Quitar %1 de %2</translation>
     </message>
 </context>
 <context>
     <name>KeyboardSettings</name>
     <message>
         <source>Hyperbox moved %1 to %2</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox movió %1 a «%2»</translation>
     </message>
     <message>
         <source>%1 from %2</source>
-        <translation type="unfinished">%1 desde %2</translation>
+        <translation>%1 de «%2»</translation>
     </message>
     <message>
         <source>and</source>
-        <translation type="unfinished"></translation>
+        <translation>y</translation>
     </message>
     <message>
         <source>Hyperbox added %1 to %2 and removed %3</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox añadió %1 a «%2» y quitó %3</translation>
     </message>
     <message>
         <source>Hyperbox removed %1 from %2</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox quitó %1 de «%2»</translation>
     </message>
     <message>
         <source>Hyperbox removed %1, a key that was set aside</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox quitó %1, un atajo que estaba apartado</translation>
     </message>
     <message>
         <source>Hyperbox removed %1, a key that did not load</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox quitó %1, un atajo que no se cargó</translation>
     </message>
     <message>
         <source>Hyperbox removed a key that did not load</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox quitó un atajo que no se cargó</translation>
     </message>
     <message>
         <source>Hyperbox removed %1 keys that did not work</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox quitó %1 atajos que no funcionaban</translation>
     </message>
     <message>
         <source>Hyperbox removed 1 key that was set aside</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox quitó 1 atajo que estaba apartado</translation>
     </message>
     <message>
         <source>Hyperbox removed %1 keys that were set aside</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox quitó %1 atajos que estaban apartados</translation>
     </message>
     <message>
         <source>Hyperbox removed 1 key that did not load</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox quitó 1 atajo que no se cargó</translation>
     </message>
     <message>
         <source>Hyperbox removed %1 keys that did not load</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox quitó %1 atajos que no se cargaron</translation>
     </message>
     <message>
         <source>Hyperbox switched to the %1 keys</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox cambió a los atajos de %1</translation>
     </message>
     <message>
         <source>Hyperbox switched to the %1 keys and set 1 key aside</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox cambió a los atajos de %1 y apartó 1 atajo</translation>
     </message>
     <message>
         <source>Hyperbox switched to the %1 keys and set %2 keys aside</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox cambió a los atajos de %1 y apartó %2 atajos</translation>
     </message>
     <message>
         <source>Hyperbox removed your saved keys</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox quitó tus atajos guardados</translation>
     </message>
     <message>
         <source>Hyperbox removed %1 keys</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox quitó %1 atajos</translation>
     </message>
     <message>
         <source>Hyperbox removed 1 key of your own</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox quitó 1 atajo tuyo</translation>
     </message>
     <message>
         <source>Hyperbox removed %1 keys of your own</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox quitó %1 atajos tuyos</translation>
     </message>
     <message>
         <source>An action this version of Hyperbox does not have (did not load)</source>
-        <translation type="unfinished"></translation>
+        <translation>Una acción que esta versión de Hyperbox no tiene (no se cargó)</translation>
     </message>
     <message>
         <source>%1 (set aside)</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 (apartado)</translation>
     </message>
     <message>
         <source>%1 (did not load)</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 (no se cargó)</translation>
     </message>
     <message>
         <source>Preset</source>
-        <translation type="unfinished">Plantilla</translation>
+        <translation>Conjunto de atajos</translation>
     </message>
     <message>
         <source>The set of built-in keys. Your own keys stay saved when you switch.</source>
-        <translation type="unfinished"></translation>
+        <translation>El conjunto de atajos integrados. Tus propios atajos siguen guardados al cambiar.</translation>
     </message>
     <message>
         <source>Search actions and keys</source>
-        <translation type="unfinished"></translation>
+        <translation>Buscar acciones y atajos</translation>
     </message>
     <message>
         <source>Search by keys</source>
-        <translation type="unfinished"></translation>
+        <translation>Buscar por teclas</translation>
     </message>
     <message>
         <source>Press keys to find the actions that use them. %1 ends the key search.</source>
-        <translation type="unfinished"></translation>
+        <translation>Pulsa teclas para encontrar las acciones que las usan. %1 termina la búsqueda por teclas.</translation>
     </message>
     <message>
         <source>Select an action and press %1 to add %2. %3 clears this key.</source>
-        <translation type="unfinished"></translation>
+        <translation>Selecciona una acción y pulsa %1 para añadir %2. %3 borra este atajo.</translation>
     </message>
     <message>
         <source>No action uses %1</source>
-        <translation type="unfinished"></translation>
+        <translation>Ninguna acción usa %1</translation>
     </message>
     <message>
         <source>No action matches “%1”</source>
-        <translation type="unfinished"></translation>
+        <translation>Ninguna acción coincide con «%1»</translation>
     </message>
     <message>
         <source>Clear the search, then select an action and press %1.</source>
-        <translation type="unfinished"></translation>
+        <translation>Borra la búsqueda, selecciona una acción y pulsa %1.</translation>
     </message>
     <message>
         <source>Hyperbox puts %1 in the recorder.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox pone %1 en la grabadora.</translation>
     </message>
     <message>
         <source>Search by the action&apos;s name or by a key such as %1, or select the keyboard button and press the keys.</source>
-        <translation type="unfinished"></translation>
+        <translation>Busca por el nombre de la acción o por un atajo como %1, o selecciona el botón del teclado y pulsa las teclas.</translation>
     </message>
     <message>
         <source>Clear search</source>
-        <translation type="unfinished">Borrar búsqueda</translation>
+        <translation>Borrar búsqueda</translation>
     </message>
     <message>
         <source>Undo</source>
-        <translation type="unfinished">Deshacer</translation>
+        <translation>Deshacer</translation>
     </message>
     <message>
         <source>Switch to the %1 keys?</source>
-        <translation type="unfinished"></translation>
+        <translation>¿Cambiar a los atajos de %1?</translation>
     </message>
     <message>
         <source>1 key of your own clashes with them. Hyperbox sets it aside and keeps it saved. It works again when you switch back.</source>
-        <translation type="unfinished"></translation>
+        <translation>1 de tus atajos choca con ellos. Hyperbox lo aparta y lo conserva guardado. Vuelve a funcionar cuando cambies de nuevo.</translation>
     </message>
     <message>
         <source>%1 keys of your own clash with them. Hyperbox sets them aside and keeps them saved. They work again when you switch back.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 de tus atajos chocan con ellos. Hyperbox los aparta y los conserva guardados. Vuelven a funcionar cuando cambies de nuevo.</translation>
     </message>
     <message>
         <source>Switch</source>
-        <translation type="unfinished"></translation>
+        <translation>Cambiar</translation>
     </message>
     <message>
         <source>Remove your saved keys?</source>
-        <translation type="unfinished"></translation>
+        <translation>¿Quitar tus atajos guardados?</translation>
     </message>
     <message>
         <source>Remove your key?</source>
-        <translation type="unfinished"></translation>
+        <translation>¿Quitar tu atajo?</translation>
     </message>
     <message>
         <source>Remove your %1 keys?</source>
-        <translation type="unfinished"></translation>
+        <translation>¿Quitar tus %1 atajos?</translation>
     </message>
     <message>
         <source>Remove your %1 keys and the %2 that do not work?</source>
-        <translation type="unfinished"></translation>
+        <translation>¿Quitar tus %1 atajos y los %2 que no funcionan?</translation>
     </message>
     <message>
         <source>Remove your %1 keys and the %2 that did not load?</source>
-        <translation type="unfinished"></translation>
+        <translation>¿Quitar tus %1 atajos y también %2 sin cargar?</translation>
     </message>
     <message>
         <source>Remove your %1 keys and the %2 that is set aside?</source>
-        <translation type="unfinished"></translation>
+        <translation>¿Quitar tus %1 atajos y %2 que está apartado?</translation>
     </message>
     <message>
         <source>Remove your %1 keys and the %2 that are set aside?</source>
-        <translation type="unfinished"></translation>
+        <translation>¿Quitar tus %1 atajos y los %2 que están apartados?</translation>
     </message>
     <message>
         <source>Hyperbox cannot read them, so it cannot list them. Every action keeps its built-in keys.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox no puede leerlos, así que no puede mostrarlos. Cada acción mantiene sus atajos integrados.</translation>
     </message>
     <message>
         <source>Every action keeps its built-in keys.</source>
-        <translation type="unfinished"></translation>
+        <translation>Cada acción mantiene sus atajos integrados.</translation>
     </message>
     <message>
         <source>Remove saved keys</source>
-        <translation type="unfinished"></translation>
+        <translation>Quitar atajos guardados</translation>
     </message>
     <message>
         <source>Remove 1 key</source>
-        <translation type="unfinished"></translation>
+        <translation>Quitar 1 atajo</translation>
     </message>
     <message>
         <source>Remove %1 keys</source>
-        <translation type="unfinished"></translation>
+        <translation>Quitar %1 atajos</translation>
     </message>
 </context>
 <context>
     <name>KeyboardWords</name>
     <message>
         <source>or</source>
-        <translation type="unfinished"></translation>
+        <translation>o</translation>
     </message>
     <message>
         <source>then</source>
-        <translation type="unfinished"></translation>
+        <translation>luego</translation>
     </message>
     <message>
         <source>Quit</source>
-        <translation type="unfinished">Salir</translation>
+        <translation>Salir</translation>
     </message>
     <message>
         <source>Settings</source>
-        <translation type="unfinished">Ajustes</translation>
+        <translation>Ajustes</translation>
     </message>
     <message>
         <source>Command palette</source>
-        <translation type="unfinished">Paleta de comandos</translation>
+        <translation>Paleta de comandos</translation>
     </message>
     <message>
         <source>Go to mail</source>
-        <translation type="unfinished"></translation>
+        <translation>Ir al correo</translation>
     </message>
     <message>
         <source>Go to calendar</source>
-        <translation type="unfinished"></translation>
+        <translation>Ir al calendario</translation>
     </message>
     <message>
         <source>Back</source>
-        <translation type="unfinished">Atrás</translation>
+        <translation>Atrás</translation>
     </message>
     <message>
         <source>Forward</source>
-        <translation type="unfinished">Reenviar</translation>
+        <translation>Reenviar</translation>
     </message>
     <message>
         <source>Move the focus to the next pane</source>
-        <translation type="unfinished"></translation>
+        <translation>Mover el foco al panel siguiente</translation>
     </message>
     <message>
         <source>Sidebar, list, reader, then a toast.</source>
-        <translation type="unfinished"></translation>
+        <translation>Barra lateral, lista, lector y luego un aviso.</translation>
     </message>
     <message>
         <source>Move the focus to the previous pane</source>
-        <translation type="unfinished"></translation>
+        <translation>Mover el foco al panel anterior</translation>
     </message>
     <message>
         <source>Undo</source>
-        <translation type="unfinished">Deshacer</translation>
+        <translation>Deshacer</translation>
     </message>
     <message>
         <source>Undoes the last change while its toast shows. It works in mail, in the calendar and in a message you write, when the focus is not in a text field.</source>
-        <translation type="unfinished"></translation>
+        <translation>Deshace el último cambio mientras se muestra su aviso. Funciona en el correo, en el calendario y en un mensaje que escribes, cuando el foco no está en un campo de texto.</translation>
     </message>
     <message>
         <source>New message</source>
-        <translation type="unfinished">Mensaje nuevo</translation>
+        <translation>Mensaje nuevo</translation>
     </message>
     <message>
         <source>In the menu bar.</source>
-        <translation type="unfinished"></translation>
+        <translation>En la barra de menús.</translation>
     </message>
     <message>
         <source>opens a new message</source>
-        <translation type="unfinished"></translation>
+        <translation>abre un mensaje nuevo</translation>
     </message>
     <message>
         <source>Minimize</source>
-        <translation type="unfinished">Minimizar</translation>
+        <translation>Minimizar</translation>
     </message>
     <message>
         <source>minimizes the window</source>
-        <translation type="unfinished"></translation>
+        <translation>minimiza la ventana</translation>
     </message>
     <message>
         <source>Next</source>
-        <translation type="unfinished">Siguiente</translation>
+        <translation>Siguiente</translation>
     </message>
     <message>
         <source>Previous</source>
-        <translation type="unfinished">Anterior</translation>
+        <translation>Anterior</translation>
     </message>
     <message>
         <source>Search</source>
-        <translation type="unfinished">Buscar</translation>
+        <translation>Buscar</translation>
     </message>
     <message>
         <source>Show or hide the sidebar</source>
-        <translation type="unfinished"></translation>
+        <translation>Mostrar u ocultar la barra lateral</translation>
     </message>
     <message>
         <source>Keyboard shortcuts</source>
-        <translation type="unfinished">Atajos de teclado</translation>
+        <translation>Atajos de teclado</translation>
     </message>
     <message>
         <source>Opens the sheet of keys.</source>
-        <translation type="unfinished"></translation>
+        <translation>Abre la hoja de atajos.</translation>
     </message>
     <message>
         <source>Zoom in</source>
-        <translation type="unfinished">Acercar</translation>
+        <translation>Acercar</translation>
     </message>
     <message>
         <source>Also in the previewer.</source>
-        <translation type="unfinished"></translation>
+        <translation>También en el visor.</translation>
     </message>
     <message>
         <source>Zoom out</source>
-        <translation type="unfinished">Alejar</translation>
+        <translation>Alejar</translation>
     </message>
     <message>
         <source>Reset zoom</source>
-        <translation type="unfinished"></translation>
+        <translation>Restablecer zoom</translation>
     </message>
     <message>
         <source>In mail and the previewer.</source>
-        <translation type="unfinished"></translation>
+        <translation>En el correo y en el visor.</translation>
     </message>
     <message>
         <source>Go to account %1</source>
-        <translation type="unfinished"></translation>
+        <translation>Ir a la cuenta %1</translation>
     </message>
     <message>
         <source>One row for each account place in the rail, 1 to 9.</source>
-        <translation type="unfinished"></translation>
+        <translation>Una fila para cada posición de cuenta en el raíl, de 1 a 9.</translation>
     </message>
     <message>
         <source>Open</source>
-        <translation type="unfinished">Abrir</translation>
+        <translation>Abrir</translation>
     </message>
     <message>
         <source>Archive</source>
-        <translation type="unfinished"></translation>
+        <translation>Archivar</translation>
     </message>
     <message>
         <source>Delete</source>
-        <translation type="unfinished">Eliminar</translation>
+        <translation>Eliminar</translation>
     </message>
     <message>
         <source>Star</source>
-        <translation type="unfinished"></translation>
+        <translation>Destacar</translation>
     </message>
     <message>
         <source>Mark as read or unread</source>
-        <translation type="unfinished">Marcar como leído o no leído</translation>
+        <translation>Marcar como leído o no leído</translation>
     </message>
     <message>
         <source>Move to folder</source>
-        <translation type="unfinished">Mover a carpeta</translation>
+        <translation>Mover a carpeta</translation>
     </message>
     <message>
         <source>Select</source>
-        <translation type="unfinished">Seleccionar</translation>
+        <translation>Seleccionar</translation>
     </message>
     <message>
         <source>Select the next</source>
-        <translation type="unfinished"></translation>
+        <translation>Seleccionar la siguiente</translation>
     </message>
     <message>
         <source>Select the previous</source>
-        <translation type="unfinished"></translation>
+        <translation>Seleccionar la anterior</translation>
     </message>
     <message>
         <source>Select all</source>
-        <translation type="unfinished">Seleccionar todo</translation>
+        <translation>Seleccionar todo</translation>
     </message>
     <message>
         <source>While the list has the focus.</source>
-        <translation type="unfinished"></translation>
+        <translation>Mientras la lista tiene el foco.</translation>
     </message>
     <message>
         <source>Message details</source>
-        <translation type="unfinished">Detalles del mensaje</translation>
+        <translation>Detalles del mensaje</translation>
     </message>
     <message>
         <source>View original</source>
-        <translation type="unfinished">Ver original</translation>
+        <translation>Ver original</translation>
     </message>
     <message>
         <source>View options</source>
-        <translation type="unfinished">Opciones de vista</translation>
+        <translation>Opciones de vista</translation>
     </message>
     <message>
         <source>Open or close the pane</source>
-        <translation type="unfinished"></translation>
+        <translation>Abrir o cerrar el panel</translation>
     </message>
     <message>
         <source>In full view, from the list to the thread and back.</source>
-        <translation type="unfinished"></translation>
+        <translation>En la vista completa, de la lista a la conversación y vuelta.</translation>
     </message>
     <message>
         <source>Full view</source>
-        <translation type="unfinished"></translation>
+        <translation>Vista completa</translation>
     </message>
     <message>
         <source>Go to Unified Inbox</source>
-        <translation type="unfinished">Ir a Bandeja unificada</translation>
+        <translation>Ir a Bandeja unificada</translation>
     </message>
     <message>
         <source>Go to Starred</source>
-        <translation type="unfinished">Ir a Destacados</translation>
+        <translation>Ir a Destacados</translation>
     </message>
     <message>
         <source>Go to Sent</source>
-        <translation type="unfinished">Ir a Enviados</translation>
+        <translation>Ir a Enviados</translation>
     </message>
     <message>
         <source>Go to Drafts</source>
-        <translation type="unfinished">Ir a Borradores</translation>
+        <translation>Ir a Borradores</translation>
     </message>
     <message>
         <source>Go to Archive</source>
-        <translation type="unfinished">Ir a Archivo</translation>
+        <translation>Ir a Archivo</translation>
     </message>
     <message>
         <source>Reply</source>
-        <translation type="unfinished">Responder</translation>
+        <translation>Responder</translation>
     </message>
     <message>
         <source>Reply all</source>
-        <translation type="unfinished">Responder a todos</translation>
+        <translation>Responder a todos</translation>
     </message>
     <message>
         <source>Reply to list</source>
-        <translation type="unfinished">Responder a la lista</translation>
+        <translation>Responder a la lista</translation>
     </message>
     <message>
         <source>New event</source>
-        <translation type="unfinished">Nuevo evento</translation>
+        <translation>Nuevo evento</translation>
     </message>
     <message>
         <source>Today</source>
-        <translation type="unfinished">Hoy</translation>
+        <translation>Hoy</translation>
     </message>
     <message>
         <source>Day</source>
-        <translation type="unfinished">Día</translation>
+        <translation>Día</translation>
     </message>
     <message>
         <source>Week</source>
-        <translation type="unfinished">Semana</translation>
+        <translation>Semana</translation>
     </message>
     <message>
         <source>Month</source>
-        <translation type="unfinished">Mes</translation>
+        <translation>Mes</translation>
     </message>
     <message>
         <source>Edit event</source>
-        <translation type="unfinished">Editar evento</translation>
+        <translation>Editar evento</translation>
     </message>
     <message>
         <source>Send</source>
-        <translation type="unfinished">Enviar</translation>
+        <translation>Enviar</translation>
     </message>
     <message>
         <source>Send and archive</source>
-        <translation type="unfinished">Enviar y archivar</translation>
+        <translation>Enviar y archivar</translation>
     </message>
     <message>
         <source>Send later</source>
-        <translation type="unfinished">Enviar más tarde</translation>
+        <translation>Enviar más tarde</translation>
     </message>
     <message>
         <source>Pop out</source>
-        <translation type="unfinished">Abrir aparte</translation>
+        <translation>Abrir aparte</translation>
     </message>
     <message>
         <source>Attach files</source>
-        <translation type="unfinished">Adjuntar archivos</translation>
+        <translation>Adjuntar archivos</translation>
     </message>
     <message>
         <source>Write in your text editor</source>
-        <translation type="unfinished"></translation>
+        <translation>Escribir en tu editor de texto</translation>
     </message>
     <message>
         <source>Bold</source>
-        <translation type="unfinished">Negrita</translation>
+        <translation>Negrita</translation>
     </message>
     <message>
         <source>makes text bold</source>
-        <translation type="unfinished"></translation>
+        <translation>pone el texto en negrita</translation>
     </message>
     <message>
         <source>Italic</source>
-        <translation type="unfinished">Cursiva</translation>
+        <translation>Cursiva</translation>
     </message>
     <message>
         <source>makes text italic</source>
-        <translation type="unfinished"></translation>
+        <translation>pone el texto en cursiva</translation>
     </message>
     <message>
         <source>Underline</source>
-        <translation type="unfinished">Subrayado</translation>
+        <translation>Subrayado</translation>
     </message>
     <message>
         <source>underlines text</source>
-        <translation type="unfinished"></translation>
+        <translation>subraya el texto</translation>
     </message>
     <message>
         <source>Strikethrough</source>
-        <translation type="unfinished">Tachado</translation>
+        <translation>Tachado</translation>
     </message>
     <message>
         <source>strikes text through</source>
-        <translation type="unfinished"></translation>
+        <translation>tacha el texto</translation>
     </message>
     <message>
         <source>Code</source>
-        <translation type="unfinished">Código</translation>
+        <translation>Código</translation>
     </message>
     <message>
         <source>makes text code</source>
-        <translation type="unfinished"></translation>
+        <translation>pone el texto como código</translation>
     </message>
     <message>
         <source>Link</source>
-        <translation type="unfinished">Enlace</translation>
+        <translation>Enlace</translation>
     </message>
     <message>
         <source>opens the link editor</source>
-        <translation type="unfinished"></translation>
+        <translation>abre el editor de enlaces</translation>
     </message>
     <message>
         <source>Numbered list</source>
-        <translation type="unfinished">Lista numerada</translation>
+        <translation>Lista numerada</translation>
     </message>
     <message>
         <source>starts a numbered list</source>
-        <translation type="unfinished"></translation>
+        <translation>empieza una lista numerada</translation>
     </message>
     <message>
         <source>Bulleted list</source>
-        <translation type="unfinished">Lista con viñetas</translation>
+        <translation>Lista con viñetas</translation>
     </message>
     <message>
         <source>starts a bulleted list</source>
-        <translation type="unfinished"></translation>
+        <translation>empieza una lista con viñetas</translation>
     </message>
     <message>
         <source>Quote</source>
-        <translation type="unfinished">Cita</translation>
+        <translation>Cita</translation>
     </message>
     <message>
         <source>makes a quote</source>
-        <translation type="unfinished"></translation>
+        <translation>crea una cita</translation>
     </message>
     <message>
         <source>Increase indent</source>
-        <translation type="unfinished">Aumentar sangría</translation>
+        <translation>Aumentar sangría</translation>
     </message>
     <message>
         <source>increases the indent</source>
-        <translation type="unfinished"></translation>
+        <translation>aumenta la sangría</translation>
     </message>
     <message>
         <source>Decrease indent</source>
-        <translation type="unfinished">Reducir sangría</translation>
+        <translation>Reducir sangría</translation>
     </message>
     <message>
         <source>decreases the indent</source>
-        <translation type="unfinished"></translation>
+        <translation>reduce la sangría</translation>
     </message>
     <message>
         <source>Remove formatting</source>
-        <translation type="unfinished">Quitar formato</translation>
+        <translation>Quitar formato</translation>
     </message>
     <message>
         <source>removes the formatting</source>
-        <translation type="unfinished"></translation>
+        <translation>quita el formato</translation>
     </message>
     <message>
         <source>Paste as text</source>
-        <translation type="unfinished">Pegar como texto</translation>
+        <translation>Pegar como texto</translation>
     </message>
     <message>
         <source>pastes as text</source>
-        <translation type="unfinished"></translation>
+        <translation>pega como texto</translation>
     </message>
     <message>
         <source>Snippets</source>
-        <translation type="unfinished">Fragmentos</translation>
+        <translation>Fragmentos</translation>
     </message>
     <message>
         <source>opens the snippets</source>
-        <translation type="unfinished"></translation>
+        <translation>abre los fragmentos</translation>
     </message>
     <message>
         <source>Save</source>
-        <translation type="unfinished">Guardar</translation>
+        <translation>Guardar</translation>
     </message>
     <message>
         <source>saves the file</source>
-        <translation type="unfinished"></translation>
+        <translation>guarda el archivo</translation>
     </message>
     <message>
         <source>Copy</source>
-        <translation type="unfinished">Copiar</translation>
+        <translation>Copiar</translation>
     </message>
     <message>
         <source>copies the file</source>
-        <translation type="unfinished"></translation>
+        <translation>copia el archivo</translation>
     </message>
     <message>
         <source>Open in another app</source>
-        <translation type="unfinished"></translation>
+        <translation>Abrir en otra app</translation>
     </message>
     <message>
         <source>opens the file in another app</source>
-        <translation type="unfinished"></translation>
+        <translation>abre el archivo en otra app</translation>
     </message>
     <message>
         <source>Actual size</source>
-        <translation type="unfinished"></translation>
+        <translation>Tamaño real</translation>
     </message>
     <message>
         <source>In the previewer.</source>
-        <translation type="unfinished"></translation>
+        <translation>En el visor.</translation>
     </message>
     <message>
         <source>shows the actual size</source>
-        <translation type="unfinished"></translation>
+        <translation>muestra el tamaño real</translation>
     </message>
     <message>
         <source>Play or pause</source>
-        <translation type="unfinished"></translation>
+        <translation>Reproducir o pausar</translation>
     </message>
     <message>
         <source>plays or pauses</source>
-        <translation type="unfinished"></translation>
+        <translation>reproduce o pausa</translation>
     </message>
     <message>
         <source>Full screen</source>
-        <translation type="unfinished">Pantalla completa</translation>
+        <translation>Pantalla completa</translation>
     </message>
     <message>
         <source>shows the file in full screen</source>
-        <translation type="unfinished"></translation>
+        <translation>muestra el archivo a pantalla completa</translation>
     </message>
     <message>
         <source>Save all</source>
-        <translation type="unfinished">Guardar todo</translation>
+        <translation>Guardar todo</translation>
     </message>
     <message>
         <source>saves every file</source>
-        <translation type="unfinished"></translation>
+        <translation>guarda todos los archivos</translation>
     </message>
     <message>
         <source>Ask AI</source>
-        <translation type="unfinished"></translation>
+        <translation>Preguntar a la IA</translation>
     </message>
     <message>
         <source>HTML view</source>
-        <translation type="unfinished"></translation>
+        <translation>Vista HTML</translation>
     </message>
     <message>
         <source>Find in source</source>
-        <translation type="unfinished"></translation>
+        <translation>Buscar en el código fuente</translation>
     </message>
     <message>
         <source>Next match</source>
-        <translation type="unfinished"></translation>
+        <translation>Coincidencia siguiente</translation>
     </message>
     <message>
         <source>Previous match</source>
-        <translation type="unfinished"></translation>
+        <translation>Coincidencia anterior</translation>
     </message>
     <message>
         <source>Save as .eml</source>
-        <translation type="unfinished"></translation>
+        <translation>Guardar como .eml</translation>
     </message>
     <message>
         <source>Copy source</source>
-        <translation type="unfinished"></translation>
+        <translation>Copiar código fuente</translation>
     </message>
     <message>
         <source>Confirm a dialog</source>
-        <translation type="unfinished"></translation>
+        <translation>Confirmar un diálogo</translation>
     </message>
     <message>
         <source>Where a plain Enter is not safe.</source>
-        <translation type="unfinished"></translation>
+        <translation>Donde Intro por sí solo no es seguro.</translation>
     </message>
     <message>
         <source>confirms the dialog</source>
-        <translation type="unfinished"></translation>
+        <translation>confirma el diálogo</translation>
     </message>
     <message>
         <source>Save booking settings</source>
-        <translation type="unfinished"></translation>
+        <translation>Guardar los ajustes de reservas</translation>
     </message>
     <message>
         <source>Confirm a booking</source>
-        <translation type="unfinished"></translation>
+        <translation>Confirmar una reserva</translation>
     </message>
     <message>
         <source>runs %1</source>
-        <translation type="unfinished"></translation>
+        <translation>ejecuta «%1»</translation>
     </message>
     <message>
         <source>Here %1 opens the link editor, not the command palette.</source>
-        <translation type="unfinished"></translation>
+        <translation>Aquí %1 abre el editor de enlaces, no la paleta de comandos.</translation>
     </message>
     <message>
         <source>In the calendar, the menu bar&apos;s New message takes %1 first.</source>
-        <translation type="unfinished"></translation>
+        <translation>En el calendario, Mensaje nuevo de la barra de menús responde antes a %1.</translation>
     </message>
     <message>
         <source>App</source>
-        <translation type="unfinished"></translation>
+        <translation>App</translation>
     </message>
     <message>
         <source>app</source>
-        <translation type="unfinished"></translation>
+        <translation>app</translation>
     </message>
     <message>
         <source>In every page, unless a row says where.</source>
-        <translation type="unfinished"></translation>
+        <translation>En todas las páginas, salvo que una fila indique dónde.</translation>
     </message>
     <message>
         <source>Mail and calendar</source>
-        <translation type="unfinished"></translation>
+        <translation>Correo y calendario</translation>
     </message>
     <message>
         <source>mail and calendar</source>
-        <translation type="unfinished"></translation>
+        <translation>correo y calendario</translation>
     </message>
     <message>
         <source>In both the mail and the calendar page.</source>
-        <translation type="unfinished"></translation>
+        <translation>En la página del correo y en la del calendario.</translation>
     </message>
     <message>
         <source>Mail</source>
-        <translation type="unfinished">Correo</translation>
+        <translation>Correo</translation>
     </message>
     <message>
         <source>mail</source>
-        <translation type="unfinished"></translation>
+        <translation>correo</translation>
     </message>
     <message>
         <source>In the mail list and the reader.</source>
-        <translation type="unfinished"></translation>
+        <translation>En la lista de correo y en el lector.</translation>
     </message>
     <message>
         <source>Calendar</source>
-        <translation type="unfinished">Calendario</translation>
+        <translation>Calendario</translation>
     </message>
     <message>
         <source>calendar</source>
-        <translation type="unfinished"></translation>
+        <translation>calendario</translation>
     </message>
     <message>
         <source>Composer</source>
-        <translation type="unfinished"></translation>
+        <translation>Redacción</translation>
     </message>
     <message>
         <source>composer</source>
-        <translation type="unfinished"></translation>
+        <translation>redacción</translation>
     </message>
     <message>
         <source>While you write a message. One press only. A key that types text needs %1.</source>
-        <translation type="unfinished"></translation>
+        <translation>Mientras escribes un mensaje. Una sola pulsación. Una tecla que escribe texto necesita %1.</translation>
     </message>
     <message>
         <source>Text editor</source>
-        <translation type="unfinished">Editor de texto</translation>
+        <translation>Editor de texto</translation>
     </message>
     <message>
         <source>text editor</source>
-        <translation type="unfinished"></translation>
+        <translation>editor de texto</translation>
     </message>
     <message>
         <source>Formats in a message you write. One press only. A key that types text needs %1.</source>
-        <translation type="unfinished"></translation>
+        <translation>Da formato en un mensaje que escribes. Una sola pulsación. Una tecla que escribe texto necesita %1.</translation>
     </message>
     <message>
         <source>Attachments and the previewer</source>
-        <translation type="unfinished"></translation>
+        <translation>Adjuntos y visor</translation>
     </message>
     <message>
         <source>attachments</source>
-        <translation type="unfinished"></translation>
+        <translation>adjuntos</translation>
     </message>
     <message>
         <source>On a focused attachment, and in the previewer. One press only.</source>
-        <translation type="unfinished"></translation>
+        <translation>En un adjunto con el foco y en el visor. Una sola pulsación.</translation>
     </message>
     <message>
         <source>Signature editor</source>
-        <translation type="unfinished"></translation>
+        <translation>Editor de firmas</translation>
     </message>
     <message>
         <source>signature editor</source>
-        <translation type="unfinished"></translation>
+        <translation>editor de firmas</translation>
     </message>
     <message>
         <source>A key that types text needs %1.</source>
-        <translation type="unfinished"></translation>
+        <translation>Una tecla que escribe texto necesita %1.</translation>
     </message>
     <message>
         <source>Original message</source>
-        <translation type="unfinished"></translation>
+        <translation>Mensaje original</translation>
     </message>
     <message>
         <source>original message</source>
-        <translation type="unfinished"></translation>
+        <translation>mensaje original</translation>
     </message>
     <message>
         <source>In the window of View original. A key that types text needs %1.</source>
-        <translation type="unfinished"></translation>
+        <translation>En la ventana de Ver original. Una tecla que escribe texto necesita %1.</translation>
     </message>
     <message>
         <source>Dialogs and booking</source>
-        <translation type="unfinished"></translation>
+        <translation>Diálogos y reservas</translation>
     </message>
     <message>
         <source>dialogs and booking</source>
-        <translation type="unfinished"></translation>
+        <translation>diálogos y reservas</translation>
     </message>
     <message>
         <source>In a dialog, one press only. In a booking form, a key that types text needs %1.</source>
-        <translation type="unfinished"></translation>
+        <translation>En un diálogo, una sola pulsación. En un formulario de reservas, una tecla que escribe texto necesita %1.</translation>
     </message>
     <message>
         <source>In the calendar page. Mail and calendar never take keys at the same time, so both can use %1.</source>
-        <translation type="unfinished"></translation>
+        <translation>En la página del calendario. El correo y el calendario nunca reciben teclas a la vez, así que ambos pueden usar %1.</translation>
     </message>
     <message>
         <source>in mail and the calendar</source>
-        <translation type="unfinished"></translation>
+        <translation>en el correo y en el calendario</translation>
     </message>
     <message>
         <source>in mail</source>
-        <translation type="unfinished"></translation>
+        <translation>en el correo</translation>
     </message>
     <message>
         <source>in the calendar</source>
-        <translation type="unfinished"></translation>
+        <translation>en el calendario</translation>
     </message>
     <message>
         <source>in a message you write</source>
-        <translation type="unfinished"></translation>
+        <translation>en un mensaje que escribes</translation>
     </message>
     <message>
         <source>in the text editor</source>
-        <translation type="unfinished"></translation>
+        <translation>en el editor de texto</translation>
     </message>
     <message>
         <source>on a focused attachment or in the previewer</source>
-        <translation type="unfinished"></translation>
+        <translation>en un adjunto con el foco o en el visor</translation>
     </message>
     <message>
         <source>in the previewer</source>
-        <translation type="unfinished"></translation>
+        <translation>en el visor</translation>
     </message>
     <message>
         <source>in a dialog</source>
-        <translation type="unfinished"></translation>
+        <translation>en un diálogo</translation>
     </message>
     <message>
         <source>in the signature editor</source>
-        <translation type="unfinished"></translation>
+        <translation>en el editor de firmas</translation>
     </message>
     <message>
         <source>in the window of View original</source>
-        <translation type="unfinished"></translation>
+        <translation>en la ventana de Ver original</translation>
     </message>
     <message>
         <source>in a booking form</source>
-        <translation type="unfinished"></translation>
+        <translation>en un formulario de reservas</translation>
     </message>
     <message>
         <source>in the menu bar</source>
-        <translation type="unfinished"></translation>
+        <translation>en la barra de menús</translation>
     </message>
     <message>
         <source>A message you write</source>
-        <translation type="unfinished"></translation>
+        <translation>Un mensaje que escribes</translation>
     </message>
     <message>
         <source>a message you write</source>
-        <translation type="unfinished"></translation>
+        <translation>un mensaje que escribes</translation>
     </message>
     <message>
         <source>The text editor</source>
-        <translation type="unfinished"></translation>
+        <translation>El editor de texto</translation>
     </message>
     <message>
         <source>the text editor</source>
-        <translation type="unfinished"></translation>
+        <translation>el editor de texto</translation>
     </message>
     <message>
         <source>An attachment</source>
-        <translation type="unfinished"></translation>
+        <translation>Un adjunto</translation>
     </message>
     <message>
         <source>an attachment</source>
-        <translation type="unfinished"></translation>
+        <translation>un adjunto</translation>
     </message>
     <message>
         <source>The previewer</source>
-        <translation type="unfinished"></translation>
+        <translation>El visor</translation>
     </message>
     <message>
         <source>the previewer</source>
-        <translation type="unfinished"></translation>
+        <translation>el visor</translation>
     </message>
     <message>
         <source>A dialog</source>
-        <translation type="unfinished"></translation>
+        <translation>Un diálogo</translation>
     </message>
     <message>
         <source>a dialog</source>
-        <translation type="unfinished"></translation>
+        <translation>un diálogo</translation>
     </message>
     <message>
         <source>Your %1 %2 %3, not %4.</source>
-        <translation type="unfinished"></translation>
+        <translation>Tu atajo %1 %2 %3, no «%4».</translation>
     </message>
     <message>
         <source>Your %1 %2 %3.</source>
-        <translation type="unfinished"></translation>
+        <translation>Tu atajo %1 %2 %3.</translation>
     </message>
     <message>
         <source>%1 is also a key of your own.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 es también un atajo tuyo.</translation>
     </message>
     <message>
         <source>Press the keys, then %1. Up to four presses, such as %2.</source>
-        <translation type="unfinished"></translation>
+        <translation>Pulsa las teclas y luego %1. Hasta cuatro pulsaciones, como %2.</translation>
     </message>
     <message>
         <source>Press a key first.</source>
-        <translation type="unfinished"></translation>
+        <translation>Pulsa antes una tecla.</translation>
     </message>
     <message>
         <source>Press a key with %1.</source>
-        <translation type="unfinished"></translation>
+        <translation>Pulsa una tecla con %1.</translation>
     </message>
     <message>
         <source>Hyperbox cannot use this key. Press another key.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox no puede usar esta tecla. Pulsa otra.</translation>
     </message>
     <message>
         <source>%1 moves between controls. Press another key.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 mueve el foco entre los controles. Pulsa otra tecla.</translation>
     </message>
     <message>
         <source>Backspace took %1 away. Press the next key, then %2.</source>
-        <translation type="unfinished"></translation>
+        <translation>Retroceso quitó %1. Pulsa la tecla siguiente y luego %2.</translation>
     </message>
     <message>
         <source>A key can have four presses at most. %1 keeps %2.</source>
-        <translation type="unfinished"></translation>
+        <translation>Un atajo puede tener cuatro pulsaciones como máximo. %1 guarda %2.</translation>
     </message>
     <message>
         <source>Press one more key, or %1 to keep these keys.</source>
-        <translation type="unfinished"></translation>
+        <translation>Pulsa una tecla más, o %1 para guardar estas.</translation>
     </message>
     <message>
         <source>%1 keeps %2.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 guarda %2.</translation>
     </message>
     <message>
         <source>Press a second key.</source>
-        <translation type="unfinished"></translation>
+        <translation>Pulsa una segunda tecla.</translation>
     </message>
     <message>
         <source>Press a third key.</source>
-        <translation type="unfinished"></translation>
+        <translation>Pulsa una tercera tecla.</translation>
     </message>
     <message>
         <source>%1 starts other keys, such as %2 on %3.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 es el inicio de otros atajos, como %2 en «%3».</translation>
     </message>
     <message>
         <source>%1 is already your key for %2. %3 moves it here.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 ya es tu atajo de «%2». %3 lo mueve aquí.</translation>
     </message>
     <message>
         <source>Move it here</source>
-        <translation type="unfinished"></translation>
+        <translation>Moverlo aquí</translation>
     </message>
     <message>
         <source>%1 starts your key %2 for %3. %4 removes that key and keeps %1 here.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 es el inicio de tu atajo %2 de «%3». %4 quita ese atajo y guarda %1 aquí.</translation>
     </message>
     <message>
         <source>Replace it</source>
-        <translation type="unfinished"></translation>
+        <translation>Reemplazarlo</translation>
     </message>
     <message>
         <source>Your key %1 for %2 blocks %3. %4 removes %1 and keeps %3 here.</source>
-        <translation type="unfinished"></translation>
+        <translation>Tu atajo %1 de «%2» bloquea %3. %4 quita %1 y guarda %3 aquí.</translation>
     </message>
     <message>
         <source>%1 and %2</source>
-        <translation type="unfinished">%1 y %2</translation>
+        <translation>%1 y %2</translation>
     </message>
     <message>
         <source>%1 starts your keys for %2.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 es el inicio de tus atajos de %2.</translation>
     </message>
     <message>
         <source>%1 is in your keys for %2.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 está en tus atajos de %2.</translation>
     </message>
     <message>
         <source>%1 removes both and keeps %2 here.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 quita ambos y guarda %2 aquí.</translation>
     </message>
     <message>
         <source>%1 removes them and keeps %2 here.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 los quita y guarda %2 aquí.</translation>
     </message>
     <message>
         <source>Replace them</source>
-        <translation type="unfinished"></translation>
+        <translation>Reemplazarlos</translation>
     </message>
     <message>
         <source>Press another key.</source>
-        <translation type="unfinished"></translation>
+        <translation>Pulsa otra tecla.</translation>
     </message>
     <message>
         <source>%1 belongs to text fields and lists.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 pertenece a los campos de texto y las listas.</translation>
     </message>
     <message>
         <source>macOS uses %1.</source>
-        <translation type="unfinished"></translation>
+        <translation>macOS usa %1.</translation>
     </message>
     <message>
         <source>Your desktop keeps keys with %1, such as %2.</source>
-        <translation type="unfinished"></translation>
+        <translation>Tu escritorio se reserva los atajos con %1, como %2.</translation>
     </message>
     <message>
         <source>Windows uses %1.</source>
-        <translation type="unfinished"></translation>
+        <translation>Windows usa %1.</translation>
     </message>
     <message>
         <source>Your desktop uses %1.</source>
-        <translation type="unfinished"></translation>
+        <translation>Tu escritorio usa %1.</translation>
     </message>
     <message>
         <source>%1 types text while you write. Add %2.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 escribe texto mientras redactas. Añade %2.</translation>
     </message>
     <message>
         <source>Press one key with %1.</source>
-        <translation type="unfinished"></translation>
+        <translation>Pulsa una tecla con %1.</translation>
     </message>
     <message>
         <source>Press one key.</source>
-        <translation type="unfinished"></translation>
+        <translation>Pulsa una sola tecla.</translation>
     </message>
     <message>
         <source>%1 also works in %2, which takes one press, not %3.</source>
-        <translation type="unfinished"></translation>
+        <translation>«%1» también funciona en %2, que admite una sola pulsación, no %3.</translation>
     </message>
     <message>
         <source>%1 takes one press, not %2.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 admite una sola pulsación, no %2.</translation>
     </message>
     <message>
         <source>%1 has %2 already.</source>
-        <translation type="unfinished"></translation>
+        <translation>«%1» ya tiene %2.</translation>
     </message>
     <message>
         <source>Hyperbox keeps 512 keys of your own at most, so it cannot add %1. Remove one first.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox guarda como máximo 512 atajos tuyos, así que no puede añadir %1. Quita uno antes.</translation>
     </message>
     <message>
         <source>Hyperbox cannot use this key.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox no puede usar esta tecla.</translation>
     </message>
     <message>
         <source>Your key %1 for %2 blocks %3. Remove that key first.</source>
-        <translation type="unfinished"></translation>
+        <translation>Tu atajo %1 de «%2» bloquea %3. Quita antes ese atajo.</translation>
     </message>
     <message>
         <source>%1 starts %2, a key %3 has already.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 es el inicio de %2, un atajo que «%3» ya tiene.</translation>
     </message>
     <message>
         <source>%1 already runs %2, so %3 cannot finish.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 ya ejecuta «%2», así que %3 no puede completarse.</translation>
     </message>
     <message>
         <source>%1 runs %2</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 ejecuta «%2»</translation>
     </message>
     <message>
         <source>%1 runs %2 %3</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 ejecuta «%2» %3</translation>
     </message>
     <message>
         <source>%1, and it is your key for %2.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1, y es tu atajo de «%2».</translation>
     </message>
     <message>
         <source>%1 cannot finish, because %2 runs %3 first. Press another first key.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 no puede completarse, porque %2 ejecuta antes «%3». Pulsa otra primera tecla.</translation>
     </message>
     <message>
         <source>Hyperbox cannot read this saved key.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox no puede leer este atajo guardado.</translation>
     </message>
     <message>
         <source>An action this version of Hyperbox does not have.</source>
-        <translation type="unfinished"></translation>
+        <translation>Una acción que esta versión de Hyperbox no tiene.</translation>
     </message>
     <message>
         <source>%1 (%2):</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 (%2):</translation>
     </message>
     <message>
         <source>this is now a built-in key.</source>
-        <translation type="unfinished"></translation>
+        <translation>ahora es un atajo integrado.</translation>
     </message>
     <message>
         <source>this key is saved two times. Hyperbox uses one.</source>
-        <translation type="unfinished"></translation>
+        <translation>este atajo está guardado dos veces. Hyperbox usa uno.</translation>
     </message>
     <message>
         <source>this key starts other keys, such as %1 on %2.</source>
-        <translation type="unfinished"></translation>
+        <translation>este atajo es el inicio de otros, como %1 en «%2».</translation>
     </message>
     <message>
         <source>%1 runs %2 first.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 ejecuta antes «%2».</translation>
     </message>
     <message>
         <source>%1 uses this key.</source>
-        <translation type="unfinished"></translation>
+        <translation>«%1» usa este atajo.</translation>
     </message>
     <message>
         <source>your key for %1 uses this key.</source>
-        <translation type="unfinished"></translation>
+        <translation>tu atajo de «%1» usa estas teclas.</translation>
     </message>
     <message>
         <source>another key uses this key.</source>
-        <translation type="unfinished"></translation>
+        <translation>otro atajo usa estas teclas.</translation>
     </message>
     <message>
         <source>text fields and lists now keep this key.</source>
-        <translation type="unfinished"></translation>
+        <translation>los campos de texto y las listas se reservan ahora este atajo.</translation>
     </message>
     <message>
         <source>your desktop uses this key.</source>
-        <translation type="unfinished"></translation>
+        <translation>tu escritorio usa este atajo.</translation>
     </message>
     <message>
         <source>this action now takes one press.</source>
-        <translation type="unfinished"></translation>
+        <translation>esta acción admite ahora una sola pulsación.</translation>
     </message>
     <message>
         <source>%1 types text where you write now.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 escribe ahora texto donde redactas.</translation>
     </message>
     <message>
         <source>Hyperbox keeps 512 keys of your own at most.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox guarda como máximo 512 atajos tuyos.</translation>
     </message>
     <message>
         <source>Hyperbox cannot read this key.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox no puede leer este atajo.</translation>
     </message>
     <message>
         <source>Remove a saved key that did not load</source>
-        <translation type="unfinished"></translation>
+        <translation>Quitar un atajo guardado que no se cargó</translation>
     </message>
     <message>
         <source>Remove a key for %1 that did not load</source>
-        <translation type="unfinished"></translation>
+        <translation>Quitar un atajo de %1 que no se cargó</translation>
     </message>
     <message>
         <source>Remove %1, a key that is set aside</source>
-        <translation type="unfinished"></translation>
+        <translation>Quitar %1, un atajo que está apartado</translation>
     </message>
     <message>
         <source>Remove %1, a key that did not load</source>
-        <translation type="unfinished"></translation>
+        <translation>Quitar %1, un atajo que no se cargó</translation>
     </message>
 </context>
 <context>
@@ -10694,7 +10714,7 @@
     </message>
     <message>
         <source>%1 asked Hyperbox to wait. %2 loads at %3.</source>
-        <translation>%1 pidió a Hyperbox que espere. %2 se carga a las %3.</translation>
+        <translation>%1 pidió a Hyperbox que esperara. %2 se carga a las %3.</translation>
     </message>
     <message>
         <source>Sign in to %1 to load older mail.</source>
@@ -10737,7 +10757,7 @@
     </message>
     <message>
         <source>List height %1 pixels</source>
-        <translation type="unfinished"></translation>
+        <translation>Alto de la lista: %1 píxeles</translation>
     </message>
     <message>
         <source>Back</source>
@@ -10961,11 +10981,11 @@
     </message>
     <message>
         <source>Insert booking link: %1</source>
-        <translation>Insertar enlace de reserva: %1</translation>
+        <translation>Insertar enlace de reservas: %1</translation>
     </message>
     <message>
         <source>Share times…</source>
-        <translation>Compartir horarios…</translation>
+        <translation>Compartir horas…</translation>
     </message>
     <message>
         <source>Type a command, folder, or person</source>
@@ -10973,11 +10993,11 @@
     </message>
     <message>
         <source>Select all</source>
-        <translation type="unfinished">Seleccionar todo</translation>
+        <translation>Seleccionar todo</translation>
     </message>
     <message>
         <source>Select unread</source>
-        <translation type="unfinished"></translation>
+        <translation>Seleccionar no leídas</translation>
     </message>
     <message>
         <source>Search</source>
@@ -11214,7 +11234,7 @@
     </message>
     <message>
         <source>Hyperbox is back to version %1</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox ha vuelto a la versión %1</translation>
     </message>
     <message>
         <source>Hyperbox %1 did not install</source>
@@ -11412,7 +11432,7 @@
     </message>
     <message>
         <source>%1 asked Hyperbox to wait. The message downloads at %2.</source>
-        <translation>%1 pidió a Hyperbox que espere. El mensaje se descarga a las %2.</translation>
+        <translation>%1 pidió a Hyperbox que esperara. El mensaje se descarga a las %2.</translation>
     </message>
     <message>
         <source>This message was deleted on the server.</source>
@@ -11462,7 +11482,7 @@
     </message>
     <message>
         <source>Saved %1</source>
-        <translation>%1 guardado</translation>
+        <translation>Guardado: %1</translation>
     </message>
     <message>
         <source>Message ID copied.</source>
@@ -11529,639 +11549,639 @@
     <name>OriginalChecks</name>
     <message>
         <source>this sender</source>
-        <translation type="unfinished"></translation>
+        <translation>este remitente</translation>
     </message>
     <message>
         <source>This message really comes from %1</source>
-        <translation type="unfinished"></translation>
+        <translation>Este mensaje viene realmente de %1</translation>
     </message>
     <message>
         <source>All three checks passed. They prove the domain, not that the person or the content is safe.</source>
-        <translation type="unfinished"></translation>
+        <translation>Las tres comprobaciones se superaron. Demuestran el dominio, no que la persona o el contenido sean seguros.</translation>
     </message>
     <message>
         <source>The checks prove the domain, not that the person or the content is safe.</source>
-        <translation type="unfinished"></translation>
+        <translation>Las comprobaciones demuestran el dominio, no que la persona o el contenido sean seguros.</translation>
     </message>
     <message>
         <source>This message may not come from %1</source>
-        <translation type="unfinished"></translation>
+        <translation>Puede que este mensaje no venga de %1</translation>
     </message>
     <message>
         <source>The From address says %1, but the checks failed. Do not open its links or reply with personal details.</source>
-        <translation type="unfinished"></translation>
+        <translation>La dirección De dice %1, pero las comprobaciones fallaron. No abras sus enlaces ni respondas con datos personales.</translation>
     </message>
     <message>
         <source>Nothing proves that this message comes from %1</source>
-        <translation type="unfinished"></translation>
+        <translation>Nada demuestra que este mensaje venga de %1</translation>
     </message>
     <message>
         <source>The checks do not confirm the From address, and they do not reject it. This is common for forwarded mail and mailing lists.</source>
-        <translation type="unfinished"></translation>
+        <translation>Las comprobaciones no confirman la dirección De, pero tampoco la rechazan. Es habitual en el correo reenviado y en las listas de correo.</translation>
     </message>
     <message>
         <source>The server could not finish this check.</source>
-        <translation type="unfinished"></translation>
+        <translation>El servidor no pudo terminar esta comprobación.</translation>
     </message>
     <message>
         <source>The server wrote no result.</source>
-        <translation type="unfinished"></translation>
+        <translation>El servidor no escribió ningún resultado.</translation>
     </message>
     <message>
         <source>Not clear</source>
-        <translation type="unfinished"></translation>
+        <translation>No concluyente</translation>
     </message>
     <message>
         <source>Not checked</source>
-        <translation type="unfinished">Sin comprobar</translation>
+        <translation>Sin comprobar</translation>
     </message>
     <message>
         <source>The domain asks servers to put such mail in Spam.</source>
-        <translation type="unfinished"></translation>
+        <translation>El dominio pide a los servidores que pongan este correo en Spam.</translation>
     </message>
     <message>
         <source>The domain asks servers to refuse such mail.</source>
-        <translation type="unfinished"></translation>
+        <translation>El dominio pide a los servidores que rechacen este correo.</translation>
     </message>
     <message>
         <source>Passed</source>
-        <translation type="unfinished"></translation>
+        <translation>Superada</translation>
     </message>
     <message>
         <source>Failed</source>
-        <translation type="unfinished"></translation>
+        <translation>Fallida</translation>
     </message>
     <message>
         <source>No rule</source>
-        <translation type="unfinished"></translation>
+        <translation>Sin regla</translation>
     </message>
     <message>
         <source>%1 lets this server send its mail.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 permite que este servidor envíe su correo.</translation>
     </message>
     <message>
         <source>%1 does not list this server, but it does not refuse it.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 no incluye este servidor en su lista, pero no lo rechaza.</translation>
     </message>
     <message>
         <source>%1 does not let this server send its mail.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 no permite que este servidor envíe su correo.</translation>
     </message>
     <message>
         <source>%1 does not say which servers send its mail.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 no indica qué servidores envían su correo.</translation>
     </message>
     <message>
         <source>Not signed</source>
-        <translation type="unfinished"></translation>
+        <translation>Sin firmar</translation>
     </message>
     <message>
         <source>%1 signed the message, and nobody changed it on the way.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 firmó el mensaje y nadie lo cambió por el camino.</translation>
     </message>
     <message>
         <source>The signature does not match the message. It is false, or the message changed on the way.</source>
-        <translation type="unfinished"></translation>
+        <translation>La firma no coincide con el mensaje. Es falsa o el mensaje cambió por el camino.</translation>
     </message>
     <message>
         <source>The message has no signature.</source>
-        <translation type="unfinished"></translation>
+        <translation>El mensaje no tiene firma.</translation>
     </message>
     <message>
         <source>The From address matches the domain that passed.</source>
-        <translation type="unfinished"></translation>
+        <translation>La dirección De coincide con el dominio que superó la comprobación.</translation>
     </message>
     <message>
         <source>No check passed for the From domain.</source>
-        <translation type="unfinished"></translation>
+        <translation>Ninguna comprobación se superó para el dominio de De.</translation>
     </message>
     <message>
         <source>%1 does not say what to do with mail that fails.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 no indica qué hacer con el correo que falla.</translation>
     </message>
     <message>
         <source>From</source>
-        <translation type="unfinished">De</translation>
+        <translation>De</translation>
     </message>
     <message>
         <source>Not set</source>
-        <translation type="unfinished">Sin definir</translation>
+        <translation>Sin definir</translation>
     </message>
     <message>
         <source>not proven</source>
-        <translation type="unfinished"></translation>
+        <translation>sin demostrar</translation>
     </message>
     <message>
         <source>Server</source>
-        <translation type="unfinished">Servidor</translation>
+        <translation>Servidor</translation>
     </message>
     <message>
         <source>allowed by %1</source>
-        <translation type="unfinished"></translation>
+        <translation>permitido por %1</translation>
     </message>
     <message>
         <source>not allowed by %1</source>
-        <translation type="unfinished"></translation>
+        <translation>no permitido por %1</translation>
     </message>
     <message>
         <source>Signed by</source>
-        <translation type="unfinished"></translation>
+        <translation>Firmado por</translation>
     </message>
     <message>
         <source>same domain</source>
-        <translation type="unfinished"></translation>
+        <translation>mismo dominio</translation>
     </message>
     <message>
         <source>another domain</source>
-        <translation type="unfinished"></translation>
+        <translation>otro dominio</translation>
     </message>
     <message>
         <source>Reply to</source>
-        <translation type="unfinished"></translation>
+        <translation>Responder a</translation>
     </message>
     <message>
         <source>replies go to From</source>
-        <translation type="unfinished"></translation>
+        <translation>las respuestas van a De</translation>
     </message>
     <message>
         <source>No authentication results</source>
-        <translation type="unfinished"></translation>
+        <translation>Sin resultados de autenticación</translation>
     </message>
     <message>
         <source>The server of this account did not add its checks to the message. Hyperbox shows only results that your own server added.</source>
-        <translation type="unfinished"></translation>
+        <translation>El servidor de esta cuenta no añadió sus comprobaciones al mensaje. Hyperbox solo muestra los resultados que añadió tu propio servidor.</translation>
     </message>
     <message>
         <source>Show headers</source>
-        <translation type="unfinished"></translation>
+        <translation>Mostrar cabeceras</translation>
     </message>
     <message>
         <source>Mark as spam</source>
-        <translation type="unfinished">Marcar como spam</translation>
+        <translation>Marcar como spam</translation>
     </message>
     <message>
         <source>Checks</source>
-        <translation type="unfinished"></translation>
+        <translation>Comprobaciones</translation>
     </message>
     <message>
         <source>Addresses on this message</source>
-        <translation type="unfinished"></translation>
+        <translation>Direcciones de este mensaje</translation>
     </message>
 </context>
 <context>
     <name>OriginalFrame</name>
     <message>
         <source>No subject</source>
-        <translation type="unfinished">Sin asunto</translation>
+        <translation>Sin asunto</translation>
     </message>
     <message>
         <source>Source copied</source>
-        <translation type="unfinished"></translation>
+        <translation>Código fuente copiado</translation>
     </message>
     <message>
         <source>Saved %1</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 guardado</translation>
     </message>
     <message>
         <source>Show in folder</source>
-        <translation type="unfinished">Mostrar en la carpeta</translation>
+        <translation>Mostrar en la carpeta</translation>
     </message>
     <message>
         <source>From %1</source>
-        <translation type="unfinished"></translation>
+        <translation>De %1</translation>
     </message>
     <message>
         <source>Copy source</source>
-        <translation type="unfinished"></translation>
+        <translation>Copiar código fuente</translation>
     </message>
     <message>
         <source>Save as .eml</source>
-        <translation type="unfinished"></translation>
+        <translation>Guardar como .eml</translation>
     </message>
     <message>
         <source>View original</source>
-        <translation type="unfinished">Ver original</translation>
+        <translation>Ver original</translation>
     </message>
     <message>
         <source>Source</source>
-        <translation type="unfinished"></translation>
+        <translation>Código fuente</translation>
     </message>
     <message>
         <source>Parts</source>
-        <translation type="unfinished"></translation>
+        <translation>Partes</translation>
     </message>
     <message>
         <source>Authentication</source>
-        <translation type="unfinished"></translation>
+        <translation>Autenticación</translation>
     </message>
     <message>
         <source>Delivery</source>
-        <translation type="unfinished"></translation>
+        <translation>Entrega</translation>
     </message>
     <message>
         <source>Delivery path</source>
-        <translation type="unfinished"></translation>
+        <translation>Ruta de entrega</translation>
     </message>
     <message>
         <source>Find in source</source>
-        <translation type="unfinished"></translation>
+        <translation>Buscar en el código fuente</translation>
     </message>
     <message>
         <source>The source of the message</source>
-        <translation type="unfinished"></translation>
+        <translation>El código fuente del mensaje</translation>
     </message>
     <message>
         <source>Downloading the original</source>
-        <translation type="unfinished"></translation>
+        <translation>Descargando el original</translation>
     </message>
     <message>
         <source>the server</source>
-        <translation type="unfinished"></translation>
+        <translation>el servidor</translation>
     </message>
     <message>
         <source>You are offline</source>
-        <translation type="unfinished">Estás sin conexión</translation>
+        <translation>Estás sin conexión</translation>
     </message>
     <message>
         <source>Try again</source>
-        <translation type="unfinished">Volver a intentar</translation>
+        <translation>Volver a intentar</translation>
     </message>
     <message>
         <source>Hyperbox downloads the original from %1 when you open it. Connect to the internet, then try again.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox descarga el original desde %1 cuando lo abres. Conéctate a internet y vuelve a intentarlo.</translation>
     </message>
     <message>
         <source>Sign in again</source>
-        <translation type="unfinished">Volver a iniciar sesión</translation>
+        <translation>Volver a iniciar sesión</translation>
     </message>
     <message>
         <source>Open account settings</source>
-        <translation type="unfinished"></translation>
+        <translation>Abrir los ajustes de la cuenta</translation>
     </message>
     <message>
         <source>This account needs a new sign-in before Hyperbox can download the original.</source>
-        <translation type="unfinished"></translation>
+        <translation>Esta cuenta necesita un nuevo inicio de sesión para que Hyperbox pueda descargar el original.</translation>
     </message>
     <message>
         <source>%1 no longer has this message</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 ya no tiene este mensaje</translation>
     </message>
     <message>
         <source>The server no longer has this message</source>
-        <translation type="unfinished"></translation>
+        <translation>El servidor ya no tiene este mensaje</translation>
     </message>
     <message>
         <source>It was deleted or moved on another device, so Hyperbox cannot show the original.</source>
-        <translation type="unfinished"></translation>
+        <translation>Se eliminó o se movió en otro dispositivo, así que Hyperbox no puede mostrar el original.</translation>
     </message>
     <message>
         <source>Hyperbox could not get the original</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox no pudo obtener el original</translation>
     </message>
     <message>
         <source>The server did not answer as expected. Try again in a moment.</source>
-        <translation type="unfinished"></translation>
+        <translation>El servidor no respondió como se esperaba. Vuelve a intentarlo en un momento.</translation>
     </message>
     <message>
         <source>Downloading the original · %1</source>
-        <translation type="unfinished"></translation>
+        <translation>Descargando el original · %1</translation>
     </message>
     <message>
         <source>%1 lines · %2</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 líneas · %2</translation>
     </message>
     <message>
         <source>%1 decoded</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 decodificado</translation>
     </message>
     <message>
         <source>1 part</source>
-        <translation type="unfinished"></translation>
+        <translation>1 parte</translation>
     </message>
     <message>
         <source>%1 parts</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 partes</translation>
     </message>
     <message>
         <source>Checked by %1 when the message arrived</source>
-        <translation type="unfinished"></translation>
+        <translation>Comprobado por %1 cuando llegó el mensaje</translation>
     </message>
     <message>
         <source>Checked by your server when the message arrived</source>
-        <translation type="unfinished"></translation>
+        <translation>Comprobado por tu servidor cuando llegó el mensaje</translation>
     </message>
     <message>
         <source>Times are in your time zone</source>
-        <translation type="unfinished"></translation>
+        <translation>Las horas están en tu zona horaria</translation>
     </message>
     <message>
         <source>Show in source</source>
-        <translation type="unfinished"></translation>
+        <translation>Mostrar en el código fuente</translation>
     </message>
     <message>
         <source>%1 at %2</source>
-        <translation type="unfinished">%1 a las %2</translation>
+        <translation>%1 a las %2</translation>
     </message>
     <message>
         <source>%1 of %2</source>
-        <translation type="unfinished">%1 de %2</translation>
+        <translation>%1 de %2</translation>
     </message>
     <message>
         <source>No matches</source>
-        <translation type="unfinished"></translation>
+        <translation>Sin coincidencias</translation>
     </message>
     <message>
         <source>Previous match</source>
-        <translation type="unfinished"></translation>
+        <translation>Coincidencia anterior</translation>
     </message>
     <message>
         <source>Next match</source>
-        <translation type="unfinished"></translation>
+        <translation>Coincidencia siguiente</translation>
     </message>
     <message>
         <source>Hyperbox could not open this part</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox no pudo abrir esta parte</translation>
     </message>
 </context>
 <context>
     <name>OriginalParts</name>
     <message>
         <source>Plain text</source>
-        <translation type="unfinished">Texto sin formato</translation>
+        <translation>Texto sin formato</translation>
     </message>
     <message>
         <source>HTML</source>
-        <translation type="unfinished">HTML</translation>
+        <translation>HTML</translation>
     </message>
     <message>
         <source>Calendar event</source>
-        <translation type="unfinished"></translation>
+        <translation>Evento de calendario</translation>
     </message>
     <message>
         <source>Attached message</source>
-        <translation type="unfinished"></translation>
+        <translation>Mensaje adjunto</translation>
     </message>
     <message>
         <source>Image</source>
-        <translation type="unfinished"></translation>
+        <translation>Imagen</translation>
     </message>
     <message>
         <source>Type</source>
-        <translation type="unfinished"></translation>
+        <translation>Tipo</translation>
     </message>
     <message>
         <source>Encoding</source>
-        <translation type="unfinished"></translation>
+        <translation>Codificación</translation>
     </message>
     <message>
         <source>%1 (not encoded)</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 (sin codificar)</translation>
     </message>
     <message>
         <source>None</source>
-        <translation type="unfinished">Ninguno</translation>
+        <translation>Ninguna</translation>
     </message>
     <message>
         <source>Size</source>
-        <translation type="unfinished">Tamaño</translation>
+        <translation>Tamaño</translation>
     </message>
     <message>
         <source>%1 · %2 as sent</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 · %2 en el envío</translation>
     </message>
     <message>
         <source>Disposition</source>
-        <translation type="unfinished"></translation>
+        <translation>Disposición</translation>
     </message>
     <message>
         <source>SHA-256</source>
-        <translation type="unfinished"></translation>
+        <translation>SHA-256</translation>
     </message>
     <message>
         <source>%1 image</source>
-        <translation type="unfinished"></translation>
+        <translation>imagen %1</translation>
     </message>
     <message>
         <source>%1 audio</source>
-        <translation type="unfinished"></translation>
+        <translation>audio %1</translation>
     </message>
     <message>
         <source>%1 video</source>
-        <translation type="unfinished"></translation>
+        <translation>vídeo %1</translation>
     </message>
     <message>
         <source>Looks like</source>
-        <translation type="unfinished"></translation>
+        <translation>Parece</translation>
     </message>
     <message>
         <source>Not a %1. The content does not match the type.</source>
-        <translation type="unfinished"></translation>
+        <translation>No es %1. El contenido no coincide con el tipo.</translation>
     </message>
     <message>
         <source>A %1. The content matches the type.</source>
-        <translation type="unfinished"></translation>
+        <translation>Es %1. El contenido coincide con el tipo.</translation>
     </message>
     <message>
         <source>In Hyperbox</source>
-        <translation type="unfinished"></translation>
+        <translation>En Hyperbox</translation>
     </message>
     <message>
         <source>The reader shows this part.</source>
-        <translation type="unfinished"></translation>
+        <translation>El lector muestra esta parte.</translation>
     </message>
     <message>
         <source>Parts</source>
-        <translation type="unfinished"></translation>
+        <translation>Partes</translation>
     </message>
     <message>
         <source>shown in the reader</source>
-        <translation type="unfinished"></translation>
+        <translation>visible en el lector</translation>
     </message>
     <message>
         <source>Shown</source>
-        <translation type="unfinished"></translation>
+        <translation>Visible</translation>
     </message>
     <message>
         <source>Back to the parts</source>
-        <translation type="unfinished"></translation>
+        <translation>Volver a las partes</translation>
     </message>
     <message>
         <source>Show in source</source>
-        <translation type="unfinished"></translation>
+        <translation>Mostrar en el código fuente</translation>
     </message>
     <message>
         <source>Preview</source>
-        <translation type="unfinished">Vista previa</translation>
+        <translation>Vista previa</translation>
     </message>
     <message>
         <source>Save part</source>
-        <translation type="unfinished"></translation>
+        <translation>Guardar parte</translation>
     </message>
     <message>
         <source>View</source>
-        <translation type="unfinished"></translation>
+        <translation>Vista</translation>
     </message>
     <message>
         <source>Decoded</source>
-        <translation type="unfinished"></translation>
+        <translation>Decodificado</translation>
     </message>
     <message>
         <source>As sent</source>
-        <translation type="unfinished"></translation>
+        <translation>Como se envió</translation>
     </message>
     <message>
         <source>The text of the part</source>
-        <translation type="unfinished"></translation>
+        <translation>El texto de la parte</translation>
     </message>
     <message>
         <source>This part is not text</source>
-        <translation type="unfinished"></translation>
+        <translation>Esta parte no es texto</translation>
     </message>
     <message>
         <source>Preview it, or save it to open it in another app.</source>
-        <translation type="unfinished"></translation>
+        <translation>Previsualízala o guárdala para abrirla en otra app.</translation>
     </message>
 </context>
 <context>
     <name>OriginalPath</name>
     <message>
         <source>Less than 1 s</source>
-        <translation type="unfinished"></translation>
+        <translation>Menos de 1 s</translation>
     </message>
     <message>
         <source>%1 d %2 hr</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 d %2 h</translation>
     </message>
     <message>
         <source>%1 d</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 d</translation>
     </message>
     <message>
         <source>%1 hr %2 min</source>
-        <translation type="unfinished">%1 h %2 min</translation>
+        <translation>%1 h %2 min</translation>
     </message>
     <message>
         <source>%1 hr</source>
-        <translation type="unfinished">%1 h</translation>
+        <translation>%1 h</translation>
     </message>
     <message>
         <source>%1 min %2 s</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 min %2 s</translation>
     </message>
     <message>
         <source>%1 min</source>
-        <translation type="unfinished">%1 min</translation>
+        <translation>%1 min</translation>
     </message>
     <message>
         <source>%1 s</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 s</translation>
     </message>
     <message>
         <source>Your %1 inbox</source>
-        <translation type="unfinished"></translation>
+        <translation>Tu bandeja de entrada de %1</translation>
     </message>
     <message>
         <source>Your inbox</source>
-        <translation type="unfinished"></translation>
+        <translation>Tu bandeja de entrada</translation>
     </message>
     <message>
         <source>%1’s computer</source>
-        <translation type="unfinished"></translation>
+        <translation>Equipo de %1</translation>
     </message>
     <message>
         <source>The computer of the sender</source>
-        <translation type="unfinished"></translation>
+        <translation>El equipo del remitente</translation>
     </message>
     <message>
         <source>A server with no name</source>
-        <translation type="unfinished"></translation>
+        <translation>Un servidor sin nombre</translation>
     </message>
     <message>
         <source>Checked %1</source>
-        <translation type="unfinished">Comprobado %1</translation>
+        <translation>Comprobado: %1</translation>
     </message>
     <message>
         <source>and</source>
-        <translation type="unfinished"></translation>
+        <translation>y</translation>
     </message>
     <message>
         <source>No delivery path</source>
-        <translation type="unfinished"></translation>
+        <translation>Sin ruta de entrega</translation>
     </message>
     <message>
         <source>No server wrote a step in this message. A draft or a message you sent has none.</source>
-        <translation type="unfinished"></translation>
+        <translation>Ningún servidor escribió un paso en este mensaje. Un borrador o un mensaje que enviaste no tiene ninguno.</translation>
     </message>
     <message>
         <source>Show headers</source>
-        <translation type="unfinished"></translation>
+        <translation>Mostrar cabeceras</translation>
     </message>
     <message>
         <source>Delivered in %1</source>
-        <translation type="unfinished"></translation>
+        <translation>Entregado en %1</translation>
     </message>
     <message>
         <source>less than 1 s</source>
-        <translation type="unfinished"></translation>
+        <translation>menos de 1 s</translation>
     </message>
     <message>
         <source>The time is not known</source>
-        <translation type="unfinished"></translation>
+        <translation>No se conoce el tiempo</translation>
     </message>
     <message>
         <source>The servers did not write their times, or their clocks do not agree.</source>
-        <translation type="unfinished"></translation>
+        <translation>Los servidores no escribieron sus horas o sus relojes no coinciden.</translation>
     </message>
     <message>
         <source>One step took most of the time: %1 kept the message for %2 before %3 got it.</source>
-        <translation type="unfinished"></translation>
+        <translation>Un paso ocupó la mayor parte del tiempo: %1 retuvo el mensaje %2 antes de que lo recibiera %3.</translation>
     </message>
     <message>
         <source>No server kept the message for long.</source>
-        <translation type="unfinished"></translation>
+        <translation>Ningún servidor retuvo el mensaje mucho tiempo.</translation>
     </message>
     <message>
         <source>No single step took most of the time.</source>
-        <translation type="unfinished"></translation>
+        <translation>Ningún paso ocupó por sí solo la mayor parte del tiempo.</translation>
     </message>
     <message>
         <source>Written by the servers of the sender</source>
-        <translation type="unfinished"></translation>
+        <translation>Escrito por los servidores del remitente</translation>
     </message>
     <message>
         <source>Written by %1</source>
-        <translation type="unfinished"></translation>
+        <translation>Escrito por %1</translation>
     </message>
     <message>
         <source>Written by your server</source>
-        <translation type="unfinished"></translation>
+        <translation>Escrito por tu servidor</translation>
     </message>
     <message>
         <source>The clocks do not agree</source>
-        <translation type="unfinished"></translation>
+        <translation>Los relojes no coinciden</translation>
     </message>
     <message>
         <source>Each server uses its own clock, and a sender can write false steps above %1’s. Only the steps that %1 wrote are sure.</source>
-        <translation type="unfinished"></translation>
+        <translation>Cada servidor usa su propio reloj y un remitente puede escribir pasos falsos por encima de los de %1. Solo son seguros los pasos que escribió %1.</translation>
     </message>
     <message>
         <source>Each server uses its own clock, and a sender can write false steps above your server’s. Only the steps that your server wrote are sure.</source>
-        <translation type="unfinished"></translation>
+        <translation>Cada servidor usa su propio reloj y un remitente puede escribir pasos falsos por encima de los de tu servidor. Solo son seguros los pasos que escribió tu servidor.</translation>
     </message>
     <message>
         <source>No encryption</source>
-        <translation type="unfinished"></translation>
+        <translation>Sin cifrado</translation>
     </message>
 </context>
 <context>
     <name>OriginalWindow</name>
     <message>
         <source>Original: %1</source>
-        <translation type="unfinished"></translation>
+        <translation>Original: %1</translation>
     </message>
     <message>
         <source>Original message</source>
-        <translation type="unfinished"></translation>
+        <translation>Mensaje original</translation>
     </message>
 </context>
 <context>
@@ -12478,7 +12498,7 @@
     <name>PreviewImage</name>
     <message>
         <source>%1%</source>
-        <translation>%1 %</translation>
+        <translation>%1&#xa0;%</translation>
     </message>
     <message>
         <source>Fit</source>
@@ -12504,7 +12524,7 @@
     <name>PreviewPdf</name>
     <message>
         <source>%1%</source>
-        <translation>%1 %</translation>
+        <translation>%1&#xa0;%</translation>
     </message>
     <message>
         <source>Fit</source>
@@ -12619,15 +12639,15 @@
     </message>
     <message>
         <source>Open in new window</source>
-        <translation type="unfinished"></translation>
+        <translation>Abrir en una ventana nueva</translation>
     </message>
     <message>
         <source>The archive folder you chose is not on the server. Choose another in Settings › Accounts.</source>
-        <translation type="unfinished"></translation>
+        <translation>La carpeta de archivo que elegiste no está en el servidor. Elige otra en Ajustes › Cuentas.</translation>
     </message>
     <message>
         <source>This account has no Archive folder. Choose one in Settings › Accounts.</source>
-        <translation type="unfinished"></translation>
+        <translation>Esta cuenta no tiene carpeta de archivo. Elige una en Ajustes › Cuentas.</translation>
     </message>
     <message numerus="yes">
         <source>%n selected</source>
@@ -12638,7 +12658,7 @@
     </message>
     <message>
         <source>Copy code</source>
-        <translation type="unfinished"></translation>
+        <translation>Copiar código</translation>
     </message>
     <message>
         <source>Pick threads from one account to move them.</source>
@@ -12678,7 +12698,7 @@
     </message>
     <message>
         <source>Select unread</source>
-        <translation type="unfinished"></translation>
+        <translation>Seleccionar no leídas</translation>
     </message>
     <message>
         <source>Clear selection</source>
@@ -12689,8 +12709,16 @@
         <translation>Eliminar</translation>
     </message>
     <message>
+        <source>Connect to the internet to delete forever.</source>
+        <translation>Conéctate a internet para eliminar para siempre.</translation>
+    </message>
+    <message>
+        <source>Delete forever</source>
+        <translation>Eliminar para siempre</translation>
+    </message>
+    <message>
         <source>Save as PDF</source>
-        <translation type="unfinished"></translation>
+        <translation>Guardar como PDF</translation>
     </message>
     <message>
         <source>Select</source>
@@ -12710,15 +12738,15 @@
     </message>
     <message>
         <source>Discard draft</source>
-        <translation type="unfinished">Descartar borrador</translation>
+        <translation>Descartar borrador</translation>
     </message>
     <message>
         <source>Open</source>
-        <translation type="unfinished">Abrir</translation>
+        <translation>Abrir</translation>
     </message>
     <message>
         <source>Discard drafts</source>
-        <translation type="unfinished"></translation>
+        <translation>Descartar borradores</translation>
     </message>
     <message>
         <source>Copy</source>
@@ -12754,35 +12782,75 @@
     </message>
     <message>
         <source>View original</source>
-        <translation type="unfinished">Ver original</translation>
+        <translation>Ver original</translation>
     </message>
     <message>
         <source>Copy message ID</source>
         <translation>Copiar ID del mensaje</translation>
     </message>
     <message>
+        <source>Inbox</source>
+        <translation>Bandeja de entrada</translation>
+    </message>
+    <message>
+        <source>Spam</source>
+        <translation>Spam</translation>
+    </message>
+    <message>
         <source>Code copied</source>
-        <translation type="unfinished"></translation>
+        <translation>Código copiado</translation>
+    </message>
+    <message>
+        <source>Delete this thread forever?</source>
+        <translation>¿Eliminar esta conversación para siempre?</translation>
+    </message>
+    <message>
+        <source>Delete %1 threads forever?</source>
+        <translation>¿Eliminar %1 conversaciones para siempre?</translation>
+    </message>
+    <message>
+        <source>Trash</source>
+        <translation>Papelera</translation>
+    </message>
+    <message>
+        <source>It will be removed from %1 and cannot be restored.</source>
+        <translation>Se quitará de %1 y no se podrá recuperar.</translation>
+    </message>
+    <message>
+        <source>They will be removed from %1 and cannot be restored.</source>
+        <translation>Se quitarán de %1 y no se podrán recuperar.</translation>
+    </message>
+    <message>
+        <source>This thread also has messages in other folders. Only its messages in %1 will be removed from %2, and they cannot be restored.</source>
+        <translation>Esta conversación también tiene mensajes en otras carpetas. Solo se quitarán de %2 sus mensajes en %1, y no se podrán recuperar.</translation>
+    </message>
+    <message>
+        <source>Some of these threads also have messages in other folders. Only the messages in %1 will be removed from %2, and they cannot be restored.</source>
+        <translation>Algunas de estas conversaciones también tienen mensajes en otras carpetas. Solo se quitarán de %2 los mensajes en %1, y no se podrán recuperar.</translation>
+    </message>
+    <message>
+        <source>%1 and %2</source>
+        <translation>%1 y %2</translation>
     </message>
     <message>
         <source>PDF documents (*.pdf)</source>
-        <translation type="unfinished"></translation>
+        <translation>Documentos PDF (*.pdf)</translation>
     </message>
     <message>
         <source>Saved as PDF</source>
-        <translation type="unfinished"></translation>
+        <translation>Guardado como PDF</translation>
     </message>
     <message>
         <source>Show in folder</source>
-        <translation type="unfinished">Mostrar en la carpeta</translation>
+        <translation>Mostrar en la carpeta</translation>
     </message>
     <message>
         <source>Hyperbox has not downloaded every message yet, try again in a moment</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox aún no ha descargado todos los mensajes, vuelve a intentarlo en un momento</translation>
     </message>
     <message>
         <source>Hyperbox could not save the PDF</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox no pudo guardar el PDF</translation>
     </message>
     <message>
         <source>Move to</source>
@@ -12863,11 +12931,11 @@
     </message>
     <message>
         <source>Previous thread</source>
-        <translation type="unfinished"></translation>
+        <translation>Conversación anterior</translation>
     </message>
     <message>
         <source>Next thread</source>
-        <translation type="unfinished"></translation>
+        <translation>Conversación siguiente</translation>
     </message>
     <message>
         <source>More actions</source>
@@ -12875,22 +12943,22 @@
     </message>
     <message>
         <source>Exit full view</source>
-        <translation type="unfinished"></translation>
+        <translation>Salir de la vista completa</translation>
     </message>
     <message>
         <source>Full view</source>
-        <translation type="unfinished"></translation>
+        <translation>Vista completa</translation>
     </message>
     <message>
         <source>Close pane</source>
-        <translation type="unfinished"></translation>
+        <translation>Cerrar panel</translation>
     </message>
 </context>
 <context>
     <name>ReaderWindow</name>
     <message>
         <source>No subject</source>
-        <translation type="unfinished">Sin asunto</translation>
+        <translation>Sin asunto</translation>
     </message>
 </context>
 <context>
@@ -13051,15 +13119,15 @@
     <name>RowCode</name>
     <message>
         <source>Copy code %1</source>
-        <translation type="unfinished"></translation>
+        <translation>Copiar código %1</translation>
     </message>
     <message>
         <source>Copied</source>
-        <translation type="unfinished">Copiado</translation>
+        <translation>Copiado</translation>
     </message>
     <message>
         <source>Copy code</source>
-        <translation type="unfinished"></translation>
+        <translation>Copiar código</translation>
     </message>
 </context>
 <context>
@@ -13271,7 +13339,7 @@
     </message>
     <message>
         <source>Press keys</source>
-        <translation type="unfinished"></translation>
+        <translation>Pulsa las teclas</translation>
     </message>
     <message>
         <source>Clear search</source>
@@ -13332,11 +13400,11 @@
     <name>SelectionSummary</name>
     <message>
         <source>1 draft selected</source>
-        <translation type="unfinished"></translation>
+        <translation>1 borrador seleccionado</translation>
     </message>
     <message>
         <source>%1 drafts selected</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 borradores seleccionados</translation>
     </message>
     <message>
         <source>1 thread selected</source>
@@ -13808,174 +13876,174 @@
     </message>
     <message>
         <source>Import and export</source>
-        <translation type="unfinished"></translation>
+        <translation>Importar y exportar</translation>
     </message>
     <message>
         <source>How Hyperbox starts, shows senders and stays up to date on this computer.</source>
-        <translation type="unfinished"></translation>
+        <translation>Cómo se inicia Hyperbox, muestra a los remitentes y se mantiene al día en este equipo.</translation>
     </message>
     <message>
         <source>Show Hyperbox in</source>
-        <translation type="unfinished"></translation>
+        <translation>Mostrar Hyperbox en</translation>
     </message>
     <message>
         <source>The menu bar icon fills with paper when new mail waits and is empty when the inbox is clear.</source>
-        <translation type="unfinished"></translation>
+        <translation>El icono de la barra de menús se llena de papel cuando hay correo nuevo y está vacío cuando la bandeja de entrada está al día.</translation>
     </message>
     <message>
         <source>Hyperbox stays in the Dock while it runs, with no menu bar icon.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox se queda en el Dock mientras funciona, sin icono en la barra de menús.</translation>
     </message>
     <message>
         <source>Hyperbox leaves the Dock when you close its last window. The menu bar icon opens it again.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox sale del Dock cuando cierras su última ventana. El icono de la barra de menús vuelve a abrirlo.</translation>
     </message>
     <message>
         <source>Dock and menu bar</source>
-        <translation type="unfinished"></translation>
+        <translation>Dock y barra de menús</translation>
     </message>
     <message>
         <source>Dock only</source>
-        <translation type="unfinished"></translation>
+        <translation>Solo el Dock</translation>
     </message>
     <message>
         <source>Menu bar only</source>
-        <translation type="unfinished"></translation>
+        <translation>Solo la barra de menús</translation>
     </message>
     <message>
         <source>Background</source>
-        <translation type="unfinished"></translation>
+        <translation>Segundo plano</translation>
     </message>
     <message>
         <source>When you close the window</source>
-        <translation type="unfinished"></translation>
+        <translation>Al cerrar la ventana</translation>
     </message>
     <message>
         <source>Hyperbox quits and gets no new mail until you open it again.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox se cierra y no recibe correo nuevo hasta que vuelvas a abrirlo.</translation>
     </message>
     <message>
         <source>Hyperbox gets new mail and shows notifications with no window open.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox recibe correo nuevo y muestra notificaciones sin ninguna ventana abierta.</translation>
     </message>
     <message>
         <source>Keep running in the background</source>
-        <translation type="unfinished"></translation>
+        <translation>Seguir funcionando en segundo plano</translation>
     </message>
     <message>
         <source>Quit Hyperbox</source>
-        <translation type="unfinished">Salir de Hyperbox</translation>
+        <translation>Salir de Hyperbox</translation>
     </message>
     <message>
         <source>Sounds</source>
-        <translation type="unfinished"></translation>
+        <translation>Sonidos</translation>
     </message>
     <message>
         <source>Play sounds</source>
-        <translation type="unfinished"></translation>
+        <translation>Reproducir sonidos</translation>
     </message>
     <message>
         <source>For new mail, sent mail, mail that was not sent and calendar notifications.</source>
-        <translation type="unfinished"></translation>
+        <translation>Para el correo nuevo, el correo enviado, el correo que no se envió y las notificaciones del calendario.</translation>
     </message>
     <message>
         <source>Reading</source>
-        <translation type="unfinished"></translation>
+        <translation>Lectura</translation>
     </message>
     <message>
         <source>Mark as read</source>
-        <translation type="unfinished">Marcar como leído</translation>
+        <translation>Marcar como leído</translation>
     </message>
     <message>
         <source>A thread stays unread until you mark it as read.</source>
-        <translation type="unfinished"></translation>
+        <translation>Una conversación sigue sin leer hasta que la marques como leída.</translation>
     </message>
     <message>
         <source>Hyperbox marks a thread as read when you open it.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox marca una conversación como leída cuando la abres.</translation>
     </message>
     <message>
         <source>Hyperbox marks a thread as read after you have it open for this long.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox marca una conversación como leída cuando la tienes abierta este tiempo.</translation>
     </message>
     <message>
         <source>When opened</source>
-        <translation type="unfinished"></translation>
+        <translation>Al abrirla</translation>
     </message>
     <message numerus="yes">
         <source>After %n seconds</source>
-        <translation type="unfinished">
-            <numerusform></numerusform>
-            <numerusform></numerusform>
+        <translation>
+            <numerusform>Tras %n segundo</numerusform>
+            <numerusform>Tras %n segundos</numerusform>
         </translation>
     </message>
     <message>
         <source>Manually</source>
-        <translation type="unfinished"></translation>
+        <translation>Manualmente</translation>
     </message>
     <message>
         <source>Hyperbox sends sender domains to Logo.dev, and to Google (t1.gstatic.com) for site icons.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox envía los dominios de los remitentes a Logo.dev, y a Google (t1.gstatic.com) para los iconos de los sitios.</translation>
     </message>
     <message>
         <source>Hyperbox sends sender domains to Google (t1.gstatic.com) for site icons.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox envía los dominios de los remitentes a Google (t1.gstatic.com) para los iconos de los sitios.</translation>
     </message>
     <message>
         <source>Senders with no photo</source>
-        <translation type="unfinished"></translation>
+        <translation>Remitentes sin foto</translation>
     </message>
     <message>
         <source>Hyperbox shows their initials.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox muestra sus iniciales.</translation>
     </message>
     <message>
         <source>DiceBear draws a picture from a hash of each sender address.</source>
-        <translation type="unfinished"></translation>
+        <translation>DiceBear dibuja una imagen a partir de un hash de la dirección de cada remitente.</translation>
     </message>
     <message>
         <source>Version</source>
-        <translation type="unfinished">Versión</translation>
+        <translation>Versión</translation>
     </message>
     <message>
         <source>The newest features, every night. Can have bugs.</source>
-        <translation type="unfinished"></translation>
+        <translation>Las funciones más nuevas, cada noche. Puede tener errores.</translation>
     </message>
     <message>
         <source>Hyperbox replaces this nightly version with a stable one.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox reemplaza esta versión nocturna por una estable.</translation>
     </message>
     <message>
         <source>Tested updates, about once a week.</source>
-        <translation type="unfinished"></translation>
+        <translation>Actualizaciones probadas, más o menos una vez por semana.</translation>
     </message>
     <message>
         <source>Stable</source>
-        <translation type="unfinished"></translation>
+        <translation>Estable</translation>
     </message>
     <message>
         <source>Nightly</source>
-        <translation type="unfinished"></translation>
+        <translation>Nocturna</translation>
     </message>
     <message>
         <source>When you turn this off: one count with no install ID, then nothing.</source>
-        <translation type="unfinished"></translation>
+        <translation>Cuando desactivas esto: un recuento sin ID de instalación y luego nada.</translation>
     </message>
     <message>
         <source>Sidebar counts</source>
-        <translation type="unfinished"></translation>
+        <translation>Contadores de la barra lateral</translation>
     </message>
     <message>
         <source>Counts every unread thread in each inbox and folder.</source>
-        <translation type="unfinished"></translation>
+        <translation>Cuenta todas las conversaciones no leídas de cada bandeja de entrada y carpeta.</translation>
     </message>
     <message>
         <source>The window buttons sit at the top right. Turn off to show the title bar of your desktop.</source>
-        <translation type="unfinished"></translation>
+        <translation>Los botones de la ventana están arriba a la derecha. Desactívalo para mostrar la barra de título de tu escritorio.</translation>
     </message>
     <message>
         <source>The window buttons sit at the top right. Turn off to show the Windows title bar.</source>
-        <translation type="unfinished"></translation>
+        <translation>Los botones de la ventana están arriba a la derecha. Desactívalo para mostrar la barra de título de Windows.</translation>
     </message>
     <message>
         <source>The window buttons sit at the top of the rail. Turn off to show the macOS title bar.</source>
@@ -14007,71 +14075,71 @@
     </message>
     <message>
         <source>Right</source>
-        <translation type="unfinished"></translation>
+        <translation>Derecha</translation>
     </message>
     <message>
         <source>The thread beside the list</source>
-        <translation type="unfinished"></translation>
+        <translation>La conversación al lado de la lista</translation>
     </message>
     <message>
         <source>Bottom</source>
-        <translation type="unfinished"></translation>
+        <translation>Abajo</translation>
     </message>
     <message>
         <source>The thread below the list</source>
-        <translation type="unfinished"></translation>
+        <translation>La conversación debajo de la lista</translation>
     </message>
     <message>
         <source>Style</source>
-        <translation type="unfinished"></translation>
+        <translation>Estilo</translation>
     </message>
     <message>
         <source>Panes with thin lines</source>
-        <translation type="unfinished"></translation>
+        <translation>Paneles con líneas finas</translation>
     </message>
     <message>
         <source>Panes set apart</source>
-        <translation type="unfinished"></translation>
+        <translation>Paneles separados</translation>
     </message>
     <message>
         <source>Lighter ground in dark</source>
-        <translation type="unfinished"></translation>
+        <translation>Fondo más claro en oscuro</translation>
     </message>
     <message>
         <source>Text</source>
-        <translation type="unfinished">Texto</translation>
+        <translation>Texto</translation>
     </message>
     <message>
         <source>For menus, lists and buttons. Mail keeps the fonts its sender chose.</source>
-        <translation type="unfinished"></translation>
+        <translation>Para menús, listas y botones. El correo mantiene las fuentes que eligió su remitente.</translation>
     </message>
     <message>
         <source>Font</source>
-        <translation type="unfinished"></translation>
+        <translation>Fuente</translation>
     </message>
     <message>
         <source>%1 is not on this computer, so Hyperbox uses Geist. Pick another font or install it again.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 no está en este equipo, así que Hyperbox usa Geist. Elige otra fuente o vuelve a instalarla.</translation>
     </message>
     <message>
         <source>Any font on this computer.</source>
-        <translation type="unfinished"></translation>
+        <translation>Cualquier fuente de este equipo.</translation>
     </message>
     <message>
         <source>Size</source>
-        <translation type="unfinished">Tamaño</translation>
+        <translation>Tamaño</translation>
     </message>
     <message>
         <source>Changes all text in Hyperbox.</source>
-        <translation type="unfinished"></translation>
+        <translation>Cambia todo el texto de Hyperbox.</translation>
     </message>
     <message>
         <source>Smaller</source>
-        <translation type="unfinished"></translation>
+        <translation>Menor</translation>
     </message>
     <message>
         <source>Larger</source>
-        <translation type="unfinished"></translation>
+        <translation>Mayor</translation>
     </message>
     <message>
         <source>Theme</source>
@@ -14173,8 +14241,12 @@
         <translation>Respuesta predeterminada</translation>
     </message>
     <message>
+        <source>Your system allows Hyperbox notifications. Turn their sounds on or off in General.</source>
+        <translation>Tu sistema permite las notificaciones de Hyperbox. Activa o desactiva sus sonidos en General.</translation>
+    </message>
+    <message>
         <source>Choose how Hyperbox loads messages, searches mail and opens your text editor. Changes apply right away.</source>
-        <translation type="unfinished"></translation>
+        <translation>Elige cómo Hyperbox carga los mensajes, busca en el correo y abre tu editor de texto. Los cambios se aplican al momento.</translation>
     </message>
     <message>
         <source>Reply</source>
@@ -14206,15 +14278,15 @@
     </message>
     <message>
         <source>Keyboard</source>
-        <translation type="unfinished"></translation>
+        <translation>Teclado</translation>
     </message>
     <message>
         <source>These keys run the actions in Hyperbox. Built-in keys always stay. To add a key of your own, select an action and press %1, or point to its row and select %2.</source>
-        <translation type="unfinished"></translation>
+        <translation>Estos atajos ejecutan las acciones de Hyperbox. Los atajos integrados siempre se mantienen. Para añadir uno tuyo, selecciona una acción y pulsa %1, o pasa el puntero por su fila y selecciona %2.</translation>
     </message>
     <message>
         <source>Reset all</source>
-        <translation type="unfinished"></translation>
+        <translation>Restablecer todo</translation>
     </message>
     <message>
         <source>Your mail stays on this computer, and passwords stay in the system keyring.</source>
@@ -14238,11 +14310,11 @@
     </message>
     <message>
         <source>Reorder %1, %2 of %3</source>
-        <translation type="unfinished"></translation>
+        <translation>Reordenar %1, %2 de %3</translation>
     </message>
     <message>
         <source>Drag or press Up or Down to change account order</source>
-        <translation type="unfinished"></translation>
+        <translation>Arrastra o pulsa Arriba o Abajo para cambiar el orden de las cuentas</translation>
     </message>
     <message>
         <source>Add account</source>
@@ -14298,7 +14370,7 @@
     </message>
     <message>
         <source>Default · %1 · set in Notifications</source>
-        <translation>General · %1 · se define en Notificaciones</translation>
+        <translation>Estándar · %1 · se define en Notificaciones</translation>
     </message>
     <message>
         <source>%1 · set in Notifications</source>
@@ -14317,10 +14389,6 @@
         <translation>Tu sistema te lo pregunta una vez. Hasta entonces, el correo nuevo no muestra aviso.</translation>
     </message>
     <message>
-        <source>Your system shows Hyperbox banners and plays their sound.</source>
-        <translation>Tu sistema muestra los avisos de Hyperbox y reproduce su sonido.</translation>
-    </message>
-    <message>
         <source>Allowed, but your system shows no banners for Hyperbox.</source>
         <translation>Permitidas, pero tu sistema no muestra avisos de Hyperbox.</translation>
     </message>
@@ -14330,7 +14398,7 @@
     </message>
     <message>
         <source>Hyperbox could not read the notification setting. Check System Settings.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox no pudo leer el ajuste de notificaciones. Revisa Ajustes del Sistema.</translation>
     </message>
     <message>
         <source>Allow notifications</source>
@@ -14406,19 +14474,19 @@
     </message>
     <message>
         <source>Default</source>
-        <translation>General</translation>
+        <translation>Estándar</translation>
     </message>
     <message>
         <source>What %1 and the reply button do. %2 does the other.</source>
-        <translation type="unfinished"></translation>
+        <translation>Lo que hacen %1 y el botón de responder. %2 hace lo otro.</translation>
     </message>
     <message>
         <source>Sign-in codes</source>
-        <translation type="unfinished"></translation>
+        <translation>Códigos de inicio de sesión</translation>
     </message>
     <message>
         <source>Show the code in the thread list and in a notification, even if you choose Mail from people.</source>
-        <translation type="unfinished"></translation>
+        <translation>Muestra el código en la lista de conversaciones y en una notificación, aunque elijas Correo de personas.</translation>
     </message>
     <message>
         <source>Booking</source>
@@ -14514,15 +14582,15 @@
     </message>
     <message>
         <source>Search</source>
-        <translation type="unfinished">Buscar</translation>
+        <translation>Buscar</translation>
     </message>
     <message>
         <source>Search on server</source>
-        <translation type="unfinished"></translation>
+        <translation>Buscar en el servidor</translation>
     </message>
     <message>
         <source>Hyperbox sends search requests to your mail server. When this is off, messages that Hyperbox has not downloaded do not appear in search results.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox envía las búsquedas a tu servidor de correo. Si está desactivado, los mensajes que Hyperbox no ha descargado no aparecen en los resultados.</translation>
     </message>
     <message>
         <source>The version of Hyperbox on this computer, and where its code lives.</source>
@@ -14677,7 +14745,7 @@
     </message>
     <message>
         <source>Keyboard</source>
-        <translation type="unfinished"></translation>
+        <translation>Teclado</translation>
     </message>
     <message>
         <source>Notifications</source>
@@ -14685,7 +14753,7 @@
     </message>
     <message>
         <source>Import and export</source>
-        <translation type="unfinished"></translation>
+        <translation>Importar y exportar</translation>
     </message>
     <message>
         <source>Privacy</source>
@@ -14709,23 +14777,23 @@
     </message>
     <message>
         <source>Startup, reading, sender photos, updates and usage data</source>
-        <translation type="unfinished"></translation>
+        <translation>Inicio, lectura, fotos de los remitentes, actualizaciones y datos de uso</translation>
     </message>
     <message>
         <source>Theme, style, layout, mail list and messages</source>
-        <translation type="unfinished"></translation>
+        <translation>Tema, estilo, diseño, lista de correo y mensajes</translation>
     </message>
     <message>
         <source>Keys for each action, and keys of your own</source>
-        <translation type="unfinished"></translation>
+        <translation>Atajos de cada acción y tus propios atajos</translation>
     </message>
     <message>
         <source>Remote images</source>
-        <translation type="unfinished"></translation>
+        <translation>Imágenes remotas</translation>
     </message>
     <message>
         <source>Message loading, search and editor</source>
-        <translation type="unfinished"></translation>
+        <translation>Carga de mensajes, búsqueda y editor</translation>
     </message>
     <message>
         <source>Your accounts and sync</source>
@@ -14733,7 +14801,7 @@
     </message>
     <message>
         <source>Move Hyperbox to another computer, or keep a copy</source>
-        <translation type="unfinished"></translation>
+        <translation>Llevar Hyperbox a otro equipo o guardar una copia</translation>
     </message>
     <message>
         <source>New mail and bookings</source>
@@ -14799,11 +14867,11 @@
     </message>
     <message>
         <source>Open or close the pane</source>
-        <translation type="unfinished"></translation>
+        <translation>Abrir o cerrar el panel</translation>
     </message>
     <message>
         <source>Full view</source>
-        <translation type="unfinished"></translation>
+        <translation>Vista completa</translation>
     </message>
     <message>
         <source>Move focus: sidebar, list, reader, toast</source>
@@ -15048,22 +15116,22 @@
     </message>
     <message>
         <source>%1 unread</source>
-        <translation type="unfinished">%1 no leídos</translation>
+        <translation>%1 no leídos</translation>
     </message>
 </context>
 <context>
     <name>SidebarItem</name>
     <message>
         <source>%1 waiting</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 en espera</translation>
     </message>
     <message>
         <source>%1 unread</source>
-        <translation type="unfinished">%1 no leídos</translation>
+        <translation>%1 no leídos</translation>
     </message>
     <message>
         <source>%1 new</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 nuevos</translation>
     </message>
     <message numerus="yes">
         <source>%n waiting</source>
@@ -15081,7 +15149,7 @@
     </message>
     <message numerus="yes">
         <source>%n unread</source>
-        <translation type="unfinished">
+        <translation>
             <numerusform>%n no leído</numerusform>
             <numerusform>%n no leídos</numerusform>
         </translation>
@@ -15243,7 +15311,7 @@
     </message>
     <message>
         <source>When you send, Hyperbox removes scripts, forms and remote fonts. Images need an https address. Gmail and Outlook do not show SVG images.</source>
-        <translation type="unfinished"></translation>
+        <translation>Al enviar, Hyperbox quita los scripts, los formularios y las fuentes remotas. Las imágenes necesitan una dirección https. Gmail y Outlook no muestran imágenes SVG.</translation>
     </message>
 </context>
 <context>
@@ -15615,7 +15683,7 @@
     </message>
     <message>
         <source>Phone</source>
-        <translation>Teléfono</translation>
+        <translation>Móvil</translation>
     </message>
     <message>
         <source>Log</source>
@@ -15771,15 +15839,15 @@
     <name>SourceView</name>
     <message>
         <source>Show %1 more lines of base64 · %2</source>
-        <translation type="unfinished"></translation>
+        <translation>Mostrar %1 líneas más de base64 · %2</translation>
     </message>
     <message>
         <source>Copy</source>
-        <translation type="unfinished">Copiar</translation>
+        <translation>Copiar</translation>
     </message>
     <message>
         <source>Select all</source>
-        <translation type="unfinished">Seleccionar todo</translation>
+        <translation>Seleccionar todo</translation>
     </message>
 </context>
 <context>
@@ -15823,83 +15891,83 @@
     <name>StartupProblem</name>
     <message>
         <source>The mail store is damaged</source>
-        <translation type="unfinished"></translation>
+        <translation>El almacén de correo está dañado</translation>
     </message>
     <message>
         <source>Hyperbox could not read the mail store and did not change it. Keep a copy of the data folder, then try again. If the problem stays, copy the details and report it.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox no pudo leer el almacén de correo y no lo cambió. Guarda una copia de la carpeta de datos y vuelve a intentarlo. Si el problema sigue, copia los detalles e informa de él.</translation>
     </message>
     <message>
         <source>A newer Hyperbox made this mail store</source>
-        <translation type="unfinished"></translation>
+        <translation>Una versión más reciente de Hyperbox creó este almacén de correo</translation>
     </message>
     <message>
         <source>This version of Hyperbox is older than the one that last opened your mail, so it cannot read the store. Install the newer version, then open Hyperbox again. Hyperbox did not change the store.</source>
-        <translation type="unfinished"></translation>
+        <translation>Esta versión de Hyperbox es anterior a la que abrió tu correo por última vez, así que no puede leer el almacén. Instala la versión más reciente y vuelve a abrir Hyperbox. Hyperbox no cambió el almacén.</translation>
     </message>
     <message>
         <source>Hyperbox could not update the mail store</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox no pudo actualizar el almacén de correo</translation>
     </message>
     <message>
         <source>This version of Hyperbox needs an update of the mail store, and the update stopped. Hyperbox deleted no mail. Try again. If the problem stays, copy the details and report it.</source>
-        <translation type="unfinished"></translation>
+        <translation>Esta versión de Hyperbox necesita actualizar el almacén de correo, y la actualización se detuvo. Hyperbox no eliminó ningún correo. Vuelve a intentarlo. Si el problema sigue, copia los detalles e informa de él.</translation>
     </message>
     <message>
         <source>Another program is using the mail store</source>
-        <translation type="unfinished"></translation>
+        <translation>Otro programa está usando el almacén de correo</translation>
     </message>
     <message>
         <source>Hyperbox could not open the mail store because another program holds a lock on it, such as a second Hyperbox or a backup tool. Close that program, then try again.</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox no pudo abrir el almacén de correo porque otro programa lo tiene bloqueado, como un segundo Hyperbox o una herramienta de copias de seguridad. Cierra ese programa y vuelve a intentarlo.</translation>
     </message>
     <message>
         <source>Hyperbox could not open the mail store</source>
-        <translation type="unfinished"></translation>
+        <translation>Hyperbox no pudo abrir el almacén de correo</translation>
     </message>
     <message>
         <source>Make sure that the data folder exists, that you can write to it and that the disk has free space, then try again.</source>
-        <translation type="unfinished"></translation>
+        <translation>Asegúrate de que la carpeta de datos existe, de que puedes escribir en ella y de que el disco tiene espacio libre, y vuelve a intentarlo.</translation>
     </message>
     <message>
         <source>Hyperbox %1</source>
-        <translation type="unfinished">Hyperbox %1</translation>
+        <translation>Hyperbox %1</translation>
     </message>
     <message>
         <source>Problem: %1</source>
-        <translation type="unfinished"></translation>
+        <translation>Problema: %1</translation>
     </message>
     <message>
         <source>File: %1</source>
-        <translation type="unfinished"></translation>
+        <translation>Archivo: %1</translation>
     </message>
     <message>
         <source>Error: %1</source>
-        <translation type="unfinished"></translation>
+        <translation>Error: %1</translation>
     </message>
     <message>
         <source>File</source>
-        <translation type="unfinished">Archivo</translation>
+        <translation>Archivo</translation>
     </message>
     <message>
         <source>Try again</source>
-        <translation type="unfinished">Volver a intentar</translation>
+        <translation>Volver a intentar</translation>
     </message>
     <message>
         <source>Opening…</source>
-        <translation type="unfinished"></translation>
+        <translation>Abriendo…</translation>
     </message>
     <message>
         <source>Open the data folder</source>
-        <translation type="unfinished"></translation>
+        <translation>Abrir la carpeta de datos</translation>
     </message>
     <message>
         <source>Copy details</source>
-        <translation type="unfinished"></translation>
+        <translation>Copiar detalles</translation>
     </message>
     <message>
         <source>The details are on the clipboard.</source>
-        <translation type="unfinished"></translation>
+        <translation>Los detalles están en el portapapeles.</translation>
     </message>
 </context>
 <context>
@@ -16774,7 +16842,7 @@
     </message>
     <message>
         <source>code %1</source>
-        <translation type="unfinished"></translation>
+        <translation>código %1</translation>
     </message>
     <message>
         <source>. Not sent</source>
@@ -16848,7 +16916,7 @@
     </message>
     <message>
         <source>Dismiss</source>
-        <translation>Descartar</translation>
+        <translation>Cerrar</translation>
     </message>
 </context>
 <context>
@@ -16922,11 +16990,11 @@
     </message>
     <message>
         <source>Waiting for the next stable version</source>
-        <translation type="unfinished"></translation>
+        <translation>Esperando a la próxima versión estable</translation>
     </message>
     <message>
         <source>The current one is too old for your mail data.</source>
-        <translation type="unfinished"></translation>
+        <translation>La actual es demasiado antigua para tus datos de correo.</translation>
     </message>
     <message>
         <source>Hyperbox is up to date</source>
@@ -17073,47 +17141,47 @@
     <name>UsageDataDialog</name>
     <message>
         <source>Anonymous usage data</source>
-        <translation type="unfinished"></translation>
+        <translation>Datos de uso anónimos</translation>
     </message>
     <message>
         <source>It helps fix bugs and decide what to build next. Hyperbox sends:</source>
-        <translation type="unfinished"></translation>
+        <translation>Ayudan a corregir errores y a decidir qué crear a continuación. Hyperbox envía:</translation>
     </message>
     <message>
         <source>Done</source>
-        <translation type="unfinished">Hecho</translation>
+        <translation>Hecho</translation>
     </message>
     <message>
         <source>App version, system and country</source>
-        <translation type="unfinished"></translation>
+        <translation>Versión de la app, sistema y país</translation>
     </message>
     <message>
         <source>Features and settings you use</source>
-        <translation type="unfinished"></translation>
+        <translation>Funciones y ajustes que usas</translation>
     </message>
     <message>
         <source>Types of account you add, like Gmail</source>
-        <translation type="unfinished"></translation>
+        <translation>Tipos de cuenta que añades, como Gmail</translation>
     </message>
     <message>
         <source>Crashes and errors</source>
-        <translation type="unfinished"></translation>
+        <translation>Fallos y errores</translation>
     </message>
     <message>
         <source>It is tied to a random ID, not to you. Your mail, contacts and searches are never sent. %1</source>
-        <translation type="unfinished"></translation>
+        <translation>Se vinculan a un ID aleatorio, no a ti. Tu correo, tus contactos y tus búsquedas nunca se envían. %1</translation>
     </message>
     <message>
         <source>Privacy policy</source>
-        <translation type="unfinished">Política de privacidad</translation>
+        <translation>Política de privacidad</translation>
     </message>
     <message>
         <source>It is tied to a random ID, not to you. Your mail, contacts and searches are never sent.</source>
-        <translation type="unfinished"></translation>
+        <translation>Se vinculan a un ID aleatorio, no a ti. Tu correo, tus contactos y tus búsquedas nunca se envían.</translation>
     </message>
     <message>
         <source>Share usage data</source>
-        <translation type="unfinished"></translation>
+        <translation>Compartir datos de uso</translation>
     </message>
 </context>
 <context>
@@ -17211,19 +17279,19 @@
     <name>WindowButtons</name>
     <message>
         <source>Minimize</source>
-        <translation type="unfinished">Minimizar</translation>
+        <translation>Minimizar</translation>
     </message>
     <message>
         <source>Restore down</source>
-        <translation type="unfinished"></translation>
+        <translation>Restaurar tamaño</translation>
     </message>
     <message>
         <source>Maximize</source>
-        <translation type="unfinished"></translation>
+        <translation>Maximizar</translation>
     </message>
     <message>
         <source>Close</source>
-        <translation type="unfinished">Cerrar</translation>
+        <translation>Cerrar</translation>
     </message>
 </context>
 <context>
@@ -17238,18 +17306,18 @@
     </message>
     <message>
         <source>Expand sidebar</source>
-        <translation>Expandir la barra lateral</translation>
+        <translation>Expandir barra lateral</translation>
     </message>
     <message>
         <source>Collapse sidebar</source>
-        <translation>Contraer la barra lateral</translation>
+        <translation>Contraer barra lateral</translation>
     </message>
 </context>
 <context>
     <name>WrapSwitch</name>
     <message>
         <source>Wrap lines</source>
-        <translation type="unfinished">Ajustar líneas</translation>
+        <translation>Ajustar líneas</translation>
     </message>
 </context>
 </TS>

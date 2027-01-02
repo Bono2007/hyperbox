@@ -11,6 +11,7 @@ rust-version.workspace = true
 # format, scrypt).
 age = { version = "0.13", default-features = false }
 hyperbox-core.workspace = true
+hyperbox-mime = { path = "../mime" }
 # eM Client keeps its accounts in SQLite, read from an image in memory (`serialize`).
 rusqlite = { version = "0.40", features = ["bundled", "limits", "serialize"] }
 serde = { version = "1", features = ["derive"] }

@@ -56,6 +56,7 @@ pub const GOOGLE: Profile = Profile {
     // Gmail's receiving server writes its results as "Authentication-Results: mx.google.com":
     // https://support.google.com/a/answer/11612790 (Troubleshoot DKIM issues).
     authserv_id: Some("mx.google.com"),
+    label_root: None,
     help: Help {
         app_password: Some("https://myaccount.google.com/apppasswords"),
         settings: Some("https://support.google.com/mail/answer/7126229"),

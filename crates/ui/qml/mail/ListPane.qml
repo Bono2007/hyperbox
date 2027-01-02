@@ -10,6 +10,9 @@ T.Control {
     id: root
 
     property string title
+    // The path of a folder inside other folders, from the top to the folder: it takes the title's
+    // place, with quiet parents.
+    property var titlePath: []
     // One account's mailbox: its mark and name above the title (.hb-listpane__scope).
     property string scopeName
     property int scopeTone: 0
@@ -170,7 +173,7 @@ T.Control {
     // groups) and `tail`: what is in view, from the top of the rows' area.
     function places() {
         const parts = {}
-        const items = { title: titleLabel, count: countLabel, search, refresh: refreshButton, view: viewButton,
+        const items = { title: titlePath.length > 1 ? pathLabel : titleLabel, count: countLabel, search, refresh: refreshButton, view: viewButton,
                         chips: chipRow, afterHead, footStart, footEnd }
         for (const name in items) {
             const item = items[name]
@@ -209,6 +212,22 @@ T.Control {
     property string footerEnd
     // warning | danger: colors the first footer text.
     property string footerTone: ""
+    // The footer says how far a change of a whole folder is: runs | paused | ended, or "". The line
+    // over it has `footerProgress` (0 … 1, or -1 for no line).
+    property string footerKind
+    property real footerProgress: -1
+    onFooterProgressChanged: footProgress.follow()
+    onFooterKindChanged: if (Theme.motionScale > 0) footKind.restart()
+    // The rows are gone for the person while the model has them still (an emptied Trash): they fade
+    // and the empty state takes their place.
+    property bool cleared: false
+    property real rowsSeen: 1
+    onClearedChanged: {
+        rowsLeave.stop()
+        if (cleared && Theme.motionScale > 0) rowsLeave.start()
+        else rowsSeen = cleared ? 0 : 1
+    }
+    NumberAnimation on rowsSeen { id: rowsLeave; running: false; to: 0; duration: Theme.duration.exit }
     // A handle on the right border lets people drag the width (list-width-min … list-width-max).
     property bool resizable: false
     // The width people chose; the screen's layout may give less when the window is narrow.
@@ -401,8 +420,20 @@ T.Control {
                     }
                     // In a narrow row the count gives up its width first: the title keeps at least
                     // 64 px, never one letter (a 360 px window with the window buttons has room for 72).
+                    FolderPath {
+                        id: pathLabel
+                        objectName: "listTitlePath"
+                        visible: root.titlePath.length > 1
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: Math.min(Math.ceil(implicitWidth), 64)
+                        Layout.maximumWidth: Math.ceil(implicitWidth)
+                        style: Theme.text.heading
+                        parts: root.titlePath
+                        Accessible.role: Accessible.Heading
+                    }
                     Label {
                         id: titleLabel
+                        visible: !pathLabel.visible
                         Layout.fillWidth: true
                         Layout.minimumWidth: Math.min(Math.ceil(implicitWidth), 64)
                         Layout.maximumWidth: Math.ceil(implicitWidth)
@@ -590,6 +621,10 @@ T.Control {
         // .hb-listpane__rows: padding-top 6px, gap 1px.
         ScrollList {
             id: rows
+            Binding { target: rows.contentItem; property: "opacity"; value: root.rowsSeen; when: root.rowsSeen < 1 }
+            Binding { target: rows.contentItem; property: "visible"; value: false; when: root.rowsSeen === 0 }
+            Binding { target: rows.contentItem; property: "enabled"; value: false; when: root.cleared }
+            interactive: !root.cleared
             function keyboardMenu(event) {
                 if (root.plainRows && currentIndex >= 0 && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
                     event.accepted = true
@@ -614,6 +649,7 @@ T.Control {
                 root.threadMenuRequested(row.model.threadId, row, row.leftInset, row.height, true)
             }
             Keys.onPressed: event => {
+                if (root.cleared) return
                 if (event.key === Qt.Key_Escape && rowSwipe.open) {
                     event.accepted = true
                     rowSwipe.close()
@@ -631,7 +667,7 @@ T.Control {
                 event.accepted = true
                 root.cursorMoved()
             }
-            Gestures.swipe: root.swipeActions && !root.plainRows ? Qt.Horizontal : 0
+            Gestures.swipe: root.swipeActions && !root.plainRows && !root.cleared ? Qt.Horizontal : 0
             Gestures.canSwipe: (dx, dy) => rowSwipe.canStart(rows.Gestures.startPosition)
             Gestures.onSwipeBegan: (dx, dy) => rowSwipe.begin(dx)
             Gestures.onSwipeMoved: (dx, dy) => rowSwipe.move(dx)
@@ -880,6 +916,7 @@ T.Control {
             // pages; its padding is part of the free space), and does not scroll (a child of the
             // view, not of its content).
             Loader {
+                id: emptyPage
                 parent: rows
                 anchors.left: parent.left
                 anchors.right: parent.right
@@ -889,9 +926,11 @@ T.Control {
                 onLoaded: {
                     if (item.room !== undefined) item.room = Qt.binding(() => rows.height)
                     padding = (item.topPadding ?? 0) + (item.bottomPadding ?? 0)
+                    if (root.cleared && Theme.motionScale > 0) pageComes.restart()
                 }
-                active: root.emptyState !== null && rows.count === 0 && !root.loading && !skeleton.active
+                active: root.emptyState !== null && (root.rowsSeen === 0 || rows.count === 0 && !root.loading && !skeleton.active)
                 sourceComponent: root.emptyState
+                NumberAnimation { id: pageComes; target: emptyPage; property: "opacity"; from: 0; to: 1; duration: Theme.duration.base }
             }
 
             // The first load's skeleton rows, from the top of the rows area. When rows arrive
@@ -1181,10 +1220,52 @@ T.Control {
             }
         }
 
-        Separator { id: footLine }
+        Separator {
+            id: footLine
+            ProgressLine {
+                id: footProgress
+                objectName: "footerProgress"
+                anchors { left: parent.left; right: parent.right; top: parent.top }
+                height: 2
+                radius: 0
+                value: 0
+                opacity: 0
+                visible: opacity > 0
+                fillColor: root.footerKind === "paused" ? Theme.fgSubtle : Theme.accentSolid
+                // A large step moves; the first value and a small step are there at once.
+                function follow() {
+                    const to = root.footerProgress, moves = Theme.motionScale > 0
+                    lineGoes.stop()
+                    if (to < 0) {
+                        if (moves) lineGoes.start()
+                        else opacity = 0
+                        return
+                    }
+                    const first = !visible
+                    opacity = 1
+                    lineMoves.stop()
+                    if (moves && !first && to - value > 0.1) {
+                        lineMoves.to = to
+                        lineMoves.start()
+                    } else {
+                        value = to
+                    }
+                }
+                Component.onCompleted: follow()
+                NumberAnimation { id: lineGoes; target: footProgress; property: "opacity"; to: 0; duration: Theme.duration.base }
+                NumberAnimation {
+                    id: lineMoves
+                    target: footProgress; property: "value"
+                    duration: Theme.duration.slow
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Theme.easing.standard
+                }
+            }
+        }
 
         // .hb-listpane__foot: space-between, padding 8px 12px.
         RowLayout {
+            id: foot
             Layout.fillWidth: true
             Layout.fillHeight: false
             Layout.margins: 12
@@ -1199,6 +1280,7 @@ T.Control {
                 Layout.minimumWidth: 0
                 Layout.maximumWidth: implicitWidth
                 spacing: 6
+                NumberAnimation { id: footKind; target: footStart; property: "opacity"; from: 0.35; to: 1; duration: Theme.duration.base }
                 Icon {
                     Layout.alignment: Qt.AlignTop
                     Layout.topMargin: 1
@@ -1213,6 +1295,9 @@ T.Control {
                     Layout.minimumWidth: 0
                     Layout.maximumWidth: implicitWidth
                     activities: root.syncActivities
+                    spins: root.footerKind === ""
+                    lines: root.footerKind === "" ? 2 : 1
+                    footerEdge: foot.Layout.topMargin + footLine.height
                     textColor: root.footerTone === "warning" ? Theme.warning : root.footerTone === "danger" ? Theme.danger : Theme.fgSubtle
                     text: root.footerStart
                     Accessible.description: root.footerTip
@@ -1233,6 +1318,8 @@ T.Control {
                 color: Theme.fgSubtle
                 font.features: { "tnum": 1 }
                 text: root.footerEnd
+                // The words about a large change need the line more than the number does.
+                visible: root.footerKind === "" || footStart.implicitWidth + 2 * foot.spacing + implicitWidth <= foot.width
             }
         }
     }

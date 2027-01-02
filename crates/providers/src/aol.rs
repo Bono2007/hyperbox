@@ -60,6 +60,7 @@ pub const AOL: Profile = Profile {
         credential: CredentialRef::SameAsMail,
     }),
     authserv_id: None,
+    label_root: None,
     help: Help {
         app_password: Some("https://help.aol.com/articles/create-and-manage-app-password"),
         settings: Some(

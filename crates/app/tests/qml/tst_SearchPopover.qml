@@ -25,6 +25,7 @@ Item {
         for (const c of item.children ?? []) { const hit = find(c, match); if (hit) return hit }
         return null
     }
+    function path(text) { return find(assistant.popover.contentItem, i => i.parts !== undefined && i.text === text) }
     function click(item) { input.mouseClick(item, item.width / 2, item.height / 2, Qt.LeftButton, Qt.NoModifier, -1) }
     function today() {
         const d = new Date(), pad = n => String(n).padStart(2, "0")
@@ -103,6 +104,20 @@ Item {
               then: () => {
                   test.expect(test.assistant.mode === "" && !test.assistant.popover.opened, "no popover out of focus")
                   test.expect(test.find(test.field, i => i.Accessible.name === test.field.problem && i.clicked !== undefined) !== null, "the alert shows in the field")
+                  test.field.clearQuery()
+                  test.field.input.forceActiveFocus(Qt.ShortcutFocusReason)
+              } },
+            { what: "the popover for a folder", until: () => test.assistant.popover.opened, then: () => test.type("in:2026") },
+            { what: "each 2026 shows its path, and only the 2026 has a mark", until: () => test.assistant.mode === "options" && test.path("Clients › North › 2026") !== null,
+              then: () => {
+                  const row = test.path("Clients › North › 2026")
+                  test.expect(test.path("Invoices › 2026") !== null, "the other 2026 shows too")
+                  test.expect(JSON.stringify(row.marks) === "[[],[],[[0,4]]]", "the mark: " + JSON.stringify(row.marks))
+                  test.click(row)
+              } },
+            { what: "a click takes that folder", until: () => test.field.chips.length === 1,
+              then: () => {
+                  test.expect(test.field.chips[0] === 'in:"Clients/North/2026"', "the folder of the row: " + test.field.chips)
                   test.field.clearQuery()
                   test.field.input.forceActiveFocus(Qt.ShortcutFocusReason)
               } },

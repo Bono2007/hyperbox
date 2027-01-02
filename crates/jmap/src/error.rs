@@ -13,6 +13,7 @@
 //! | method `serverUnavailable`, `serverFail`, `serverPartialFail`, `stateMismatch` | `Server`: a later try can work |
 //! | method `accountNotFound` | `Server`: the next try reads the session again |
 //! | any other method error (`invalidArguments`, `forbidden`, `requestTooLarge`, …) | `Rejected` |
+//! | `requestTooLarge`, a `limit` on the size, HTTP 413 for a change of many Emails | none: the change goes again in smaller parts |
 //! | no connection, an answer that was cut | `Offline` |
 //! | a body that is not JMAP's JSON, longer than the limit; a session URL on another host | `Server` |
 //!
@@ -58,6 +59,24 @@ fn in_flight_limit(body: &[u8]) -> bool {
             problem.get("limit").and_then(Value::as_str),
             Some("maxConcurrentRequests" | "maxConcurrentUpload")
         )
+}
+
+/// The server refused the whole request for its size: HTTP 413, or RFC 8620's `limit` problem
+/// (§3.6.1) that is not about requests in flight.
+pub(crate) fn over_size(status: StatusCode, body: &[u8]) -> bool {
+    match status {
+        StatusCode::PAYLOAD_TOO_LARGE => true,
+        StatusCode::BAD_REQUEST if !in_flight_limit(body) => {
+            serde_json::from_slice(body).is_ok_and(|problem| is_too_large(&problem))
+        }
+        _ => false,
+    }
+}
+
+/// An error of a request or a method that says that fewer objects or bytes can work.
+pub(crate) fn is_too_large(error: &Value) -> bool {
+    let kind = error.get("type").and_then(Value::as_str).and_then(plain);
+    matches!(kind, Some("requestTooLarge" | "limit"))
 }
 
 /// The error for an HTTP answer that is not a success.
@@ -107,6 +126,19 @@ pub(crate) fn from_method(method: &str, args: &Value) -> Error {
         },
         _ => Error::Rejected(message),
     }
+}
+
+/// A refused update (a SetError, RFC 8620 §5.3). Only `rateLimit` (RFC 8621 §7.5) can work
+/// later; every other refusal fails again the same way.
+pub(crate) fn from_set(method: &str, refusal: &Value) -> Error {
+    let kind = refusal["type"].as_str().unwrap_or("");
+    if kind == "rateLimit" {
+        return Error::Server {
+            message: "the JMAP server asked Hyperbox to wait".into(),
+            retry_after: None,
+        };
+    }
+    from_method(method, refusal)
 }
 
 /// A JMAP error type with its `urn:ietf:params:jmap:error:` prefix taken off, only when it is

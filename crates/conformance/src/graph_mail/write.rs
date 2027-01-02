@@ -12,7 +12,12 @@
 //!   `ErrorAccessDenied`.
 //! - The large send, as Microsoft documents it (checked 2026-11-20):
 //!   `POST /me/mailFolders` (`displayName`, `isHidden`; 409 `ErrorFolderExists` for a name the
-//!   parent has); `POST /me/mailFolders/{id}/messages` with MIME makes a draft there (201,
+//!   parent has), and the same at `/me/mailFolders/{id}/childFolders`;
+//!   `PATCH /me/mailFolders/{id}` with `displayName` (the same 409);
+//!   `POST /me/mailFolders/{id}/move` with `destinationId` (200 with the folder; an id or a
+//!   well-known name, so `msgfolderroot` is the top level; the same 409);
+//!   `POST /me/mailFolders/{id}/permanentDelete` (204: gone with everything in it);
+//!   `POST /me/mailFolders/{id}/messages` with MIME makes a draft there (201,
 //!   413 over [`MAX_SEND_REQUEST`]); `POST /me/messages/{id}/attachments` (a `fileAttachment`,
 //!   413 over the limit); `POST /me/messages/{id}/attachments/createUploadSession` (201, an
 //!   `uploadUrl` on `outlook.office.com`; 400 `ErrorAttachmentSizeShouldNotBeLessThanMinimumSize`
@@ -50,7 +55,12 @@ pub(super) fn answer(state: &mut MailState, request: &Request, segments: &[&str]
         ("POST", ["v1.0", "me", "sendMail"]) => send_mail(state, request),
         ("PATCH", ["v1.0", "me", "messages", id]) => patch(state, id, &body),
         ("POST", ["v1.0", "me", "messages", id, "move"]) => move_message(state, id, &body),
-        ("POST", ["v1.0", "me", "mailFolders"]) => create_folder(state, &body),
+        ("POST", ["v1.0", "me", "mailFolders"]) => create_folder(state, None, &body),
+        ("POST", ["v1.0", "me", "mailFolders", parent, "childFolders"]) => {
+            create_folder(state, Some(parent), &body)
+        }
+        ("PATCH", ["v1.0", "me", "mailFolders", id]) => rename_folder(state, id, &body),
+        ("POST", ["v1.0", "me", "mailFolders", id, "move"]) => move_folder(state, id, &body),
         ("POST", ["v1.0", "me", "mailFolders", folder, "messages"]) => {
             create_draft(state, folder, request)
         }
@@ -80,6 +90,7 @@ pub(super) fn answer(state: &mut MailState, request: &Request, segments: &[&str]
                 "permanentDelete",
             ],
         ) => remove(state, id, Some(folder)),
+        ("POST", ["v1.0", "me", "mailFolders", id, "permanentDelete"]) => remove_folder(state, id),
         ("POST", ["v1.0", "me", "messages", id, "copy"]) => copy_message(state, id, &body),
         _ => return None,
     };
@@ -104,28 +115,92 @@ pub const MIN_UPLOAD: usize = 3_000_000;
 /// The token in every `uploadUrl` the fake gives.
 const UPLOAD_TOKEN: &str = "fake-upload-token";
 
-fn create_folder(state: &mut MailState, body: &Value) -> Reply {
+fn create_folder(state: &mut MailState, parent: Option<&str>, body: &Value) -> Reply {
     let Some(name) = body.get("displayName").and_then(Value::as_str) else {
         return error(400, "ErrorInvalidRequest");
     };
     let exists = state
         .folders
         .iter()
-        .any(|f| f.parent.is_none() && f.name.eq_ignore_ascii_case(name));
+        .any(|f| f.parent.as_deref() == parent && f.name.eq_ignore_ascii_case(name));
     if exists {
         return error(409, "ErrorFolderExists");
+    }
+    if parent.is_some_and(|id| !state.folders.iter().any(|f| f.id == id)) {
+        return error(404, "ErrorItemNotFound");
     }
     let id = format!("f-made-{}", state.folders.len() + 1);
     let hidden = body.get("isHidden").and_then(Value::as_bool) == Some(true);
     state.folders.push(FakeFolder {
         hidden,
-        ..FakeFolder::new(&id, name, None)
+        ..FakeFolder::new(&id, name, parent)
     });
     (
         201,
         Vec::new(),
         json!({ "id": id, "displayName": name, "isHidden": hidden }),
     )
+}
+
+fn rename_folder(state: &mut MailState, id: &str, body: &Value) -> Reply {
+    let Some(name) = body.get("displayName").and_then(Value::as_str) else {
+        return error(400, "ErrorInvalidRequest");
+    };
+    let Some(at) = state.folders.iter().position(|f| f.id == id) else {
+        return error(404, "ErrorItemNotFound");
+    };
+    let parent = &state.folders[at].parent;
+    let near = |f: &FakeFolder| f.parent == *parent && f.name.eq_ignore_ascii_case(name);
+    if state.folders.iter().any(|f| f.id != id && near(f)) {
+        return error(409, "ErrorFolderExists");
+    }
+    state.folders[at].name = name.to_owned();
+    (200, Vec::new(), json!({ "id": id, "displayName": name }))
+}
+
+/// The folder goes with the folders inside. Its id stays, unless the test wants another one
+/// ([`MailState::new_ids_for_moves`]).
+fn move_folder(state: &mut MailState, id: &str, body: &Value) -> Reply {
+    if let Some(answer) = state.move_answers.pop_front() {
+        return error(answer, "ErrorInternalServerError");
+    }
+    let Some(place) = body.get("destinationId").and_then(Value::as_str) else {
+        return error(400, "ErrorInvalidRequest");
+    };
+    let parent = match place {
+        "msgfolderroot" => None,
+        place => match super::resolve(state, place) {
+            Some(place) => Some(place),
+            None => return error(404, "ErrorItemNotFound"),
+        },
+    };
+    let Some(at) = state.folders.iter().position(|f| f.id == id) else {
+        return error(404, "ErrorItemNotFound");
+    };
+    let name = state.folders[at].name.clone();
+    let near = |f: &FakeFolder| f.parent == parent && f.name.eq_ignore_ascii_case(&name);
+    if state.folders.iter().any(|f| f.id != id && near(f)) {
+        return error(409, "ErrorFolderExists");
+    }
+    state.folders[at].parent = parent;
+    let mut new = id.to_owned();
+    if state.new_ids_for_moves {
+        new = format!("{id}-moved");
+        state.give_id(id, &new);
+    }
+    (200, Vec::new(), json!({ "id": new, "displayName": name }))
+}
+
+/// `permanentDelete` of a folder: everything in it goes too, as Exchange does.
+fn remove_folder(state: &mut MailState, id: &str) -> Reply {
+    let Some(folder) = state.folders.iter().find(|f| f.id == id) else {
+        return error(404, "ErrorItemNotFound");
+    };
+    if folder.well_known.is_some() {
+        return error(403, "ErrorDeleteDistinguishedFolder");
+    }
+    state.remove_folder(id);
+    (204, Vec::new(), Value::Null)
 }
 
 /// A draft from MIME in `folder`.

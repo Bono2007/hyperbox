@@ -6,9 +6,10 @@ use hyperbox_core::contract::model::{
     AccountId, Flags, FolderId, FolderRole, MailBackend, MessageBody, MessageId, MessageMeta,
     Timestamp,
 };
-use hyperbox_core::contract::source::{Action, Change, SyncCursor};
-use hyperbox_core::contract::store::Store;
+use hyperbox_core::contract::source::{Action, Change, Changes, SyncCursor};
+use hyperbox_core::contract::store::{Edit, Store};
 use hyperbox_core::contract::{Error, Result};
+use tokio::sync::OwnedMutexGuard;
 
 use crate::account::{Batch, Worker};
 use crate::{Event, OutboxId, SyncedCopy};
@@ -17,8 +18,10 @@ use crate::codes;
 use crate::db::State;
 use crate::delta;
 use crate::departed;
+use crate::finished::{self, Asked};
 use crate::jobs::Marker;
 use crate::leftovers;
+use crate::local::Mailbox;
 use crate::outcomes::Landed;
 use crate::queue::Older;
 
@@ -29,6 +32,18 @@ const OLDER_PAGE: usize = 50;
 const DAY: i64 = 24 * 60 * 60;
 /// Messages deleted per store call at the end of a full sync.
 pub(crate) const SWEEP_CHUNK: usize = 500;
+
+/// So long the requests of a person can stop one page of a sync, before this page goes first once.
+const STOPPED_FOR: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Who asks for a page of the open folder.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asks {
+    /// A person opens the folder or scrolls in it.
+    Person,
+    /// The server told that its mail changed.
+    Server,
+}
 
 impl hyperbox_core::contract::source::StoredMessages for Worker {
     fn existing<'a>(
@@ -70,21 +85,25 @@ impl Worker {
     ///
     /// The Messages to ask for (`recheck`) go first when no answer means a full sync, else last:
     /// the pages answer for most of them.
-    pub(crate) async fn sync(&self) -> Result<()> {
+    pub(crate) async fn sync(&self, batch: &mut Batch) -> Result<()> {
         let account = self.account;
-        let setup = self.signals.page_gate.lock().await;
-        if self
+        let setup = self.signals.reads.lock().await;
+        self.sure_of_paths().await?;
+        let reconcile = self
             .db
             .call(move |s| s.queue.needs_reconciliation(account))
-            .await?
-        {
+            .await?;
+        if reconcile {
             // No page has named a closed Folder yet.
             self.recheck(&[]).await?;
         }
-        let (stored, resumed, markers, known) = self
+        let (stored, resumed, markers, known, began) = self
             .db
             .call(move |s| {
-                s.queue.start_reconciliation(account)?;
+                // A change that the server refused meanwhile is for the next sync, which asks first.
+                if reconcile {
+                    s.queue.start_reconciliation(account)?;
+                }
                 // The holds made before this run: it saw the server after their moves.
                 let markers = s.queue.markers(account)?;
                 // Only to tell new Messages from known ones, and only when a hold waits.
@@ -98,6 +117,7 @@ impl Worker {
                     s.queue.full_sync(account)?,
                     markers,
                     known,
+                    s.queue.last_finished()?,
                 ))
             })
             .await?;
@@ -114,7 +134,8 @@ impl Worker {
             }
         };
         self.set_phase(Some(crate::SyncPhase::Folders));
-        let mut folders = self.refresh_folders().await?;
+        self.renames.start_round(tokio::time::Instant::now());
+        let mut folders = self.refresh_folders(None).await?;
         drop(setup);
         self.set_phase(Some(if full {
             crate::SyncPhase::Headers
@@ -132,24 +153,47 @@ impl Worker {
         };
         let mut restarted = false;
         let mut deferred = None;
+        // When a person first stopped the page that is asked for now.
+        let mut stopped: Option<tokio::time::Instant> = None;
         loop {
-            let guard = self.signals.page_gate.lock().await;
+            let guard = self.signals.reads.lock().await;
+            self.sure_of_paths().await?;
+            if self.paths.is_some() {
+                // A rename between two pages.
+                folders = self.stored_folders().await?;
+            }
             // A foreground IMAP page may have learned new UID aliases between background pages.
-            let cursor = self.db.call(move |s| current_cursor(s, account)).await?;
-            // An explicit open can interrupt a slow read. The checkpoint has not advanced.
+            // The end of a change can have started a full sync (again).
+            let (cursor, mut asked, in_full) = self
+                .db
+                .call(move |s| {
+                    let full = s.queue.full_sync(account)?.is_some();
+                    Ok((current_cursor(s, account)?, s.queue.asked()?, full))
+                })
+                .await?;
+            full = in_full;
+            // A person can interrupt a slow read: the checkpoint has not advanced. But a list that
+            // loses its emails asks for one page after another, and the sync must go on too.
+            let yields = stopped.is_none_or(|at| at.elapsed() < STOPPED_FOR);
             let page = tokio::select! {
                 biased;
-                () = self.signals.foreground_waiting.notified() => continue,
-                page = self.source.sync(cursor.as_ref(), PAGE) => page,
+                () = self.signals.person_waits(), if yields => {
+                    stopped.get_or_insert_with(tokio::time::Instant::now);
+                    drop(guard);
+                    self.slice_between_pages(batch, &mut deferred).await?;
+                    continue;
+                }
+                page = self.read_beside_changes(|| self.source.sync(cursor.as_ref(), PAGE)) => page,
             };
-            let page = match page {
+            stopped = None;
+            let (page, changes) = match page {
                 // At most once per call, so a server that keeps refusing cannot loop.
                 Err(Error::CursorExpired(reason)) if cursor.is_some() && !restarted => {
                     log::info!("account {}: full sync: {reason}", account.0);
                     self.db
                         .call(move |s| s.queue.begin_full_sync(account))
                         .await?;
-                    (full, restarted) = (true, true);
+                    restarted = true;
                     self.set_phase(Some(crate::SyncPhase::Headers));
                     continue;
                 }
@@ -167,7 +211,7 @@ impl Worker {
                 });
             }
             if names_unknown_folders(&page.changes, &folders) {
-                folders = self.refresh_folders().await?;
+                folders = self.refresh_folders(changes.as_ref()).await?;
             }
             let unopened = folder_ids(&page.unopened, &folders);
             let map = folders.clone();
@@ -180,10 +224,20 @@ impl Worker {
             .map_err(|e| Error::Storage(format!("a parse task stopped: {e}")))?;
             steps.unopened = unopened.clone();
             let next = page.cursor.clone();
-            let mut saved = self
+            asked.more = page.more;
+            let (mut saved, current) = self
                 .db
-                .call(move |s| save(s, account, steps, Some(&next), full, collect))
+                .call(move |s| {
+                    // A full sync that started while the server answered begins at its first page.
+                    // With the cursor of this page, its sweep would remove all mail before it.
+                    let current = current_cursor(s, account)? == cursor
+                        && s.queue.full_sync(account)?.is_some() == full;
+                    let next = current.then_some(&next);
+                    let saved = save(s, account, steps, asked, next, full, collect)?;
+                    Ok((saved, current))
+                })
                 .await?;
+            drop(changes);
             found.extend(
                 std::mem::take(&mut saved.found)
                     .into_iter()
@@ -204,11 +258,8 @@ impl Worker {
                     total,
                 });
             }
-            if !page.more {
-                let count = unopened.len();
-                if (self.unopened).swap(count, std::sync::atomic::Ordering::SeqCst) != count {
-                    log::info!("account {}: folders that did not open: {count}", account.0);
-                }
+            if !page.more && current {
+                self.note_unopened(&unopened);
                 self.decide(markers, found, &unopened).await?;
                 if full {
                     self.sweep(&unopened).await?;
@@ -223,41 +274,56 @@ impl Worker {
                 if let Err(e) = self.remove_departed(&unopened).await {
                     log::warn!("account {}: mail of folders that are gone: {e}", account.0);
                 }
+                self.forget_finished(began, &unopened).await?;
                 return deferred.map_or(Ok(()), Err);
             }
-            drop(guard);
-            let due = self
-                .next_local_work()
-                .await?
-                .is_some_and(|ms| ms <= self.clock.now_ms());
-            if (self.signals.take_kick() || due)
-                && let Err(e) = self.slice(&mut Batch::default()).await
-            {
-                log::warn!("account {}: actions: {e}", account.0);
-                deferred.get_or_insert(e);
+            if !batch.failed {
+                self.report_answer();
             }
+            drop(guard);
+            self.slice_between_pages(batch, &mut deferred).await?;
         }
     }
 
+    /// Removes the finished changes that this sync, which began after the change `until`, saw. In
+    /// steps, so app reads do not wait for one long store call.
+    async fn forget_finished(&self, until: i64, unopened: &[FolderId]) -> Result<()> {
+        let account = self.account;
+        let mut from = Some(0);
+        while let Some(id) = from {
+            let unopened = unopened.to_vec();
+            from = self
+                .db
+                .call(move |s| s.queue.forget_finished(account, id, until, &unopened))
+                .await?;
+        }
+        Ok(())
+    }
+
     /// Asks the server for the Messages whose state a finished job left open
-    /// (`Queue::settle_action`), and saves it. The server cannot tell about the `unopened`
-    /// Folders, so a Message stays in them.
+    /// (`Queue::settle_action`) or covered (`crate::finished`), and saves it. The server cannot
+    /// tell about the `unopened` Folders, so a Message stays in them.
     async fn recheck(&self, unopened: &[FolderId]) -> Result<()> {
         let account = self.account;
-        let rechecks = self.db.call(move |s| s.queue.rechecks(account)).await?;
+        let (rechecks, asked) = self
+            .db
+            .call(move |s| Ok((s.queue.rechecks(account)?, s.queue.asked()?)))
+            .await?;
         for ids in rechecks.chunks(PAGE) {
-            let changes = self.source.recheck_actions(ids).await?;
+            let ask = || self.source.recheck_actions(ids);
+            let (changes, turn) = self.read_beside_changes(ask).await?;
             if changes.is_empty() {
                 continue;
             }
-            let map = self.folders_for(&changes).await?;
+            let map = self.folders_for(&changes, turn.as_ref()).await?;
             let now = self.clock.mail_now_ms();
             let mut steps = parse_page(account, changes, &map, Read::History, now);
             steps.unopened = unopened.to_vec();
             let saved = self
                 .db
-                .call(move |s| save(s, account, steps, None, false, false))
+                .call(move |s| save(s, account, steps, asked, None, false, false))
                 .await?;
+            drop(turn);
             if saved.changed {
                 self.emit(Event::ThreadsChanged { account });
             }
@@ -287,15 +353,19 @@ impl Worker {
             // In chunks, so app reads do not wait for one long store call.
             for ids in ids.chunks(SWEEP_CHUNK) {
                 let ids = ids.to_vec();
-                let ids = self
+                let (ids, asked) = self
                     .db
-                    .call(move |s| leftovers::asked(s, account, ids))
+                    .call(move |s| {
+                        let ids = leftovers::asked(s, account, ids)?;
+                        Ok((ids, s.queue.asked()?))
+                    })
                     .await?;
                 if ids.is_empty() {
                     continue;
                 }
-                let changes = match self.source.recheck_members(&ids).await {
-                    Ok(changes) => changes,
+                let ask = || self.source.recheck_members(&ids);
+                let (changes, turn) = match self.read_beside_changes(ask).await {
+                    Ok(answer) => answer,
                     // The other Folder can still answer.
                     Err(e) => {
                         failed.get_or_insert(e);
@@ -308,9 +378,10 @@ impl Worker {
                     .call(move |s| {
                         let gone = leftovers::gone(s, account, changes)?;
                         let page = parse_page(account, gone, &HashMap::new(), Read::History, now);
-                        save(s, account, page, None, false, false)
+                        save(s, account, page, asked, None, false, false)
                     })
                     .await?;
+                drop(turn);
                 if saved.changed {
                     self.emit(Event::ThreadsChanged { account });
                 }
@@ -339,7 +410,7 @@ impl Worker {
             .source
             .sync_window()
             .map(|days| self.clock.now_ms() / 1000 - i64::from(days) * DAY + DAY);
-        let unseen = self
+        let (unseen, listed) = self
             .db
             .call(move |s| {
                 let seen = s.queue.seen(account)?;
@@ -348,15 +419,23 @@ impl Worker {
                     None => s.store.remote_ids(account)?,
                 };
                 ids.retain(|id| !seen.contains(id));
-                Ok(ids)
+                Ok((ids, s.queue.last_finished()?))
             })
             .await?;
         let mut removed = false;
+        // A change can be at the server now, and the server says that the Message is gone. Nothing
+        // but this scan knows it: no later sync names a Message that went before the scan.
+        let changes_run = self.two_lanes();
         for chunk in unseen.chunks(SWEEP_CHUNK) {
             let (chunk, unopened) = (chunk.to_vec(), unopened.to_vec());
             removed |= self
                 .db
-                .call(move |s| sweep_chunk(s, account, &chunk, &unopened))
+                .call(move |s| {
+                    if changes_run {
+                        s.queue.ask_for_pending(account, &chunk)?;
+                    }
+                    sweep_chunk(s, account, &chunk, &unopened, listed)
+                })
                 .await?;
         }
         self.db
@@ -389,69 +468,7 @@ impl Worker {
         let unopened = unopened.to_vec();
         let (released, dropped) = self
             .db
-            .call(move |s| {
-                let places = delta::Places::new(&s.store.folders(account)?);
-                let alike = s.queue.alike(account, &markers)?;
-                let (mut released, mut dropped) = (false, 0);
-                for marker in &markers {
-                    let place = s.queue.place_of_delete(account, &marker.remote_id)?;
-                    let looked_in = place.as_ref().or(marker.folder.as_ref());
-                    let destination = looked_in.and_then(|f| places.ids.get(f));
-                    if destination.is_some_and(|d| unopened.contains(d)) {
-                        continue;
-                    }
-                    if let Some(place) = &place {
-                        let found = match &marker.header {
-                            Some(header) if destination.is_some() => {
-                                Some(s.queue.candidates(&alike, header, place)?)
-                            }
-                            _ => None,
-                        };
-                        if let Some([one]) = found.as_deref()
-                            && !s.queue.has_rival(&alike, marker)?
-                        {
-                            s.queue.release(account, marker, one)?;
-                            released = true;
-                            continue;
-                        }
-                        let jobs = s.queue.drop_held(account, marker)?;
-                        let gone = found.is_some_and(|found| found.is_empty());
-                        let after = jobs.iter().rev();
-                        dropped += after
-                            .take_while(|job| !(gone && matches!(job, Action::Delete { .. })))
-                            .count();
-                        continue;
-                    }
-                    let matches: Vec<&Found> = found
-                        .iter()
-                        .filter(|f| {
-                            marker.header.as_ref() == Some(&f.header)
-                                && destination.is_some_and(|d| f.folders.contains(d))
-                        })
-                        .collect();
-                    let [one] = matches[..] else {
-                        dropped += s.queue.drop_held(account, marker)?.len();
-                        continue;
-                    };
-                    let jobs = s.queue.release(account, marker, &one.remote_id)?;
-                    released |= !jobs.is_empty();
-                    s.queue.observe_flags(account, &one.remote_id, one.flags)?;
-                    s.queue
-                        .observe_folders(account, &one.remote_id, &one.folders)?;
-                    let flags = delta::flags_after(one.flags, &jobs);
-                    let on = delta::folders_after(one.folders.clone(), &jobs, &places);
-                    for done in [
-                        s.store.set_flags(account, &one.remote_id, flags),
-                        s.store.set_message_folders(account, &one.remote_id, &on),
-                    ] {
-                        match done {
-                            Ok(()) | Err(Error::NotFound(_)) => {}
-                            Err(e) => return Err(e),
-                        }
-                    }
-                }
-                Ok((released, dropped))
-            })
+            .call(move |s| decide_held(s, account, &markers, &found, &unopened))
             .await?;
         if released {
             self.emit(Event::ThreadsChanged { account });
@@ -505,60 +522,111 @@ impl Worker {
         self.emit(Event::Older { account, outcome });
     }
 
-    /// One foreground window. Save headers before publishing the new IMAP identity map.
+    /// One foreground window. Save headers before publishing the new IMAP identity map. Only a
+    /// person's page interrupts the page of a sync. A large move makes the server tell a change of
+    /// the open folder every second: if each of them did that, no page would end, and new mail
+    /// would wait for the end of the move.
     pub(crate) async fn foreground_page(
         &self,
         folder: &str,
         from: Option<&SyncCursor>,
+        asks: Asks,
     ) -> Result<Option<SyncCursor>> {
         let mut selection = self.signals.folder_changes();
         let opening = selection.borrow_and_update().clone();
         if opening.as_ref().is_none_or(|(name, _)| name != folder) {
             return Ok(None);
         }
-        let acquire = self.signals.page_gate.clone().lock_owned();
-        tokio::pin!(acquire);
-        // Join the fair lock queue before asking the background read to yield.
+        let reads = async {
+            match asks {
+                Asks::Person => self.signals.reads_now().await,
+                Asks::Server => self.signals.reads.clone().lock_owned().await,
+            }
+        };
         let guard = tokio::select! {
             biased;
-            guard = &mut acquire => guard,
-            () = std::future::ready(()) => {
-                self.signals.foreground_waiting.notify_one();
-                tokio::select! {
-                    _ = selection.changed() => return Ok(None),
-                    guard = acquire => guard,
-                }
-            }
+            guard = reads => guard,
+            _ = selection.changed() => return Ok(None),
         };
         let account = self.account;
-        match self.state() {
-            Some(crate::AccountState::Offline(e) | crate::AccountState::Failed(e)) => {
-                return Err(e);
-            }
-            Some(crate::AccountState::SignInNeeded) => {
-                return Err(Error::Auth("Sign in to refresh this folder.".into()));
-            }
-            Some(crate::AccountState::Blocked { reason, help }) => {
-                return Err(Error::Blocked { reason, help });
-            }
-            _ => {}
-        }
-        let current = self.db.call(move |s| current_cursor(s, account)).await?;
-        let request = |from| {
-            self.source
-                .folder_page_cached(folder, from, OLDER_PAGE, current.as_ref(), self)
-        };
-        let read = async {
-            match request(from).await {
-                Err(Error::CursorExpired(_)) if from.is_some() => request(None).await,
-                result => result,
-            }
-        };
-        let (mut page, replacement) = tokio::select! {
+        self.reachable("Sign in to refresh this folder.")?;
+        self.sure_of_paths().await?;
+        let (current, asked) = self
+            .db
+            .call(move |s| Ok((current_cursor(s, account)?, s.queue.asked()?)))
+            .await?;
+        let ask = || self.ask_for_folder(folder, from, current.as_ref());
+        let ((page, replacement), changes) = tokio::select! {
             biased;
             _ = selection.changed() => return Ok(None),
-            result = read => result?,
+            page = self.read_beside_changes(ask) => page?,
         };
+        let folders = self.folders_for(&page.changes, changes.as_ref()).await?;
+        let unopened = folder_ids(&page.unopened, &folders);
+        let read = if from.is_none() {
+            Read::Head
+        } else {
+            Read::History
+        };
+        let now = self.clock.mail_now_ms();
+        let mut steps = tokio::task::spawn_blocking(move || {
+            parse_page(account, page.changes, &folders, read, now)
+        })
+        .await
+        .map_err(|e| Error::Storage(format!("a parse task stopped: {e}")))?;
+        steps.unopened = unopened;
+        let check_history = from.is_none() && replacement.is_none() && current.is_some();
+        let events = self.events.clone();
+        let (changed, copies) = self
+            .db
+            .call(move |s| {
+                // A folder switch may cancel the IDLE observer while this blocking write runs.
+                // Keep the gate until both the messages and their identity map are durable.
+                let _guards = (guard, changes);
+                let saved = save_folder(s, account, steps, asked, current.is_none(), replacement)?;
+                report_arrivals(&events, account, saved.arrivals);
+                Ok((saved.changed, saved.copies))
+            })
+            .await?;
+        if changed {
+            self.emit(Event::ThreadsChanged { account });
+        }
+        self.report_copies(copies);
+        // Gmail membership removals arrive through history. Catch them on warm opens as well.
+        if check_history && self.state() == Some(crate::AccountState::Idle) {
+            self.signals.wake.notify_one();
+        }
+        let active = selection.borrow();
+        if from.is_none() && *active == opening {
+            let opened = opening;
+            self.signals.ready_folder.send_if_modified(|ready| {
+                if *ready == opened {
+                    return false;
+                }
+                *ready = opened;
+                true
+            });
+        }
+        Ok(page.more.then_some(page.cursor))
+    }
+
+    /// A page of an open Folder. The newest page also says what became of the emails that the
+    /// store has there and the page does not.
+    async fn ask_for_folder(
+        &self,
+        folder: &str,
+        from: Option<&SyncCursor>,
+        current: Option<&SyncCursor>,
+    ) -> Result<(Changes, Option<SyncCursor>)> {
+        let account = self.account;
+        let request = |from| {
+            self.source
+                .folder_page_cached(folder, from, OLDER_PAGE, current, self)
+        };
+        let (mut page, replacement) = match request(from).await {
+            Err(Error::CursorExpired(_)) if from.is_some() => request(None).await,
+            result => result,
+        }?;
         if replacement.is_none()
             && !page
                 .changes
@@ -594,74 +662,26 @@ impl Worker {
                 .filter(|id| !present.contains(id.as_str()))
                 .collect();
             if !absent.is_empty() {
-                let confirmed = tokio::select! {
-                    biased;
-                    _ = selection.changed() => return Ok(None),
-                    result = self.source.recheck_members(&absent) => result?,
-                };
+                let confirmed = self.source.recheck_members(&absent).await?;
                 page.changes.extend(confirmed);
             }
         }
-        let folders = self.folders_for(&page.changes).await?;
-        let unopened = folder_ids(&page.unopened, &folders);
-        let read = if from.is_none() {
-            Read::Head
-        } else {
-            Read::History
-        };
-        let now = self.clock.mail_now_ms();
-        let mut steps = tokio::task::spawn_blocking(move || {
-            parse_page(account, page.changes, &folders, read, now)
-        })
-        .await
-        .map_err(|e| Error::Storage(format!("a parse task stopped: {e}")))?;
-        steps.unopened = unopened;
-        let check_history = from.is_none() && replacement.is_none() && current.is_some();
-        let events = self.events.clone();
-        let (changed, copies) = self
-            .db
-            .call(move |s| {
-                // A folder switch may cancel the IDLE observer while this blocking write runs.
-                // Keep the gate until both the messages and their identity map are durable.
-                let _guard = guard;
-                let saved = save_folder(s, account, steps, current.is_none(), replacement)?;
-                report_arrivals(&events, account, saved.arrivals);
-                Ok((saved.changed, saved.copies))
-            })
-            .await?;
-        if changed {
-            self.emit(Event::ThreadsChanged { account });
-        }
-        self.report_copies(copies);
-        // Gmail membership removals arrive through history. Catch them on warm opens as well.
-        if check_history && self.state() == Some(crate::AccountState::Idle) {
-            self.signals.wake.notify_one();
-        }
-        let active = selection.borrow();
-        if from.is_none() && *active == opening {
-            let opened = opening;
-            self.signals.ready_folder.send_if_modified(|ready| {
-                if *ready == opened {
-                    return false;
-                }
-                *ready = opened;
-                true
-            });
-        }
-        Ok(page.more.then_some(page.cursor))
+        Ok((page, replacement))
     }
 
     /// One page of older mail into the store. `None` while a full sync runs; else whether more
     /// older mail is on the server.
     async fn older_page(&self) -> Result<Option<bool>> {
-        let _guard = self.signals.page_gate.lock().await;
+        let _guard = self.signals.reads.lock().await;
+        self.sure_of_paths().await?;
         let account = self.account;
-        let (syncing, from) = self
+        let (syncing, from, asked) = self
             .db
             .call(move |s| {
                 let syncing =
                     s.queue.full_sync(account)?.is_some() || s.store.cursor(account)?.is_none();
-                Ok((syncing, s.queue.older(account)?))
+                let asked = s.queue.asked()?;
+                Ok((syncing, s.queue.older(account)?, asked))
             })
             .await?;
         let from = match from {
@@ -669,14 +689,15 @@ impl Worker {
             Older::Done => return Ok(Some(false)),
             Older::From(from) => from,
         };
-        let page = match self.source.older(from.as_ref(), OLDER_PAGE).await {
+        let ask = async || match self.source.older(from.as_ref(), OLDER_PAGE).await {
             Err(Error::CursorExpired(reason)) if from.is_some() => {
                 log::info!("account {}: older mail from the start: {reason}", account.0);
-                self.source.older(None, OLDER_PAGE).await?
+                self.source.older(None, OLDER_PAGE).await
             }
-            page => page?,
+            page => page,
         };
-        let folders = self.folders_for(&page.changes).await?;
+        let (page, changes) = self.read_beside_changes(ask).await?;
+        let folders = self.folders_for(&page.changes, changes.as_ref()).await?;
         let now = self.clock.mail_now_ms();
         let steps = tokio::task::spawn_blocking(move || {
             parse_page(account, page.changes, &folders, Read::History, now)
@@ -687,7 +708,7 @@ impl Worker {
         let saved = self
             .db
             .call(move |s| {
-                let saved = save(s, account, steps, None, false, false)?;
+                let saved = save(s, account, steps, asked, None, false, false)?;
                 s.queue.set_older(account, &cursor, !more)?;
                 Ok(saved)
             })
@@ -699,19 +720,23 @@ impl Worker {
         Ok(Some(more))
     }
 
-    /// The Folders from the store, or from the server when `changes` name one the store does
-    /// not have; remote id → local id.
-    async fn folders_for(&self, changes: &[Change]) -> Result<HashMap<String, FolderId>> {
+    /// Remote id → local id.
+    async fn stored_folders(&self) -> Result<HashMap<String, FolderId>> {
         let account = self.account;
-        let stored: HashMap<String, FolderId> = self
-            .db
-            .call(move |s| s.store.folders(account))
-            .await?
-            .into_iter()
-            .map(|f| (f.remote_id, f.id))
-            .collect();
+        let stored = self.db.call(move |s| s.store.folders(account)).await?;
+        Ok(stored.into_iter().map(|f| (f.remote_id, f.id)).collect())
+    }
+
+    /// The Folders from the store, or from the server when `changes` name one the store does
+    /// not have; remote id → local id. `turn`: the lock of the changes, when the caller has it.
+    async fn folders_for(
+        &self,
+        changes: &[Change],
+        turn: Option<&OwnedMutexGuard<()>>,
+    ) -> Result<HashMap<String, FolderId>> {
+        let stored = self.stored_folders().await?;
         if names_unknown_folders(changes, &stored) {
-            return self.refresh_folders().await;
+            return self.refresh_folders(turn).await;
         }
         Ok(stored)
     }
@@ -722,17 +747,7 @@ impl Worker {
         limit: usize,
     ) -> Result<(Vec<hyperbox_core::contract::model::ThreadId>, bool)> {
         let account = self.account;
-        // Join the foreground queue before asking a background network read to yield.
-        let acquire = self.signals.page_gate.clone().lock_owned();
-        tokio::pin!(acquire);
-        let guard = tokio::select! {
-            biased;
-            guard = &mut acquire => guard,
-            () = std::future::ready(()) => {
-                self.signals.foreground_waiting.notify_one();
-                acquire.await
-            }
-        };
+        let guard = self.foreground_gate().await?;
         // Check after acquiring the gate. Two readers opening the same search share
         // the first successful download, even when both saw a miss before queuing.
         let key = query.clone();
@@ -765,35 +780,37 @@ impl Worker {
                 .await?;
             return Ok((hits, more));
         }
-        match self.state() {
-            Some(crate::AccountState::Offline(e) | crate::AccountState::Failed(e)) => {
-                return Err(e);
-            }
-            Some(crate::AccountState::SignInNeeded) => {
-                return Err(Error::Auth("Sign in to search this account.".into()));
-            }
-            Some(crate::AccountState::Blocked { reason, help }) => {
-                return Err(Error::Blocked { reason, help });
-            }
-            _ => {}
-        }
-        let current = self.db.call(move |s| current_cursor(s, account)).await?;
-        let page = self
-            .source
-            .search(&asked, limit, current.as_ref(), self)
+        self.reachable("Sign in to search this account.")?;
+        let (current, since) = self
+            .db
+            .call(move |s| Ok((current_cursor(s, account)?, s.queue.asked()?)))
             .await?;
+        let ask = || self.source.search(&asked, limit, current.as_ref(), self);
+        let (mut page, changes) = self.read_beside_changes(ask).await?;
+        if changes.is_some() {
+            // A move gave a match a new id, and the server says at which place the match is now.
+            let ids = page.remote_ids.clone();
+            let moved = move |s: &mut State| {
+                let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+                let finished = s.queue.finished(account, &ids, since, false)?;
+                Ok(!finished.gone().is_empty())
+            };
+            if self.db.call(moved).await? {
+                page = ask().await?;
+            }
+        }
         let parsed = if page.messages.is_empty() {
             ParsedPage::default()
         } else {
-            let changes = page
+            let mail = page
                 .messages
                 .into_iter()
                 .map(Change::Summary)
                 .collect::<Vec<_>>();
-            let folders = self.folders_for(&changes).await?;
+            let folders = self.folders_for(&mail, changes.as_ref()).await?;
             let now = self.clock.mail_now_ms();
             tokio::task::spawn_blocking(move || {
-                parse_page(account, changes, &folders, Read::History, now)
+                parse_page(account, mail, &folders, Read::History, now)
             })
             .await
             .map_err(|e| Error::Storage(format!("a parse task stopped: {e}")))?
@@ -809,11 +826,11 @@ impl Worker {
         let (changed, copies, hits) = self
             .db
             .call(move |s| {
-                let _guard = guard;
+                let _guards = (guard, changes);
                 let (changed, copies) = if !parsed.steps.is_empty() || page.identity_state.is_some()
                 {
-                    let saved =
-                        save_folder(s, account, parsed, current.is_none(), page.identity_state)?;
+                    let first = current.is_none();
+                    let saved = save_folder(s, account, parsed, since, first, page.identity_state)?;
                     (saved.changed, saved.copies)
                 } else {
                     (false, Vec::new())
@@ -837,25 +854,45 @@ impl Worker {
     }
 
     /// The server's Folders into the store; returns remote id → local id.
-    async fn refresh_folders(&self) -> Result<HashMap<String, FolderId>> {
+    /// `turn`: the lock of the changes, when the caller has it.
+    pub(crate) async fn refresh_folders(
+        &self,
+        turn: Option<&OwnedMutexGuard<()>>,
+    ) -> Result<HashMap<String, FolderId>> {
         let account = self.account;
-        let remote = self.source.folders().await?;
-        let (saved, changed) = self
+        self.finish_rename_before_a_list(turn).await?;
+        let done = self.done_hides.clone();
+        done.forget();
+        // Of the request: what ended since then is not too old for this list, however long it takes.
+        let (now, new) = (tokio::time::Instant::now(), self.new_folders.clone());
+        let mut remote = self.source.folders().await?;
+        let renames = self.renames.clone();
+        let moves = self.done_moves.clone();
+        let (saved, changed, deleted) = self
             .db
             .call(move |s| {
+                new.complete(now, &mut remote);
+                renames.apply(now, &mut remote);
+                crate::whole_folder::removing::take_out(&mut s.queue, account, now, &mut remote);
                 let before = s.store.folders(account)?;
+                crate::renames::keep_places(s, account, &before, &mut remote)?;
+                crate::folder_moves::keep_places(s, account, &moves, now, &mut remote)?;
+                let deleted = crate::label_deletes::keep_deleted(s, account, &mut remote)?;
                 departed::note(s, account, &before, &remote)?;
+                s.queue
+                    .keep_hidden_changes(account, done.list(), &before, &mut remote)?;
                 let saved = s.store.set_folders(account, &remote)?;
                 let mut by_id = saved.clone();
                 by_id.sort_by_key(|f| f.id.0);
                 let changed = before != by_id;
-                Ok((saved, changed))
+                Ok((saved, changed, deleted))
             })
             .await?;
         if changed {
             self.emit(Event::ThreadsChanged { account });
         }
-        Ok(saved.into_iter().map(|f| (f.remote_id, f.id)).collect())
+        let saved = saved.into_iter().map(|f| (f.remote_id, f.id));
+        Ok(saved.chain(deleted).collect())
     }
 }
 
@@ -887,6 +924,7 @@ fn save_folder(
     s: &mut State,
     account: AccountId,
     mut page: ParsedPage,
+    asked: Asked,
     first: bool,
     replacement: Option<SyncCursor>,
 ) -> Result<Saved> {
@@ -901,13 +939,13 @@ fn save_folder(
         s.queue.protect_seen(
             account,
             page.steps.iter().filter_map(|step| match step {
-                Step::Save(m) => Some(m.0.remote_id.as_str()),
+                Step::Save { message: m, .. } => Some(m.0.remote_id.as_str()),
                 Step::Skipped(id) | Step::Folders(id, _) | Step::Flags(id, _) => Some(id.as_str()),
                 Step::Delete(..) => None,
             }),
         )?;
     }
-    let saved = save(s, account, page, None, false, false)?;
+    let saved = save(s, account, page, asked, None, false, false)?;
     if let Some(cursor) = replacement {
         if full {
             s.queue.add_seen(account, [], &cursor)?;
@@ -926,13 +964,44 @@ fn current_cursor(s: &State, account: AccountId) -> Result<Option<SyncCursor>> {
 
 /// A server change, parsed and mapped to local Folder ids.
 enum Step {
-    Save(Box<(MessageMeta, MessageBody)>),
+    Save {
+        message: Box<(MessageMeta, MessageBody)>,
+        /// The raw RFC 5322 headers carry a client-specific unsent-draft marker without any
+        /// `Received:` delivery hop.
+        draft_headers: bool,
+        /// The raw RFC 5322 headers carry a `Received:` delivery hop.
+        has_received: bool,
+    },
     /// A new Message that cannot be parsed: logged, not saved, but seen by a full sync.
     Skipped(String),
     Flags(String, Flags),
     Folders(String, Vec<FolderId>),
     /// Gone from every Folder that opened. The Folders are the closed ones that still have it.
     Delete(String, Vec<FolderId>),
+}
+
+impl Step {
+    fn remote_id(&self) -> &str {
+        match self {
+            Self::Save { message: m, .. } => &m.0.remote_id,
+            Self::Skipped(id) | Self::Flags(id, _) | Self::Folders(id, _) | Self::Delete(id, _) => {
+                id
+            }
+        }
+    }
+
+    /// The Message and all its Folders, when the step says them.
+    fn folders(&mut self) -> Option<(&str, &mut Vec<FolderId>)> {
+        match self {
+            Self::Save { message: m, .. } => Some((&m.0.remote_id, &mut m.0.folders)),
+            Self::Folders(id, folders) => Some((id, folders)),
+            Self::Skipped(_) | Self::Flags(..) | Self::Delete(..) => None,
+        }
+    }
+}
+
+fn same_folders(a: &[FolderId], b: &[FolderId]) -> bool {
+    a.len() == b.len() && a.iter().all(|f| b.contains(f))
 }
 
 fn names_unknown_folders(changes: &[Change], known: &HashMap<String, FolderId>) -> bool {
@@ -1002,7 +1071,14 @@ fn parse_page(
                         meta.provider_thread = m.provider_thread;
                         meta.folders = ids(&m.folders);
                         meta.code = codes::code(&meta, &body, now_ms);
-                        Step::Save(Box::new((meta, body)))
+                        let has_received = hyperbox_mime::headers::has_received(&m.raw);
+                        let draft_headers =
+                            !has_received && hyperbox_mime::headers::has_draft_markers(&m.raw);
+                        Step::Save {
+                            message: Box::new((meta, body)),
+                            draft_headers,
+                            has_received,
+                        }
                     }
                     Err(e) => {
                         log::warn!("account {}: skipped a message: {e}", account.0);
@@ -1027,7 +1103,14 @@ fn parse_page(
                             missing: true,
                             ..MessageBody::default()
                         };
-                        Step::Save(Box::new((meta, body)))
+                        let has_received = hyperbox_mime::headers::has_received(&m.headers);
+                        let draft_headers =
+                            !has_received && hyperbox_mime::headers::has_draft_markers(&m.headers);
+                        Step::Save {
+                            message: Box::new((meta, body)),
+                            draft_headers,
+                            has_received,
+                        }
                     }
                     Err(e) => {
                         log::warn!("account {}: skipped a message: {e}", account.0);
@@ -1053,7 +1136,6 @@ struct Found {
     header: String,
     remote_id: String,
     folders: Vec<FolderId>,
-    flags: Flags,
 }
 
 #[derive(Default)]
@@ -1075,7 +1157,8 @@ struct Saved {
 ///
 /// A Message with jobs the server has not done yet gets the server's state with those jobs
 /// put on top (`delta`), so the sync neither undoes a local change nor loses a server change
-/// to something else. With `collect`, it returns the saved Messages for the hold decision.
+/// to something else. A job that ended after the page was `asked` for is under them
+/// (`crate::finished`). With `collect`, it returns the saved Messages for the hold decision.
 ///
 /// A Message that the person deleted for good stays out of the store while its delete waits, and
 /// so does one that is perhaps the same Message under a new id (`deletes`).
@@ -1083,17 +1166,33 @@ fn save(
     s: &mut State,
     account: AccountId,
     mut page: ParsedPage,
+    asked: Asked,
     cursor: Option<&SyncCursor>,
     full: bool,
     collect: bool,
 ) -> Result<Saved> {
+    let account_record = crate::local::account(s.store.as_ref(), account)?;
+    let one_folder = matches!(account_record.mail.backend, MailBackend::Graph);
+    let mut finished = {
+        let (remotes, _) = named(&page.steps);
+        s.queue.finished(account, &remotes, asked, one_folder)?
+    };
+    // The store knows the Message under its new id, or the person deleted it.
+    let mut gone: HashSet<String> = finished.gone().into_iter().collect();
+    if !gone.is_empty() {
+        let ids: Vec<String> = gone.iter().cloned().collect();
+        for stored in s.store.existing_remote_ids(account, &ids)? {
+            gone.remove(&stored);
+        }
+        page.steps.retain(|step| !gone.contains(step.remote_id()));
+    }
     // After a move to Graph (`moving.rs`) or a hold, before the jobs and the batch read the ids.
     let rekeyed = {
         let messages: Vec<(&str, &str, &[FolderId])> = page
             .steps
             .iter()
             .filter_map(|step| match step {
-                Step::Save(m) => {
+                Step::Save { message: m, .. } => {
                     m.0.message_id
                         .as_deref()
                         .map(|header| (m.0.remote_id.as_str(), header, m.0.folders.as_slice()))
@@ -1101,16 +1200,26 @@ fn save(
                 _ => None,
             })
             .collect();
-        rekey_held(s, account, &messages)?;
+        if rekey_held(s, account, &messages)? {
+            let (remotes, _) = named(&page.steps);
+            finished = s.queue.finished(account, &remotes, asked, one_folder)?;
+        }
         crate::moving::rekey_left(s, account, &messages)?
     };
     keep_unopened(s, account, &mut page)?;
+    let emails = page.steps.iter_mut().filter_map(Step::folders);
+    crate::label_deletes::note(s, account, emails)?;
     // The queue can hold thousands of changes, so the page reads only those of its Messages.
     let (remotes, headers) = named(&page.steps);
     let pending = s.queue.pending_actions(account, &remotes)?;
+    let sending = match pending.is_empty() {
+        true => HashSet::new(),
+        false => s.queue.sending(account, &remotes)?,
+    };
     let rechecks = s.queue.rechecks_of(account, &remotes)?;
     let mut observed = Vec::new();
-    let folder_list = s.store.folders(account)?;
+    let mailbox = Mailbox::of(s.store.as_ref(), account)?;
+    let folder_list = &mailbox.folders;
     let inbox = folder_list
         .iter()
         .find(|f| f.role == Some(FolderRole::Inbox))
@@ -1123,12 +1232,50 @@ fn save(
         .iter()
         .find(|f| f.role == Some(FolderRole::Drafts))
         .map(|f| f.id);
+    let trash = folder_list
+        .iter()
+        .find(|f| f.role == Some(FolderRole::Trash))
+        .map(|f| f.id);
+    let draft_roles = crate::vanished_drafts::Roles {
+        drafts,
+        trash,
+        sent,
+    };
+    let has_flag_clear = page
+        .steps
+        .iter()
+        .any(|step| matches!(step, Step::Flags(_, f) if !f.draft));
+    let trashed_in_page: HashSet<String> = if has_flag_clear && trash.is_some() {
+        page.steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::Folders(id, folders)
+                    if trash.is_some_and(|t| folders.contains(&t))
+                        && !sent.is_some_and(|s| folders.contains(&s)) =>
+                {
+                    Some(id.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    let own: HashSet<String> = std::iter::once(&account_record.address)
+        .chain(account_record.identities.iter().map(|i| &i.address.email))
+        .map(|a| a.to_lowercase())
+        .collect();
+    let mut vanished = crate::vanished_drafts::for_account(&s.queue.conn, account)?;
+    let mut forget_vanished: Vec<String> = Vec::new();
     // Only an Account that sent Messages in the last day looks for their copies.
     let sought = s.queue.outcomes.looks_for(account);
     let mut landed: Vec<MessageId> = Vec::new();
-    let places = delta::Places::new(&folder_list);
+    let places = mailbox.places();
     let on_top =
         |remote_id: &str| -> &[Action] { pending.get(remote_id).map_or(&[], Vec::as_slice) };
+    // What a change that the server has, or perhaps has, covers: it can be a newer change of
+    // another device.
+    let mut covered: Vec<(String, &str, bool)> = Vec::new();
     let looked_for: &[&str] = if crate::edits::keeps_copies(s.store.as_ref(), account)? {
         &headers
     } else {
@@ -1176,28 +1323,61 @@ fn save(
         };
     for step in page.steps {
         let done = match step {
-            Step::Save(m) => {
+            Step::Save {
+                message: m,
+                draft_headers,
+                has_received,
+            } => {
                 let (mut meta, body) = *m;
-                if rechecks.contains(&meta.remote_id) {
+                if finished.has(&meta.remote_id) {
+                    let asks =
+                        rechecks.contains(&meta.remote_id) && finished.before(&meta.remote_id);
+                    let flags = finished.flags(&meta.remote_id, meta.flags);
+                    if std::mem::replace(&mut meta.flags, flags) != flags {
+                        covered.push((meta.remote_id.clone(), "flags", true));
+                    } else if asks {
+                        observed.push((meta.remote_id.clone(), Some("flags")));
+                    }
+                    let server = meta.folders.clone();
+                    meta.folders = finished.folders(&meta.remote_id, server.clone(), &places);
+                    if !same_folders(&server, &meta.folders) {
+                        covered.push((meta.remote_id.clone(), "folders", true));
+                    } else if asks {
+                        observed.push((meta.remote_id.clone(), Some("folders")));
+                    }
+                } else if rechecks.contains(&meta.remote_id) {
                     observed.push((meta.remote_id.clone(), None));
                 }
                 let jobs = on_top(&meta.remote_id);
                 if !jobs.is_empty() {
                     s.queue
-                        .observe_flags(account, &meta.remote_id, meta.flags)?;
-                    s.queue
-                        .observe_folders(account, &meta.remote_id, &meta.folders)?;
+                        .observe(account, &meta.remote_id, meta.flags, &meta.folders)?;
+                    if let Some(header) = &meta.message_id {
+                        crate::jobs::name(&s.queue.conn, account, &meta.remote_id, header)?;
+                    }
                 }
-                let deleted = waiting.waits(&meta.remote_id);
+                let mut deleted = waiting.waits(&meta.remote_id);
                 if deleted {
                     waiting.refresh(&s.queue.conn, &meta, &body)?;
+                } else if jobs.iter().any(|j| matches!(j, Action::Delete { .. })) {
+                    waiting.choose(&s.queue.conn, &places, &meta, &body)?;
+                    deleted = true;
                 }
-                meta.flags = delta::flags_after(meta.flags, jobs);
-                meta.folders = delta::folders_after(meta.folders, jobs, &places);
+                let flags = delta::flags_after(meta.flags, jobs);
+                let folders = delta::folders_after(meta.folders.clone(), jobs, &places);
+                if sending.contains(&meta.remote_id) {
+                    if flags != meta.flags {
+                        covered.push((meta.remote_id.clone(), "flags", true));
+                    }
+                    if !same_folders(&folders, &meta.folders) {
+                        covered.push((meta.remote_id.clone(), "folders", true));
+                    }
+                }
+                (meta.flags, meta.folders) = (flags, folders);
                 if full {
                     seen.push((meta.remote_id.clone(), true));
                 }
-                if deleted {
+                if deleted || (meta.folders.is_empty() && finished.deleted(&meta.remote_id)) {
                     count += upsert(store, &mut batch)?;
                     if store.message_state(account, &meta.remote_id)?.is_none() {
                         continue;
@@ -1226,11 +1406,76 @@ fn save(
                         header: header.clone(),
                         remote_id: meta.remote_id.clone(),
                         folders: meta.folders.clone(),
-                        flags: meta.flags,
                     });
                 }
                 let body = crate::sent_bodies::fill(&s.queue.conn, account, sent, &mut meta, body)?;
                 crate::sent_bodies::apply_parts(&s.queue.conn, account, sent, &mut meta, &body)?;
+                let in_trash = trash.is_some_and(|t| meta.folders.contains(&t));
+                let in_sent = sent.is_some_and(|f| meta.folders.contains(&f));
+                let in_inbox = inbox.is_some_and(|f| meta.folders.contains(&f));
+                if in_trash && !in_sent && !meta.flags.draft {
+                    let mid = meta
+                        .message_id
+                        .as_deref()
+                        .filter(|id| !id.trim().is_empty());
+                    let sender = meta.from.email.trim();
+                    let own_sender = sender.is_empty() || own.contains(&sender.to_lowercase());
+                    let mut is_vanished = false;
+                    if !in_inbox
+                        && let Some(id) = mid
+                        && let Some(entry) = vanished.get(id)
+                        && (own_sender
+                            || (!sender.is_empty()
+                                && !entry.sender.is_empty()
+                                && sender.eq_ignore_ascii_case(&entry.sender)))
+                    {
+                        let has_other = batch.iter().any(|(m, _)| {
+                            m.message_id.as_deref() == Some(id)
+                                && crate::vanished_drafts::is_non_draft_outside_drafts_and_trash(
+                                    m,
+                                    draft_roles,
+                                )
+                        }) || crate::vanished_drafts::has_non_draft_copy(
+                            store,
+                            account,
+                            id,
+                            Some(&meta.remote_id),
+                            entry.thread,
+                            meta.provider_thread.is_some(),
+                            draft_roles,
+                        )?;
+                        if has_other {
+                            vanished.remove(id);
+                            forget_vanished.push(id.to_owned());
+                        } else {
+                            is_vanished = true;
+                        }
+                    }
+                    let mirrored = crate::vanished_drafts::is_known_mirror(
+                        &s.queue.conn,
+                        account,
+                        &meta.remote_id,
+                        mid,
+                    )?;
+                    let marked = !in_inbox
+                        && own_sender
+                        && (draft_headers
+                            || (!has_received
+                                && mid.is_some_and(hyperbox_mime::headers::is_draft_mirror_id)));
+                    if is_vanished || mirrored || marked {
+                        meta.flags.draft = true;
+                    }
+                } else if crate::vanished_drafts::is_non_draft_outside_drafts_and_trash(
+                    &meta,
+                    draft_roles,
+                ) && let Some(mid) = meta
+                    .message_id
+                    .as_deref()
+                    .filter(|id| !id.trim().is_empty())
+                    && vanished.remove(mid).is_some()
+                {
+                    forget_vanished.push(mid.to_owned());
+                }
                 if let Some(place) = place {
                     waiting.keep(&s.queue.conn, &place, &meta, &body)?;
                     continue;
@@ -1261,49 +1506,99 @@ fn save(
                 })?;
                 continue;
             }
-            Step::Flags(remote_id, flags) => {
+            Step::Flags(remote_id, server) => {
                 count += upsert(store, &mut batch)?;
+                let flags = finished.flags(&remote_id, server);
                 if !on_top(&remote_id).is_empty() || rechecks.contains(&remote_id) {
                     s.queue.observe_flags(account, &remote_id, flags)?;
                 }
-                if rechecks.contains(&remote_id) {
+                let told =
+                    !finished.has(&remote_id) || (flags == server && finished.before(&remote_id));
+                if rechecks.contains(&remote_id) && told {
                     observed.push((remote_id.clone(), Some("flags")));
                 }
-                let flags = delta::flags_after(flags, on_top(&remote_id));
-                store.set_flags(account, &remote_id, flags)
-            }
-            Step::Folders(remote_id, folders) => {
-                count += upsert(store, &mut batch)?;
-                if !on_top(&remote_id).is_empty() || rechecks.contains(&remote_id) {
-                    s.queue.observe_folders(account, &remote_id, &folders)?;
+                let shown = delta::flags_after(flags, on_top(&remote_id));
+                if flags != server || (sending.contains(&remote_id) && shown != flags) {
+                    covered.push((remote_id.clone(), "flags", true));
                 }
-                if rechecks.contains(&remote_id) {
+                let mut stored_flags = shown;
+                if !stored_flags.draft
+                    && trashed_in_page.contains(&remote_id)
+                    && store.message_state(account, &remote_id)?.is_some_and(
+                        |(cur_flags, cur_folders)| {
+                            cur_flags.draft || drafts.is_some_and(|d| cur_folders.contains(&d))
+                        },
+                    )
+                {
+                    stored_flags.draft = true;
+                }
+                store.set_flags(account, &remote_id, stored_flags)
+            }
+            Step::Folders(remote_id, server) => {
+                count += upsert(store, &mut batch)?;
+                let known = finished.folders(&remote_id, server.clone(), &places);
+                if !on_top(&remote_id).is_empty() || rechecks.contains(&remote_id) {
+                    s.queue.observe_folders(account, &remote_id, &known)?;
+                }
+                let told = !finished.has(&remote_id)
+                    || (same_folders(&server, &known) && finished.before(&remote_id));
+                if rechecks.contains(&remote_id) && told {
                     observed.push((remote_id.clone(), Some("folders")));
                 }
-                let folders = delta::folders_after(folders, on_top(&remote_id), &places);
-                if folders.is_empty() && waiting.waits(&remote_id) {
+                let folders = delta::folders_after(known.clone(), on_top(&remote_id), &places);
+                if !same_folders(&server, &known)
+                    || (sending.contains(&remote_id) && !same_folders(&known, &folders))
+                {
+                    covered.push((remote_id.clone(), "folders", true));
+                }
+                let deleted = waiting.waits(&remote_id) || finished.deleted(&remote_id);
+                if folders.is_empty() && deleted {
                     store.delete_message(account, &remote_id)
                 } else {
                     store.set_message_folders(account, &remote_id, &folders)
                 }
             }
+            // The server had it when it took the move, so a look at one Folder after another
+            // missed it. Only a full sync tells when no answer names it.
+            Step::Delete(remote_id, kept) if kept.is_empty() && finished.moved(&remote_id) => {
+                covered.push((remote_id, "folders", false));
+                continue;
+            }
             Step::Delete(remote_id, kept) => {
                 count += upsert(store, &mut batch)?;
-                if rechecks.contains(&remote_id) {
+                let settled = kept.is_empty() || !finished.has(&remote_id);
+                if rechecks.contains(&remote_id) && settled {
                     observed.push((remote_id.clone(), None));
                 }
                 if kept.is_empty() {
                     if waiting.waits(&remote_id) || waiting.found(&remote_id) {
                         waiting.lose(&s.queue.conn, account, &remote_id)?;
                     }
+                    if let Some((mid, entry)) = crate::vanished_drafts::note_if_draft(
+                        &s.queue.conn,
+                        store,
+                        account,
+                        &remote_id,
+                        draft_roles,
+                    )? {
+                        vanished.insert(mid, entry);
+                    }
                     store.delete_message(account, &remote_id)
                 } else {
+                    let server = kept;
+                    let known = finished.folders(&remote_id, server.clone(), &places);
                     let jobs = on_top(&remote_id);
                     if !jobs.is_empty() {
-                        s.queue.observe_folders(account, &remote_id, &kept)?;
+                        s.queue.observe_folders(account, &remote_id, &known)?;
                     }
-                    let folders = delta::folders_after(kept, jobs, &places);
-                    if folders.is_empty() && waiting.waits(&remote_id) {
+                    let folders = delta::folders_after(known.clone(), jobs, &places);
+                    if !same_folders(&server, &known)
+                        || (sending.contains(&remote_id) && !same_folders(&known, &folders))
+                    {
+                        covered.push((remote_id.clone(), "folders", true));
+                    }
+                    let deleted = waiting.waits(&remote_id) || finished.deleted(&remote_id);
+                    if folders.is_empty() && deleted {
                         store.delete_message(account, &remote_id)
                     } else {
                         store.set_message_folders(account, &remote_id, &folders)
@@ -1319,20 +1614,29 @@ fn save(
         }
     }
     count += upsert(store, &mut batch)?;
+    crate::vanished_drafts::forget_all(&s.queue.conn, account, &forget_vanished)?;
     s.queue.deletes_pending |= show;
     saved.changed |= count > 0;
     saved.copies = copies(s, account, landed, sent, drafts);
     for (remote, kind) in observed {
         s.queue.observed(account, &remote, kind)?;
     }
+    for (remote, kind, known) in covered {
+        finished::ask(&s.queue.conn, account, &remote, kind, known)?;
+    }
     // Before the cursor: a failure here reads the page again.
     if !page.invitations.is_empty() {
-        let record = crate::local::account(s.store.as_ref(), account)?;
-        let trusted = crate::invitations::trusted_server(&record);
+        let trusted = crate::invitations::trusted_server(&account_record);
         let now = crate::invitations::wall_ms();
         for mail in &page.invitations {
-            saved.calendar |=
-                crate::invitations::receive(s, account, &record.address, trusted, mail, now)?;
+            saved.calendar |= crate::invitations::receive(
+                s,
+                account,
+                &account_record.address,
+                trusted,
+                mail,
+                now,
+            )?;
         }
     }
     let Some(cursor) = cursor else {
@@ -1354,14 +1658,11 @@ fn named(steps: &[Step]) -> (Vec<&str>, Vec<&str>) {
     let mut headers = Vec::new();
     let remotes = steps
         .iter()
-        .map(|step| match step {
-            Step::Save(m) => {
+        .map(|step| {
+            if let Step::Save { message: m, .. } = step {
                 headers.extend(m.0.message_id.as_deref());
-                m.0.remote_id.as_str()
             }
-            Step::Skipped(id) | Step::Flags(id, _) | Step::Folders(id, _) | Step::Delete(id, _) => {
-                id
-            }
+            step.remote_id()
         })
         .collect();
     (remotes, headers)
@@ -1370,45 +1671,252 @@ fn named(steps: &[Step]) -> (Vec<&str>, Vec<&str>) {
 /// Before a page saves `messages` (their id, Message-ID and Folders), each held Message takes its
 /// new id when the page has it: the only Message that the store does not have yet with this
 /// Message-ID in the move's destination. The row keeps its [`MessageId`], so an Undo still finds
-/// it. The held jobs wait for the end of the run (`Worker::decide`), which sees every page.
+/// it. The held jobs take the id too and are on top of the page, but they wait for the end of the
+/// run (`Worker::decide`), which sees every page.
+///
+/// The page can name the Message by its copy in another Folder first, before the sync read the
+/// destination. Then the move goes on top of the page. Returns whether it did.
 fn rekey_held(
     s: &mut State,
     account: AccountId,
     messages: &[(&str, &str, &[FolderId])],
-) -> Result<()> {
+) -> Result<bool> {
     let headers: Vec<&str> = messages.iter().map(|m| m.1).collect();
     let markers = s.queue.markers_of(account, &headers)?;
     if markers.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
+    let mut on_top = false;
     let ids: Vec<String> = messages.iter().map(|m| m.0.to_owned()).collect();
     let stored = s.store.existing_remote_ids(account, &ids)?;
+    // Another device moved a held Message, and the person moved it again under that id: two
+    // markers have its Message-ID. The new id is the one of the Message in the store.
+    let held: Vec<String> = markers.iter().map(|m| m.remote_id.clone()).collect();
+    let held = s.store.existing_remote_ids(account, &held)?;
+    let shown: HashSet<String> = markers
+        .iter()
+        .filter(|m| held.contains(&m.remote_id))
+        .filter_map(|m| m.header.clone())
+        .collect();
     let folders = s.store.folders(account)?;
+    let mut rekeyed = Vec::new();
     for marker in markers {
+        let lost = !held.contains(&marker.remote_id);
+        if lost && marker.header.as_ref().is_some_and(|h| shown.contains(h)) {
+            continue;
+        }
         // The row of a Message that the person deleted is its copy in another Folder.
-        if s.queue
-            .place_of_delete(account, &marker.remote_id)?
-            .is_some()
+        if marker.found
+            || s.queue
+                .place_of_delete(account, &marker.remote_id)?
+                .is_some()
         {
             continue;
         }
         let destination = folders
             .iter()
             .find(|f| marker.folder.as_ref() == Some(&f.remote_id));
-        let mut moved = messages.iter().filter(|(id, header, on)| {
-            marker.header.as_deref() == Some(header)
-                && destination.is_some_and(|f| on.contains(&f.id))
-                && !stored.iter().any(|known| known == id)
-        });
-        let (Some((new, ..)), None) = (moved.next(), moved.next()) else {
+        let new = |there: &dyn Fn(&[FolderId]) -> bool| {
+            let mut ids = messages
+                .iter()
+                .filter(|(id, header, on)| {
+                    marker.header.as_deref() == Some(header)
+                        && there(on)
+                        && !stored.iter().any(|known| known == id)
+                })
+                .map(|m| m.0);
+            let first = ids.next();
+            // A page can name one Message more than once.
+            (first, ids.any(|id| Some(id) != first))
+        };
+        let new = match new(&|on| destination.is_some_and(|f| on.contains(&f.id))) {
+            (Some(new), false) => new,
+            (Some(_), true) => continue,
+            (None, _) => {
+                let row = server_state(s, account, &marker.remote_id)?;
+                let (Some(destination), Some((_, row))) = (destination, row) else {
+                    continue;
+                };
+                let copy = |on: &[FolderId]| !on.is_empty() && on.iter().all(|f| row.contains(f));
+                let (Some(new), false) = new(&copy) else {
+                    continue;
+                };
+                let action = Action::Move {
+                    remote_id: new.to_owned(),
+                    add: vec![destination.remote_id.clone()],
+                    remove: Vec::new(),
+                };
+                let touched = [destination.id];
+                finished::note(&s.queue.conn, account, new, &action, false, &touched)?;
+                on_top = true;
+                new
+            }
+        };
+        rekeyed.push((marker, new.to_owned()));
+    }
+    (s.queue).found_held(s.store.as_mut(), account, rekeyed)?;
+    Ok(on_top)
+}
+
+/// What the server has for a stored Message as far as Hyperbox knows: without the changes that
+/// wait.
+fn server_state(
+    s: &State,
+    account: AccountId,
+    remote: &str,
+) -> Result<Option<(Flags, Vec<FolderId>)>> {
+    let Some((flags, folders)) = s.store.message_state(account, remote)? else {
+        return Ok(None);
+    };
+    if s.queue.pending_actions(account, &[remote])?.is_empty() {
+        return Ok(Some((flags, folders)));
+    }
+    Ok(Some((
+        s.queue.base_flags(account, remote)?.unwrap_or(flags),
+        s.queue.base_folders(account, remote)?.unwrap_or(folders),
+    )))
+}
+
+/// The decisions of `Worker::decide`. Returns whether a job goes on, and how many are dropped.
+fn decide_held(
+    s: &mut State,
+    account: AccountId,
+    markers: &[Marker],
+    found: &[Found],
+    unopened: &[FolderId],
+) -> Result<(bool, usize)> {
+    // A page of this run can have given a held Message its new id.
+    let run: HashSet<i64> = markers.iter().map(|m| m.id).collect();
+    let mut markers = s.queue.markers(account)?;
+    markers.retain(|m| run.contains(&m.id));
+    let places = Mailbox::of(s.store.as_ref(), account)?.places();
+    let alike = s.queue.alike(account, &markers)?;
+    // The changes of an earlier marker with the same Message-ID are not for these.
+    let taken: HashSet<&str> = markers
+        .iter()
+        .filter(|m| m.found)
+        .map(|m| m.remote_id.as_str())
+        .collect();
+    let (mut released, mut dropped) = (false, 0);
+    let mut sure_ones = Vec::new();
+    for marker in &markers {
+        if !marker.found {
+            released |= !sure_ones.is_empty();
+            s.queue
+                .release_found(account, &std::mem::take(&mut sure_ones))?;
+        }
+        let place = s.queue.place_of_delete(account, &marker.remote_id)?;
+        let looked_in = place.as_ref().or(marker.folder.as_ref());
+        let destination = looked_in.and_then(|f| places.ids.get(f));
+        if destination.is_some_and(|d| unopened.contains(d)) {
+            continue;
+        }
+        if marker.found {
+            // A permanent delete of the found Message named its new id, so no other can be meant.
+            let sure = place.is_some()
+                || (s.store.message_state(account, &marker.remote_id)?.is_some()
+                    && !found.iter().any(|f| {
+                        marker.header.as_ref() == Some(&f.header)
+                            && f.remote_id != marker.remote_id
+                            && destination.is_some_and(|d| f.folders.contains(d))
+                    }));
+            if sure {
+                // The store shows the changes already.
+                sure_ones.push(marker);
+            } else {
+                dropped += drop_found(s, account, marker)?;
+            }
+            continue;
+        }
+        if let Some(place) = &place {
+            let found = match &marker.header {
+                Some(header) if destination.is_some() => {
+                    Some(s.queue.candidates(&alike, header, place)?)
+                }
+                _ => None,
+            };
+            if let Some([one]) = found.as_deref()
+                && !s.queue.has_rival(&alike, marker)?
+            {
+                s.queue.release(account, marker, one)?;
+                released = true;
+                continue;
+            }
+            let gone = found.is_some_and(|found| found.is_empty());
+            dropped += not_done(&s.queue.drop_held(account, marker, gone)?, gone);
+            continue;
+        }
+        let matches: HashSet<&str> = found
+            .iter()
+            .filter(|f| {
+                marker.header.as_ref() == Some(&f.header)
+                    && destination.is_some_and(|d| f.folders.contains(d))
+                    && !taken.contains(f.remote_id.as_str())
+            })
+            .map(|f| f.remote_id.as_str())
+            .collect();
+        // Here the permanent deletes are those of Messages that the store never had.
+        let gone = matches.is_empty();
+        let mut matches = matches.into_iter();
+        let (Some(one), None) = (matches.next(), matches.next()) else {
+            dropped += not_done(&s.queue.drop_held(account, marker, gone)?, gone);
             continue;
         };
-        match s.store.rename_message(account, &marker.remote_id, new) {
-            Ok(()) | Err(Error::NotFound(_)) => {}
-            Err(e) => return Err(e),
+        // Not the state of the page that named it: the person can have changed the Message since.
+        let server = server_state(s, account, one)?;
+        released |= !s.queue.release(account, marker, one)?.is_empty();
+        let Some((flags, folders)) = server else {
+            continue;
+        };
+        s.queue.observe_flags(account, one, flags)?;
+        s.queue.observe_folders(account, one, &folders)?;
+        let pending = s.queue.pending_actions(account, &[one])?;
+        let jobs = pending.get(one).map_or(&[][..], Vec::as_slice);
+        let flags = delta::flags_after(flags, jobs);
+        let on = delta::folders_after(folders, jobs, &places);
+        for done in [
+            s.store.set_flags(account, one, flags),
+            s.store.set_message_folders(account, one, &on),
+        ] {
+            match done {
+                Ok(()) | Err(Error::NotFound(_)) => {}
+                Err(e) => return Err(e),
+            }
         }
     }
-    Ok(())
+    released |= !sure_ones.is_empty();
+    s.queue.release_found(account, &sure_ones)?;
+    Ok((released, dropped))
+}
+
+/// How many of the dropped `jobs` of one Message to report. When the Message is `gone`, its
+/// permanent delete is done, and so are the changes before it.
+fn not_done(jobs: &[Action], gone: bool) -> usize {
+    let after = jobs.iter().rev();
+    after
+        .take_while(|job| !(gone && matches!(job, Action::Delete { .. })))
+        .count()
+}
+
+/// Drops the held jobs of a Message that has its new id. The store shows them, so it goes back to
+/// what the server has. Returns the number of jobs.
+fn drop_found(s: &mut State, account: AccountId, marker: &Marker) -> Result<usize> {
+    let remote = &marker.remote_id;
+    let flags = s.queue.base_flags(account, remote)?;
+    let folders = s.queue.base_folders(account, remote)?;
+    let dropped = s.queue.drop_held(account, marker, false)?.len();
+    if dropped == 0 {
+        return Ok(0);
+    }
+    let edit = Edit {
+        remote_id: remote.clone(),
+        flags,
+        folders,
+    };
+    match s.store.apply_edits(account, &[edit]) {
+        Ok(()) | Err(Error::NotFound(_)) => Ok(dropped),
+        Err(e) => Err(e),
+    }
 }
 
 /// Adds to each change the closed Folders that have the Message: an IMAP page cannot tell about
@@ -1432,7 +1940,7 @@ fn keep_unopened(s: &State, account: AccountId, page: &mut ParsedPage) -> Result
     let mut named = HashSet::new();
     for step in &page.steps {
         let (email, folders) = match step {
-            Step::Save(m) => (m.0.message_id.clone(), &m.0.folders),
+            Step::Save { message: m, .. } => (m.0.message_id.clone(), &m.0.folders),
             Step::Folders(id, on) if on.iter().any(|f| page.unopened.contains(f)) => {
                 (header(id)?, on)
             }
@@ -1443,7 +1951,7 @@ fn keep_unopened(s: &State, account: AccountId, page: &mut ParsedPage) -> Result
     for step in &mut page.steps {
         let deleted = matches!(step, Step::Delete(..));
         let (remote_id, folders) = match step {
-            Step::Save(m) => {
+            Step::Save { message: m, .. } => {
                 let meta = &mut m.0;
                 (&meta.remote_id, &mut meta.folders)
             }
@@ -1545,23 +2053,40 @@ fn own_addresses(store: &dyn Store, account: AccountId) -> HashSet<String> {
     }
 }
 
-/// Deletes these stored Messages, except the ones that got a job since the list was made. A
-/// Message in one of the `unopened` Folders stays there. Returns whether it removed any.
+/// Deletes these stored Messages, except the ones that got a job since the list was made, also one
+/// that ended after it (`listed`: the last finished change then). A Message in one of the
+/// `unopened` Folders stays there. Returns whether it removed any.
 pub(crate) fn sweep_chunk(
     s: &mut State,
     account: AccountId,
     remote_ids: &[String],
     unopened: &[FolderId],
+    listed: i64,
 ) -> Result<bool> {
-    let pending: HashSet<String> = s.queue.pending(account, remote_ids)?;
+    let mut pending: HashSet<String> = s.queue.pending(account, remote_ids)?;
+    pending.extend(s.queue.finished_since(account, remote_ids, listed)?);
     let asked = s.queue.rechecks_of(account, remote_ids)?;
     let profile = crate::local::account(s.store.as_ref(), account)?;
+    let folders = s.store.folders(account)?;
+    let draft_roles = crate::vanished_drafts::Roles {
+        drafts: folders
+            .iter()
+            .find(|f| f.role == Some(FolderRole::Drafts))
+            .map(|f| f.id),
+        trash: folders
+            .iter()
+            .find(|f| f.role == Some(FolderRole::Trash))
+            .map(|f| f.id),
+        sent: folders
+            .iter()
+            .find(|f| f.role == Some(FolderRole::Sent))
+            .map(|f| f.id),
+    };
     // Labels over IMAP: each label is a mailbox, and the server can hide some of them or
     // refuse to open them. The Gmail API lists every Message, so its scan is complete.
     let labels_over_imap =
         profile.semantics.no_folder && matches!(profile.mail.backend, MailBackend::Imap(_));
     let partial_gmail = if labels_over_imap {
-        let folders = s.store.folders(account)?;
         [FolderRole::All, FolderRole::Spam, FolderRole::Trash]
             .iter()
             .any(|role| {
@@ -1598,6 +2123,13 @@ pub(crate) fn sweep_chunk(
             if asked.contains(remote_id) {
                 s.queue.observed(account, remote_id, None)?;
             }
+            crate::vanished_drafts::note_if_draft(
+                &s.queue.conn,
+                s.store.as_ref(),
+                account,
+                remote_id,
+                draft_roles,
+            )?;
             s.store.delete_message(account, remote_id)
         };
         match result {

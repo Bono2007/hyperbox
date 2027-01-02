@@ -29,6 +29,8 @@ Each lesson cost an agent time once. The rule comes first, then the reason.
 - A signal or property cannot be named `left`, `right`, `top` or `bottom` on an Item: the anchor lines have these names.
 - A handler or binding in an object (`foo: () => foo.all()`) finds the object's own property `foo` before the file's id `foo`. Give the property another name than the id it takes.
 - `onSomethingChanged` can run before the bindings that read `something`. React to the property you need (`onImportOfferedChanged`), not to its source.
+- Qt's JavaScript has no `Array.prototype.flatMap`, no `Object.fromEntries` and no `??=`. The error comes only when the line runs: use `[].concat(...list.map(f))`.
+- An item with `left` and `right` anchors set, also for a moment while conditional anchors change, gets its `width` overwritten and the binding is gone. Keep one of the two and set `width`.
 
 ## Making parts and keeping them
 - A Popup (ToolTip, Menu, Drawer) makes its `contentItem` and `background` when the popup is made, not when it opens. A part that every control holds goes in a Loader with `active: control.visible`; a costly hidden part is made only while visible.
@@ -80,3 +82,8 @@ Each lesson cost an agent time once. The rule comes first, then the reason.
 ## Screens and pixels
 - `Screen.devicePixelRatio` is not the ratio a window paints at: with a fractional desktop scale, Qt rounds the screen's ratio. Use `Window.window.devicePixelRatio`. QML tests run at ratio 1; test a scale with `// env: HYPERBOX_CAPTURE_SCALE=1.6`.
 - The app rail (AppRail) is in `Main.qml`, not in AppShell or CalendarWeekPage. A test that drives AppShell without Main uses `crates/app/tests/qml/RailedShell.qml`.
+- A loop over a selection must stay O(n): thousands of threads can be checked. One `rowOf` or one `includes` for each of them is n², and stopped the window for more than 20 s with 5,000 threads. Make a `Set` of the ids and look at each row once.
+- A Repeater whose model is a JS array makes all its delegates new when the array changes, also under the pointer (a new tooltip opens). Give it the length as the model, and read the entry by its index.
+- A JS `Map` with string keys is slow in QML: 10,000 `set` calls took 94 ms. Use a plain object, or no cache.
+- A name that `Theme` does not have (`Theme.space5`) gives `undefined` with no warning, and a width made from it is `NaN`: the text is not drawn. Look up each token in `Theme.qml`, and test that a label has `width > 0`.
+- `Theme.highlight` is translucent: two marks over each other are darker than one, and a second text over the same text looks bold. Draw each letter once.

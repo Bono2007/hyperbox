@@ -686,6 +686,125 @@ async fn the_inbox_is_watched_with_the_open_folder() {
     assert_eq!(fake.script().watched.last().unwrap(), &["INBOX"]);
 }
 
+/// The watch of a folder waits in the line of a lock of the account when the page of the open
+/// folder joins that line. The watch still takes its turn, else the lock is never free again and
+/// no command of the account goes out.
+#[tokio::test(start_paused = true)]
+async fn a_watch_that_waits_for_the_account_does_not_stop_the_page_behind_it() {
+    use hyperbox_net::Gate;
+    use std::sync::Arc;
+    let fake = Fake::new(gmail_folders());
+    let push = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::new(Gate::default());
+    fake.script().folder_push = [("INBOX".to_owned(), push.clone())].into();
+    fake.script().gate = Some(gate.clone());
+    let t = setup(imap_account(), fake.clone()).await;
+    t.start();
+    run_for(1).await;
+    t.engine.select_folder(t.account, Some("INBOX".into()));
+    let page = t.engine.folder_page(t.account, "INBOX".into(), None);
+    page.await.unwrap();
+    run_for(1).await;
+    let reads = fake.script().folder_reads.len();
+
+    // Another command repairs the account for a second.
+    let pass = gate.pass().await;
+    let hold = gate.hold(pass).await.unwrap();
+    push.notify_one();
+    run_for(1).await;
+    drop(hold);
+    run_for(5).await;
+    assert!(fake.script().folder_reads.len() > reads, "the page came");
+    let minute = Duration::from_secs(60);
+    let pass = tokio::time::timeout(minute, gate.pass()).await;
+    assert!(pass.is_ok(), "the next command of the account");
+}
+
+/// A large move out of the open folder: the server tells a change of that folder each second, and a
+/// page of the sync takes longer than that. The page still ends, so new mail comes during the move.
+/// A person who opens another folder does not wait for the page.
+#[tokio::test(start_paused = true)]
+async fn changes_of_the_open_folder_do_not_stop_the_page_of_a_sync() {
+    use std::sync::Arc;
+    let fake = Fake::new(gmail_folders());
+    let inbox_push = Arc::new(tokio::sync::Notify::new());
+    let open_push = Arc::new(tokio::sync::Notify::new());
+    fake.script().folder_push = [
+        ("INBOX".to_owned(), inbox_push.clone()),
+        ("SENT".to_owned(), open_push.clone()),
+    ]
+    .into();
+    fake.script().push_many = true;
+    let t = setup(imap_account(), fake.clone()).await;
+    t.start();
+    run_for(1).await;
+    let open = async |folder: &str| {
+        t.engine.select_folder(t.account, Some(folder.into()));
+        let page = t.engine.folder_page(t.account, folder.into(), None);
+        page.await.unwrap();
+    };
+    open("SENT").await;
+    run_for(5).await;
+    assert_eq!(fake.script().watched.last().unwrap(), &["INBOX", "SENT"]);
+
+    fake.script().sync_delay = Some(Duration::from_secs(5));
+    fake.page(vec![inbox(1)], "c1", false);
+    let reads = fake.script().folder_reads.len();
+    inbox_push.notify_one();
+    for _ in 0..12 {
+        open_push.notify_one();
+        run_for(1).await;
+    }
+    assert_eq!(
+        stored(&t.engine, t.account).await,
+        ["m1: INBOX"],
+        "new mail"
+    );
+    let pages = fake.script().folder_reads.len() - reads;
+    assert!(pages > 0, "the open folder is refreshed");
+
+    fake.script().sync_delay = Some(Duration::from_secs(600));
+    run_for(20).await;
+    inbox_push.notify_one();
+    run_for(5).await;
+    let asked = tokio::time::Instant::now();
+    open("INBOX").await;
+    assert!(asked.elapsed() < Duration::from_secs(1), "the person waits");
+}
+
+/// A large move empties the list on the screen, so the app asks for the next page of the folder
+/// again and again. Each request goes before the page of the sync, but this page ends too, so new
+/// mail comes.
+#[tokio::test(start_paused = true)]
+async fn many_requests_of_the_person_do_not_stop_the_sync_for_good() {
+    let fake = Fake::new(gmail_folders());
+    let t = setup(imap_account(), fake.clone()).await;
+    t.start();
+    run_for(1).await;
+    t.engine.select_folder(t.account, Some("SENT".into()));
+    fake.script().sync_delay = Some(Duration::from_secs(5));
+    fake.page(vec![inbox(1)], "c1", false);
+    t.engine.wake(t.account);
+    run_for(1).await;
+    let mut longest = Duration::ZERO;
+    for _ in 0..20 {
+        let asked = tokio::time::Instant::now();
+        let page = t.engine.folder_page(t.account, "SENT".into(), None);
+        page.await.unwrap();
+        longest = longest.max(asked.elapsed());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(
+        stored(&t.engine, t.account).await,
+        ["m1: INBOX"],
+        "new mail"
+    );
+    assert!(
+        longest <= Duration::from_secs(5),
+        "one page at most: {longest:?}"
+    );
+}
+
 /// IDLE on one connection only: the Inbox alone is watched, whatever folder is open.
 #[tokio::test(start_paused = true)]
 async fn without_many_the_inbox_alone_is_watched() {

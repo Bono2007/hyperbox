@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use hyperbox_conformance::gmail::FakeToken;
 use hyperbox_conformance::jmap::{
@@ -15,10 +16,18 @@ use hyperbox_jmap::{Jmap, Limits, SignIn};
 use serde_json::{Value, json};
 
 mod actions;
+mod create;
+mod deletes;
 mod folder_page;
+mod hidden;
+mod listing;
+mod many;
+mod move_folder;
 mod push;
+mod rename;
 mod submit;
 mod sync;
+mod trash_folder;
 
 fn client(fake: &FakeJmap) -> Jmap {
     Jmap::routed(
@@ -45,6 +54,7 @@ async fn connect_reads_the_account_the_urls_and_the_limits() {
         Limits {
             calls: 16,
             objects: 500,
+            set_objects: 1000,
             request_bytes: 10_000_000,
             concurrent: 4,
         }
@@ -56,6 +66,7 @@ async fn limits_without_a_bound_are_clamped() {
     let fake = FakeJmap::start().await;
     fake.set_limit("maxCallsInRequest", json!(u64::MAX));
     fake.set_limit("maxObjectsInGet", json!(1e300));
+    fake.set_limit("maxObjectsInSet", json!(1e300));
     fake.set_limit("maxSizeRequest", json!(9_007_199_254_740_993_u64));
     fake.set_limit("maxConcurrentRequests", json!(2));
     let limits = client(&fake).connect().await.unwrap().limits;
@@ -64,6 +75,7 @@ async fn limits_without_a_bound_are_clamped() {
         Limits {
             calls: 16,
             objects: 500,
+            set_objects: 1000,
             request_bytes: 10 << 20,
             concurrent: 2,
         }
@@ -593,6 +605,29 @@ async fn http_failures_map_to_the_contract_kinds() {
         let err = client(&fake).connect().await.unwrap_err();
         assert!(want(&err), "{status}: {err:?}");
     }
+}
+
+/// The server asks for a wait while another request waits for its turn: that one waits too.
+#[tokio::test]
+async fn a_request_that_waited_for_its_turn_keeps_the_wait_of_the_server() {
+    let fake = FakeJmap::start().await;
+    fake.set_limit("maxConcurrentRequests", json!(1));
+    let jmap = client(&fake);
+    jmap.connect().await.unwrap();
+    fake.state().faults.push_back(Fault {
+        status: 429,
+        retry_after: Some(1),
+        body: json!({}),
+    });
+    let answered = fake.state().requests.len();
+    let both = async { tokio::join!(jmap.folders(), jmap.folders()) };
+    tokio::pin!(both);
+    let early = tokio::time::timeout(Duration::from_millis(500), both.as_mut()).await;
+    assert!(early.is_err());
+    assert_eq!(fake.state().requests.len(), answered);
+    let (busy, good) = both.await;
+    assert!(matches!(busy, Err(Error::Server { .. })), "{busy:?}");
+    good.unwrap();
 }
 
 /// Stalwart's answer past `maxConcurrentRequests`: other clients of the account (another

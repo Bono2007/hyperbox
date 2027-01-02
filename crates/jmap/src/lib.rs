@@ -7,7 +7,7 @@
 //! - The read sync of [`MailSource`]: the first sync, `Email/changes`, older mail, a page of
 //!   the open folder and a recheck of single Emails (`sync.rs`, `email.rs`), and bodies and
 //!   attachments from the raw message (`body.rs`).
-//! - [`MailSource::apply`]: flags, moves and trash, each one `Email/set`, and
+//! - [`MailSource::apply_all`]: flags, moves and trash, many Emails in one `Email/set`, and
 //!   [`MailSource::append`] (`actions.rs`).
 //! - [`MailSubmission`]: upload, then `Email/import` and `EmailSubmission/set` in one request
 //!   (`submit.rs`).
@@ -142,12 +142,50 @@ impl MailSource for Jmap {
                 server_search: false,
                 draft_mirror: false,
                 body_on_demand: true,
+                hide_folder: true,
+                create_folder: true,
             })
         })
     }
 
     fn folders(&self) -> BoxFuture<'_, Result<Vec<RemoteFolder>>> {
         Box::pin(Jmap::folders(self))
+    }
+
+    fn set_hidden<'a>(&'a self, folder: &'a str, hidden: bool) -> BoxFuture<'a, Result<()>> {
+        Box::pin(folders::set_hidden(&self.api, folder, hidden))
+    }
+
+    fn create_folder<'a>(
+        &'a self,
+        parent: Option<&'a str>,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<RemoteFolder>> {
+        Box::pin(folders::create(&self.api, parent, name))
+    }
+
+    fn rename_folder<'a>(
+        &'a self,
+        folder: &'a str,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<RemoteFolder>> {
+        Box::pin(folders::rename(&self.api, folder, name))
+    }
+
+    fn move_folder<'a>(
+        &'a self,
+        folder: &'a str,
+        parent: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<RemoteFolder>> {
+        Box::pin(folders::put_into(&self.api, folder, parent))
+    }
+
+    fn trash_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<Option<RemoteFolder>>> {
+        Box::pin(async move { folders::trash(&self.api, folder).await.map(Some) })
+    }
+
+    fn delete_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(folders::delete(&self.api, folder))
     }
 
     /// One stream for the account (`push.rs`): any change calls `changed` with the Inbox, the
@@ -180,6 +218,14 @@ impl MailSource for Jmap {
         limit: usize,
     ) -> BoxFuture<'a, Result<Changes>> {
         Box::pin(sync::folder_page(&self.api, folder, from, limit))
+    }
+
+    fn folder_ids<'a>(
+        &'a self,
+        folder: &'a str,
+        unread_only: bool,
+    ) -> BoxFuture<'a, Result<Vec<String>>> {
+        Box::pin(sync::folder_ids(&self.api, folder, unread_only))
     }
 
     fn recheck_members<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, Result<Vec<Change>>> {
@@ -231,12 +277,8 @@ impl MailSource for Jmap {
         priority: Priority,
         progress: &'a Progress,
     ) -> BoxFuture<'a, Result<Option<Vec<u8>>>> {
-        let lane = match priority {
-            Priority::Now => Lane::Now,
-            Priority::Bulk => Lane::Sync,
-            Priority::Background => Lane::Background,
-        };
         Box::pin(async move {
+            let lane = lane(priority);
             let bytes = body::part(&self.api, &self.last, remote_id, part, lane).await?;
             let n = bytes.len() as u64;
             progress(n, n);
@@ -248,6 +290,14 @@ impl MailSource for Jmap {
         Box::pin(actions::apply(&self.api, action))
     }
 
+    fn apply_all<'a>(
+        &'a self,
+        actions: &'a [Action],
+        priority: Priority,
+    ) -> BoxFuture<'a, Vec<Result<Applied>>> {
+        Box::pin(actions::apply_all(&self.api, actions, lane(priority)))
+    }
+
     fn append<'a>(
         &'a self,
         folder: &'a str,
@@ -255,6 +305,14 @@ impl MailSource for Jmap {
         flags: Flags,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(actions::append(&self.api, folder, raw, flags))
+    }
+}
+
+fn lane(priority: Priority) -> Lane {
+    match priority {
+        Priority::Now => Lane::Now,
+        Priority::Bulk => Lane::Bulk,
+        Priority::Background => Lane::Background,
     }
 }
 

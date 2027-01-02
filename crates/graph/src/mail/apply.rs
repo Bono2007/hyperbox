@@ -7,7 +7,8 @@
 //!   one folder it is added to; archive is such a move (`ArchiveMode::MoveToArchive`). Trash is
 //!   a move to the well-known `deleteditems`, never a `DELETE`.
 //! - Only `Action::Delete` deletes for good (`permanentDelete`), and only a message that the look
-//!   right before it shows in Deleted Items or Junk Email.
+//!   right before it shows in Deleted Items, in a folder inside it or in Junk Email (`bins.rs`).
+//!   Many at once: `deletes.rs`.
 //! - Every change is safe to send again after a lost answer: the same flags, or a move to the
 //!   folder the message is in already, which changes nothing. Immutable ids stay on a move, so
 //!   the id never changes (`Applied::Unchanged`); the engine then keeps the message through a
@@ -24,19 +25,27 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::GraphMail;
+use super::bins::Bins;
 use crate::api::{Body, Request};
 use crate::error::{self, Asked, Result};
 
 /// Graph's well-known name of the Deleted Items folder; `move` takes it as a destination.
 const DELETED_ITEMS: &str = "deleteditems";
-/// The looks at a message that leaves the folder right before its delete.
-const LOOKS: usize = 2;
+/// The looks at a message that leaves the folder right before its delete, or that is in a folder
+/// inside Deleted Items.
+const LOOKS: usize = 3;
 
 /// Where a message is.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Place {
-    parent_folder_id: String,
+pub(super) struct Place {
+    pub(super) parent_folder_id: String,
+}
+
+impl Place {
+    pub(super) fn read(body: &[u8]) -> Result<Self> {
+        serde_json::from_slice(body).map_err(|_| error::unreadable())
+    }
 }
 
 impl GraphMail {
@@ -56,41 +65,39 @@ impl GraphMail {
             } => {
                 if let Some(target) = target(add, remove)? {
                     self.write(self.move_to(remote_id, target), false).await?;
+                    self.own_moves.note(remote_id, target);
                 }
             }
             Action::Trash { remote_id } => {
                 self.write(self.move_to(remote_id, DELETED_ITEMS), true)
-                    .await?
+                    .await?;
+                if let Some(trash) = self.known_trash() {
+                    self.own_moves.note(remote_id, &trash);
+                }
             }
-            Action::Delete { remote_id } => return self.delete_forever(remote_id).await,
+            Action::Delete { remote_id } => {
+                let bins = self.bins().await?;
+                return self.delete_forever(remote_id, &bins, Lane::Now).await;
+            }
         }
         Ok(Applied::Unchanged)
     }
 
-    /// Deletes a message for good while it is in Deleted Items or Junk Email. In every other
-    /// folder it stays, also in one below these two.
-    async fn delete_forever(&self, remote_id: &str) -> Result<Applied> {
-        let folders = self.trash_and_spam().await?;
-        let mut url = self.api.url(&["me", "messages", remote_id]);
-        url.query_pairs_mut()
-            .append_pair("$select", "id,parentFolderId");
-        let look = Request {
-            lane: Lane::Now,
-            ..Request::get(url, Asked::Write)
-        };
+    /// Deletes a message for good while it is in Deleted Items, in a folder inside it or in Junk
+    /// Email. In every other folder it stays, also in one below Junk Email.
+    pub(super) async fn delete_forever(
+        &self,
+        remote_id: &str,
+        bins: &Bins,
+        lane: Lane,
+    ) -> Result<Applied> {
+        let look = self.look_at(remote_id, lane);
         // Graph does not say what it does with a message that is not in the folder of the path,
         // so this path is only the second guard.
         let delete = |body: &[u8]| {
-            let place: Place = serde_json::from_slice(body).map_err(|_| error::unreadable())?;
-            let path = [
-                "me",
-                "mailFolders",
-                &place.parent_folder_id,
-                "messages",
-                remote_id,
-                "permanentDelete",
-            ];
-            Ok(folders.contains(&place.parent_folder_id).then(|| Request {
+            let place = Place::read(body)?;
+            let path = removal(&place.parent_folder_id, remote_id);
+            Ok(bins.has(&place.parent_folder_id).then(|| Request {
                 body: Some(Body::Empty),
                 ..Request::write(Method::POST, self.api.url(&path), None)
             }))
@@ -103,13 +110,30 @@ impl GraphMail {
                 // It left this folder: only a new look says if it is in another one.
                 Some(answer) if missing(&answer) => {}
                 Some(answer) => return Err(self.api.failure(&answer, Asked::Write).await),
-                None if seen.is_success() => return Ok(Applied::Unchanged),
+                // Only the list of the folders says if this one is inside Deleted Items.
+                None if seen.is_success() => {
+                    let place = Place::read(&seen.body)?;
+                    if !self.is_bin(bins, &place.parent_folder_id).await? {
+                        return Ok(Applied::Unchanged);
+                    }
+                }
                 None if missing(&seen) => return Ok(Applied::Gone),
                 None if seen.status == StatusCode::NOT_FOUND => break,
                 None => return Err(self.api.failure(&seen, Asked::Write).await),
             }
         }
         Err(error::message_missing())
+    }
+
+    /// The request for the folder of a message.
+    pub(super) fn look_at(&self, remote_id: &str, lane: Lane) -> Request {
+        let mut url = self.api.url(&["me", "messages", remote_id]);
+        url.query_pairs_mut()
+            .append_pair("$select", "id,parentFolderId");
+        Request {
+            lane,
+            ..Request::get(url, Asked::Write)
+        }
     }
 
     fn move_to(&self, remote_id: &str, folder: &str) -> Request {
@@ -128,6 +152,18 @@ impl GraphMail {
         }
         Err(self.api.failure(&answer, Asked::Write).await)
     }
+}
+
+/// The path that deletes the message `remote_id` of `folder` for good.
+pub(super) fn removal<'a>(folder: &'a str, remote_id: &'a str) -> [&'a str; 6] {
+    [
+        "me",
+        "mailFolders",
+        folder,
+        "messages",
+        remote_id,
+        "permanentDelete",
+    ]
 }
 
 /// The JSON of a flag change; `None` when nothing Graph keeps changes.

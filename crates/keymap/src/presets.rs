@@ -4,6 +4,7 @@
 //! entry of `PRESETS`: the tests below hold it to the rules of the built-in keys.
 
 use crate::actions::ActionDef;
+use crate::system::Os;
 
 #[derive(Debug)]
 pub struct Preset {
@@ -91,12 +92,12 @@ impl Preset {
             .expect("the default preset is in the list")
     }
 
-    /// The built-in keys of `def` in this preset.
-    pub fn keys_of(&self, def: &ActionDef) -> &'static [&'static str] {
+    /// The built-in keys of `def` in this preset on `os`.
+    pub fn keys_of(&self, def: &ActionDef, os: Os) -> &'static [&'static str] {
         self.keys
             .iter()
             .find(|(action, _)| *action == def.id)
-            .map_or(def.keys, |(_, keys)| keys)
+            .map_or_else(|| def.keys_on(os), |(_, keys)| keys)
     }
 }
 
@@ -108,7 +109,6 @@ mod tests {
     use crate::actions::ACTIONS;
     use crate::key::Sequence;
     use crate::keymap::{Keymap, System};
-    use crate::system::Os;
 
     const SYSTEMS: [System; 3] = [
         System {
@@ -153,15 +153,19 @@ mod tests {
         }
     }
 
+    /// Actions that start without a key: a menu has them, and a person can give them one.
+    const KEYLESS: &[&str] = &["folders.hide", "folders.empty", "folders.markAllRead"];
+
     #[test]
     fn every_action_has_a_key_in_every_preset() {
         for system in SYSTEMS {
             for preset in PRESETS {
                 let map = Keymap::load(system, preset.id, "");
                 for def in map.actions() {
-                    assert!(
-                        map.keys_of(def.id).next().is_some(),
-                        "{} {:?}: {} has no key",
+                    assert_eq!(
+                        map.keys_of(def.id).next().is_none(),
+                        KEYLESS.contains(&def.id),
+                        "{} {:?}: {}",
                         preset.id,
                         system.os,
                         def.id
@@ -192,7 +196,7 @@ mod tests {
         for os in SYSTEMS.map(|s| s.os) {
             for preset in PRESETS {
                 for def in ACTIONS {
-                    for text in preset.keys_of(def) {
+                    for text in preset.keys_of(def, os) {
                         let keys = Sequence::parse(text).unwrap();
                         let name = format!("{} {os:?} {} {text}", preset.id, def.id);
                         assert!(

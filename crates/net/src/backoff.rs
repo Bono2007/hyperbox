@@ -6,7 +6,7 @@ use std::time::Duration;
 const FIRST_WAIT: Duration = Duration::from_secs(5);
 const MAX_WAIT: Duration = Duration::from_secs(5 * 60);
 /// The longest `retry_after` a client obeys, as a wait or as a hold on the account's lanes.
-pub(crate) const MAX_RETRY_AFTER: u64 = 60 * 60;
+pub const MAX_RETRY_AFTER: u64 = 60 * 60;
 
 /// Exponential back-off with jitter.
 #[derive(Debug, Default)]

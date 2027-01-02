@@ -221,7 +221,9 @@ pub enum Action {
     /// To the trash; the server decides when it is gone.
     Trash { remote_id: String },
     /// Gone for good, with no Undo (contract v23). Only while the Message is in the trash or in
-    /// Spam on the server: the source looks just before it deletes.
+    /// Spam on the server: the source looks just before it deletes. A Message of a Folder inside
+    /// the trash goes out of that Folder (contract v34), but not when it is in the trash itself or
+    /// in Spam too: it then leaves only these. In two Folders inside the trash, it stays.
     Delete { remote_id: String },
 }
 
@@ -284,6 +286,12 @@ pub struct MailCapabilities {
     pub draft_mirror: bool,
     /// `sync` can give a [`Change::Summary`], and [`MailSource::body`] gives its body later.
     pub body_on_demand: bool,
+    /// The provider keeps which Folders are hidden, and [`MailSource::set_hidden`] changes it
+    /// (contract v28).
+    pub hide_folder: bool,
+    /// [`MailSource::create_folder`] makes a Folder at the top level (contract v29). Inside
+    /// another Folder the right `add_folder` of that Folder says it.
+    pub create_folder: bool,
 }
 
 /// How the server tells what changed since the last sync.
@@ -513,6 +521,164 @@ pub trait MailSource: Send + Sync {
                 more: false,
                 unopened: Vec::new(),
             })
+        })
+    }
+
+    /// The ids of all Messages in `folder` (a `RemoteFolder::remote_id`) on the server, also of the
+    /// ones that no sync brought (contract v27); with `unread_only`, of the unread ones. Each id is
+    /// the one that `sync`, `older` or `folder_page` gives the Message, and it is in the list once,
+    /// in no order. The answer is the complete list or an error, never a part of it. A Message that
+    /// comes or goes during the call can be in the list or not. It changes nothing on the server,
+    /// not even what is unread.
+    ///
+    /// The engine makes no other read of the account at the same time. A folder that the server
+    /// does not have is [`Error::NotFound`](super::Error::NotFound). The default is `Rejected`.
+    fn folder_ids<'a>(
+        &'a self,
+        folder: &'a str,
+        unread_only: bool,
+    ) -> BoxFuture<'a, Result<Vec<String>>> {
+        let _ = (folder, unread_only);
+        Box::pin(async {
+            Err(super::Error::Rejected(
+                "This account cannot list a folder.".into(),
+            ))
+        })
+    }
+
+    /// Hides `folder` (a `RemoteFolder::remote_id`) at the provider, or shows it (contract v28).
+    /// It changes only this Folder: each other one that [`MailSource::folders`] gave as shown
+    /// stays shown, also when the provider can only say it for all of them together. A Folder
+    /// that already is so is no error. The Inbox and a Folder with a role are `Rejected`; one that
+    /// the server does not have is [`Error::NotFound`](super::Error::NotFound). A call that was cut
+    /// off can have changed other Folders: the engine then compares them and puts them back. The
+    /// default is `Rejected`.
+    fn set_hidden<'a>(&'a self, folder: &'a str, hidden: bool) -> BoxFuture<'a, Result<()>> {
+        let _ = (folder, hidden);
+        Box::pin(async {
+            Err(super::Error::Rejected(
+                "This account cannot hide a folder.".into(),
+            ))
+        })
+    }
+
+    /// Makes the Folder `name` inside `parent` (a `RemoteFolder::remote_id`), or at the top level
+    /// where the provider keeps the Folders of the person (contract v29). The answer is the
+    /// Folder as the next [`MailSource::folders`] gives it, with the same `remote_id`. `name` is
+    /// one level, never a path. There is never a second Folder with the name: one that is there
+    /// already is `Rejected`, and when the answer of the server is lost, the source looks for the
+    /// Folder before it gives the error. A name that the server does not take is `Rejected` with
+    /// the reason; a parent that it does not have is
+    /// [`Error::NotFound`](super::Error::NotFound). The default is `Rejected`.
+    fn create_folder<'a>(
+        &'a self,
+        parent: Option<&'a str>,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<RemoteFolder>> {
+        let _ = (parent, name);
+        Box::pin(async {
+            Err(super::Error::Rejected(
+                "This account cannot make a folder.".into(),
+            ))
+        })
+    }
+
+    /// Gives `folder` (a `RemoteFolder::remote_id`) the name `name` in the place where it is
+    /// (contract v30). `name` is one level, never a path. `rights.rename` says where
+    /// it is possible.
+    ///
+    /// The `remote_id` stays the same where it is a constant id. Over IMAP it is the path, so the
+    /// answer has a new one, and the Folders inside and all their mail have new ids too
+    /// (contract v33).
+    ///
+    /// The answer is the Folder as the server has it now. Most providers rename in one request,
+    /// so its name is the new one. Where the Folders inside change one after another (the labels
+    /// of Gmail) and the work was cut off, the answer still has the old name: the caller calls
+    /// again with the same `name` until the new one is there, and [`MailSource::folders`] gives
+    /// the final paths already. An error means that the Folder has its old name and that this
+    /// call left nothing half done.
+    ///
+    /// A name that another Folder in the place has (the case does not count) or that the server
+    /// does not take is `Rejected` with the reason, and a Folder that the server does not have is
+    /// [`Error::NotFound`](super::Error::NotFound). When the answer of the server is lost, the
+    /// source looks at the Folder before it gives the error. The default is `Rejected`.
+    fn rename_folder<'a>(
+        &'a self,
+        folder: &'a str,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<RemoteFolder>> {
+        let _ = (folder, name);
+        Box::pin(async {
+            Err(super::Error::Rejected(
+                "This account cannot rename a folder.".into(),
+            ))
+        })
+    }
+
+    /// Puts `folder` with everything inside it into `parent`, or on the top level when `parent` is
+    /// `None` (contract v31). Both are a `RemoteFolder::remote_id`. `rights.rename` of the Folder
+    /// and `rights.add_folder` of the new parent say where it is possible.
+    ///
+    /// The answer is the Folder as the server has it now. Its `remote_id` can be another one: the
+    /// caller then treats the old one as gone. A Folder that is in `parent` already is no error and
+    /// needs no change, so a caller that does not know the end of an earlier call calls again.
+    ///
+    /// A Folder that the server does not have is
+    /// [`Error::NotFound`](super::Error::NotFound). Every other reason is `Rejected`: the new
+    /// parent is gone, is inside the Folder, or has a Folder with this name (the case does not
+    /// count). When the answer of the server is lost, the source looks at the Folder before it
+    /// gives the error. The default is `Rejected`.
+    fn move_folder<'a>(
+        &'a self,
+        folder: &'a str,
+        parent: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<RemoteFolder>> {
+        let _ = (folder, parent);
+        Box::pin(async {
+            Err(super::Error::Rejected(
+                "This account cannot move a folder.".into(),
+            ))
+        })
+    }
+
+    /// Puts `folder` (a `RemoteFolder::remote_id`) with everything inside it into the Folder with
+    /// the role Trash (contract v32). `rights.delete` of the Folder says where it is possible.
+    ///
+    /// The answer is the Folder as the server has it now. Its name is another one when Trash has a
+    /// Folder with the old name, and its `remote_id` can be another one too: the caller then treats
+    /// the old one as gone. `None` is Gmail: the label is gone for good with the labels inside it,
+    /// and the emails keep their other labels.
+    ///
+    /// A Folder that is in Trash already is no error and needs no change, so a caller that does not
+    /// know the end of an earlier call calls again. A Folder that the server does not have is
+    /// [`Error::NotFound`](super::Error::NotFound). Every other reason is `Rejected`, and then a
+    /// part of the labels can be gone: a list of the Folders says which ones. When the answer of
+    /// the server is lost, the source looks at the Folder before it gives the error. The default is
+    /// `Rejected`.
+    fn trash_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<Option<RemoteFolder>>> {
+        let _ = folder;
+        Box::pin(async {
+            Err(super::Error::Rejected(
+                "This account cannot delete a folder.".into(),
+            ))
+        })
+    }
+
+    /// Deletes `folder` (a `RemoteFolder::remote_id`) for good (contract v34): a Folder with no
+    /// Message and no Folder in it. `rights.delete` of the Folder says where it is possible. The
+    /// caller decides which Folder may go: a source does not look if it is in the trash.
+    ///
+    /// It never deletes a Message: the source looks just before the request, and a Folder that is
+    /// not empty is [`Error::Rejected`](super::Error::Rejected), as is every other Folder that
+    /// stays. A Folder that the server does not have any more is no error, so a caller that does
+    /// not know the end of an earlier call calls again. When the answer of the server is lost, the
+    /// source looks at the Folder before it gives the error. The default is `Rejected`.
+    fn delete_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<()>> {
+        let _ = folder;
+        Box::pin(async {
+            Err(super::Error::Rejected(
+                "This account cannot delete a folder.".into(),
+            ))
         })
     }
 

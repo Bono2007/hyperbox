@@ -40,8 +40,8 @@ pub(crate) fn label(mailbox: &str) -> Option<&str> {
         STARRED => "\\Starred",
         SPAM => "\\Spam",
         TRASH => "\\Trash",
-        WORK | TRAVEL => mailbox,
-        _ => return None,
+        _ if mailbox.starts_with("[Gmail]") => return None,
+        _ => mailbox,
     })
 }
 

@@ -146,7 +146,7 @@ async fn an_account_without_imap_is_not_asked() {
 async fn a_message_that_waits_for_its_move_is_not_gone() {
     let fake = Fake::new(folders());
     fake.script().recheck_errors.push_back(unreachable());
-    let t = synced(imap_account(), fake).await;
+    let t = synced(imap_account_in_turns(), fake).await;
     t.fake.script().rechecks.clear();
 
     // The person deletes 4 during a sync: Trash on the server does not have it yet.

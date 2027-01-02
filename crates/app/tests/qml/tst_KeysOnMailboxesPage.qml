@@ -5,7 +5,8 @@ import Hyperbox.Ui
 import "../../../ui/tests/support"
 
 // Run by crates/app/tests/qml.rs. The Mailboxes page of a narrow window hides the list and the
-// thread: a key that acts on a thread does nothing there. The keys that need no thread work.
+// thread: a key that acts on a thread does nothing there. Letters find a folder there; after Esc, which goes
+// back to the list, the jumps work.
 Item {
     id: test
     readonly property bool busy: driver.busy
@@ -35,17 +36,18 @@ Item {
                   test.count = shell.threads.threadCount
                   for (const k of [Qt.Key_J, Qt.Key_E, Qt.Key_NumberSign, Qt.Key_S, Qt.Key_X, Qt.Key_R]) key(k)
               } },
-            { what: "a key would have run by now", until: () => driver.waited > 600,
+            { what: "a key would have run by now", until: () => driver.waited > 1200,
               then: () => {
                   check(shell.page === 0, "the Mailboxes page stays")
                   check(shell.threads.threadCount === test.count, `no thread leaves the hidden list: ${test.count} -> ${shell.threads.threadCount}`)
                   check(shell.currentThread === test.opened, "the hidden cursor stays")
                   check(!shell.selecting, "nothing is selected")
                   check(!shell.compose.replying, "no reply opens")
-                  key(Qt.Key_G)
-                  key(Qt.Key_T)
+                  key(Qt.Key_Escape)
               } },
-            { what: "the jumps still work there", until: () => shell.mailbox === "sent" }
+            { what: "Esc goes back to the list", until: () => shell.page === 1,
+              then: () => { key(Qt.Key_G); key(Qt.Key_T) } },
+            { what: "the jumps work again", until: () => shell.mailbox === "sent" }
         ]
     }
 }

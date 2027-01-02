@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read};
 use std::path::{Path, PathBuf};
 
-use hyperbox_core::contract::model::{MailBackend, MailSemantics, ServiceConfig};
+use hyperbox_core::contract::model::{Identity, MailBackend, MailSemantics, ServiceConfig};
 use rusqlite::config::DbConfig;
 use rusqlite::limits::Limit;
 use rusqlite::types::FromSql;
@@ -188,14 +188,19 @@ impl Archive {
                 return Err(Error::Damaged("too many accounts".into()));
             }
             let mail: ServiceConfig<MailBackend> = json(r, 7)?;
+            let sender_name: Option<String> = r.get::<_, Option<String>>(5)?.and_then(decode_name);
+            let mut identities: Vec<Identity> = json(r, 6)?;
+            for identity in &mut identities {
+                identity.address.name = identity.address.name.take().and_then(decode_name);
+            }
             accounts.push(AccountRow {
                 key: r.get(0)?,
                 address: r.get(1)?,
                 name: r.get(2)?,
                 tone: r.get(3)?,
                 profile: json(r, 4)?,
-                sender_name: r.get(5)?,
-                identities: json(r, 6)?,
+                sender_name,
+                identities,
                 semantics: semantics(json(r, 10)?, &mail.backend)?,
                 mail,
                 submit: json(r, 8)?,
@@ -270,6 +275,19 @@ fn json<T: DeserializeOwned>(row: &Row<'_>, at: usize) -> Result<T> {
 fn json_or_none<T: DeserializeOwned>(row: &Row<'_>, at: usize) -> Result<Option<T>> {
     let text: Option<String> = row.get(at)?;
     Ok(text.map(|t| serde_json::from_str(&t)).transpose()?)
+}
+
+fn decode_name(name: String) -> Option<String> {
+    if !name.contains("=?") {
+        return Some(name);
+    }
+    let decoded = hyperbox_mime::decode_encoded_words(&name);
+    let cleaned = decoded
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!cleaned.is_empty()).then_some(cleaned)
 }
 
 /// An older Hyperbox wrote only `labels`: an email can be in several folders and in none. JMAP

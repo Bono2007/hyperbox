@@ -518,13 +518,14 @@ async fn server_search_still_joins_copies() {
         "sync joined the copy from the index"
     );
     world.imap.lock().log.clear();
-    // Moving the naming copy away still asks the server which other mailboxes hold it.
+    // A source without a sync still asks the server which other mailboxes hold the message.
     let move_away = Action::Move {
         remote_id: format!("INBOX/101:{uid}"),
         add: vec!["Archive".into()],
         remove: vec!["INBOX".into()],
     };
-    assert_eq!(source.apply(&move_away).await.unwrap(), Applied::Unknown);
+    let moved = world.source().apply(&move_away).await;
+    assert_eq!(moved.unwrap(), Applied::Unknown);
     let searches = world.imap.lock().logged("UID SEARCH");
     assert!(
         searches

@@ -21,6 +21,7 @@ pub const GENERIC: Profile = Profile {
     imap_limits: NO_LIMITS,
     calendar: None,
     authserv_id: None,
+    label_root: None,
     help: Help {
         app_password: None,
         settings: None,

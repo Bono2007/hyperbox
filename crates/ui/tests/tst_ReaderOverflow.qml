@@ -3,8 +3,8 @@ import Hyperbox.Ui
 import "support"
 
 // Parts of the reader that hold names stay inside it in a narrow column: the thread header's
-// folders go on to a next line, and a draft line's long recipient gives way, so its trash button
-// stays in the line.
+// folders without room go behind "+N", and a draft line's long recipient gives way, so its trash
+// button stays in the line.
 Item {
     id: test
     readonly property bool busy: driver.busy
@@ -20,7 +20,8 @@ Item {
             subject: "Quarterly planning"
             account: "Work"
             address: "someone.with.a.long.address@example.com"
-            folders: ["Inbox", "Clients", "North region", "Invoices 2026"]
+            canAdd: true
+            folders: ["Inbox", "Clients", "North region", "Invoices 2026"].map((name, i) => ({ id: i, path: [name], name, role: "", removal: "offered" }))
         }
         ReplyDraftLine {
             id: line
@@ -42,13 +43,17 @@ Item {
         id: driver
         steps: [
             { what: "laid out", then: () => {
-                  const badges = test.all(header, i => i instanceof Badge && i.visible)
-                  test.check(badges.length === 4, "every folder shows, got " + badges.length)
-                  for (const b of badges) {
-                      const right = b.mapToItem(header, b.width, 0).x
-                      test.check(right <= header.width + 0.5, `${b.text} ends inside the header: ${right} > ${header.width}`)
+                  const chips = test.all(header, i => i.objectName === "folderChip" && i.visible)
+                  const more = test.all(header, i => i.objectName === "moreFolders")[0]
+                  const add = test.all(header, i => i.objectName === "addFolder")[0]
+                  test.check(chips.length >= 1 && chips.length < 4, "only the folders with room show, got " + chips.length)
+                  test.check(more.visible && more.text.startsWith(String(4 - chips.length)), "the button counts the others: " + more.text)
+                  for (const item of chips.concat(more, add)) {
+                      const right = item.mapToItem(header, item.width, 0).x
+                      test.check(item.width >= 20, `${item.objectName} is ${item.width} px wide`)
+                      test.check(right <= header.width + 0.5, `${item.objectName} ends inside the header: ${right} > ${header.width}`)
+                      test.check(item.mapToItem(header.chips, 0, 0).y < 1, `${item.objectName} is on the one line`)
                   }
-                  test.check(badges.some(b => b.y > 0), "the folders that do not fit go on to a next line, under the account")
                   const trash = test.all(line, i => i instanceof IconButton && i.visible)[0]
                   const end = trash.mapToItem(line, trash.width, 0).x
                   test.check(end <= line.width - line.rightPadding + 0.5, `the trash button stays in the line: ${end} > ${line.width}`)

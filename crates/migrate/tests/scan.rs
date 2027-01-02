@@ -794,6 +794,60 @@ fn a_name_that_is_the_address_is_no_name() {
 }
 
 #[test]
+fn rfc2047_encoded_display_names_are_decoded_on_scan() {
+    let home = copy_home("thunderbird");
+    let prefs = home
+        .path()
+        .join(".thunderbird/abcd1234.default-release/prefs.js");
+    let text = std::fs::read_to_string(&prefs).unwrap();
+    std::fs::write(
+        &prefs,
+        text.replace(
+            "\"mail.identity.id1.fullName\", \"Ana Lima\"",
+            "\"mail.identity.id1.fullName\", \"=?UTF-8?B?0JjQstCw0L0g0J/QtdGC0YDQvtCy?=\"",
+        ),
+    )
+    .unwrap();
+    let apps = scan(&Roots::under(home.path(), Platform::Linux));
+    assert_eq!(
+        account(&apps[0], "ana@example.com").display_name.as_deref(),
+        Some("Иван Петров")
+    );
+
+    // An encoded name that decodes to the account's own address is dropped like a plain address.
+    std::fs::write(
+        &prefs,
+        text.replace(
+            "\"mail.identity.id1.fullName\", \"Ana Lima\"",
+            "\"mail.identity.id1.fullName\", \"=?UTF-8?Q?ana=40example.com?=\"",
+        ),
+    )
+    .unwrap();
+    let apps = scan(&Roots::under(home.path(), Platform::Linux));
+    assert_eq!(account(&apps[0], "ana@example.com").display_name, None);
+
+    // Split multi-byte UTF-8 across adjacent encoded words (e.g. Geary sender_mailboxes).
+    let home = copy_home("geary");
+    let ini = home.path().join(".config/geary/account_01/geary.ini");
+    let text = std::fs::read_to_string(&ini).unwrap();
+    std::fs::write(
+        &ini,
+        text.replace(
+            "Jane Doe <jane@example.com>",
+            "=?utf-8?Q?=CE=91=CE?= =?utf-8?Q?=BB=CE=AF=CE=BD=CE=B1?= <jane@example.com>",
+        ),
+    )
+    .unwrap();
+    let apps = scan(&Roots::under(home.path(), Platform::Linux));
+    assert_eq!(
+        account(&apps[0], "jane@example.com")
+            .display_name
+            .as_deref(),
+        Some("Αλίνα")
+    );
+}
+
+#[test]
 fn betterbird_and_claws_on_a_mac() {
     // The folders the Mac apps write: Betterbird shares Thunderbird's (betterbird.eu/support),
     // Claws Mail from Homebrew or MacPorts keeps its Linux folder (`get_rc_dir` in utils.c).

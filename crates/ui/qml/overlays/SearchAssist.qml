@@ -195,7 +195,7 @@ T.Popup {
                     focusPolicy: Qt.NoFocus
                     hoverEnabled: true
                     Accessible.role: Accessible.ListItem
-                    Accessible.name: modelData.label ?? (modelData.words ?? []).map(w => w.kind + " " + w.value).concat(modelData.text ? [modelData.text] : []).join(", ")
+                    Accessible.name: modelData.path?.join(" › ") ?? modelData.label ?? (modelData.words ?? []).map(w => w.kind + " " + w.value).concat(modelData.text ? [modelData.text] : []).join(", ")
                     onHoveredChanged: if (hovered) control.hoverIndex = at
                         else if (control.hoverIndex === at) control.hoverIndex = -1
                     onClicked: rows.recentRows ? control.recentPicked(index) : control.optionPicked(index)
@@ -237,9 +237,16 @@ T.Popup {
                                 }
                             }
                         }
+                        FolderPath {
+                            visible: parts.length > 0
+                            Layout.fillWidth: true
+                            style: Theme.text.row
+                            parts: row.modelData.path ?? []
+                            marks: row.modelData.marks ?? []
+                        }
                         // Its own width; a long name elides before the hint goes under 80 px.
                         Label {
-                            visible: text !== ""
+                            visible: text !== "" && !row.modelData.path
                             Layout.maximumWidth: Math.max(0, row.availableWidth - 120)
                             style: Theme.text.row
                             color: Theme.fg
@@ -247,6 +254,7 @@ T.Popup {
                             text: rows.recentRows ? row.modelData.text ?? "" : row.modelData.label ?? ""
                         }
                         Label {
+                            visible: !row.modelData.path
                             Layout.fillWidth: true
                             style: Theme.text.caption
                             color: Theme.fgSubtle

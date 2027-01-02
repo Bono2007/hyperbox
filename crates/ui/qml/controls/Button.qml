@@ -206,11 +206,18 @@ T.Button {
         // hides does not run it on every button.
         enabled: !control.enabled && control.tooltip !== "" && control.visible
     }
-    readonly property bool pointerOver: hovered
+    // A button that stops working under the pointer keeps its `hovered`.
+    readonly property bool pointerOver: (hovered && enabled)
         || (parentHover.hovered && control.visible && control.contains(control.mapFromItem(control.parent, parentHover.point.position)))
 
+    // A click closes the tooltip until the pointer leaves: it would cover what the click brings,
+    // such as the toast over the ActionBar.
+    property bool tooltipSpent: false
+    onClicked: tooltipSpent = hovered
+    onHoveredChanged: if (!hovered) tooltipSpent = false
+
     // Kept once made, so it can fade out (as in IconButton).
-    readonly property bool tooltipWanted: tooltipShown || ((kbd !== "" || tooltip !== "" || labelTruncated) && (pointerOver || visualFocus))
+    readonly property bool tooltipWanted: tooltipShown || ((kbd !== "" || tooltip !== "" || labelTruncated) && ((pointerOver && !tooltipSpent) || visualFocus))
     property bool tooltipMade: false
     onTooltipWantedChanged: if (tooltipWanted) tooltipMade = true
     Loader {

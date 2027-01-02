@@ -371,3 +371,24 @@ fn a_message_without_a_message_id_and_a_surplus_copy_are_left() {
     assert_eq!(new, [Some("g1"), None, None]);
     assert!(planned.iter().all(|p| p.folders == ["gInbox"]));
 }
+
+/// "Work" only holds Folders in one place and holds mail in another: the name still names one
+/// Folder with mail.
+#[test]
+fn a_folder_without_mail_takes_no_place_of_a_folder_with_mail() {
+    let named = |id, remote_id: &str, holds_mail| Folder {
+        id: FolderId(id),
+        account: AccountId(1),
+        remote_id: remote_id.into(),
+        name: "Work".into(),
+        role: None,
+        parent: None,
+        holds_mail,
+        hidden: false,
+        order: None,
+        rights: FolderRights::all(),
+    };
+    let imap = [named(1, "Old", false), named(2, "New", true)];
+    let map = folder_map(&[], &imap, &[remote("gWork", "Work", None)], &[]);
+    assert_eq!(map, [("New".to_owned(), "gWork".to_owned())].into());
+}

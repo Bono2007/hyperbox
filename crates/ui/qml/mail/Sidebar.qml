@@ -17,7 +17,9 @@ import Hyperbox.Ui
 // Two folders can have the same name (`folder`): a folder is its `id`.
 // One number per account (notifications.md "Where the count shows"): the new mail, on its Inbox.
 // Drafts and folders show no number: a folder with unread mail shows its name in weight 600. With
-// `countUnread` the Inbox and each folder show their unread threads.
+// `countUnread` the Inbox and each folder show their unread threads, a closed one also those of the
+// folders inside it.
+// The mailbox list is one Tab stop: the current row. The arrow keys move inside it (SidebarTree).
 T.Pane {
     id: root
 
@@ -25,8 +27,10 @@ T.Pane {
     property var accounts: []
     // The selected mailbox: the account (-1 for all accounts), the key (`inbox`, `starred`, `sent`,
     // `drafts`, `outbox`, `scheduled`, `archive`, `spam`, `trash`), or a folder's id (-1 for a mailbox).
-    // The account is also the account choice that the rail shows.
     property real selectedAccount: -1
+    // The account choice that the rail shows, and with it the panel's title and rows. A folder of
+    // an account can be open while this is all accounts.
+    property real scopeAccount: selectedAccount
     property string selectedKey: "inbox"
     property real selectedFolder: -1
     // The numbers count unread threads, not new mail (Settings › Appearance › Sidebar counts).
@@ -40,25 +44,74 @@ T.Pane {
     // The narrow window's first page (S10): the panel fills the space beside the rail.
     property bool fill: false
     property bool contextEnabled: true
+    // The folders that are open: { account id: { key: true } }, the key of a folder its id, of a
+    // mailbox its own key.
+    property var openFolders: ({})
+    // The panel goes away after a choice (over the list, or the narrow window's first page): a
+    // click on a folder opens it and leaves the folders inside as they are.
+    property bool panelLeaves: false
+    // Why the open folder did not load; "" when it did.
+    property string folderError
+    // How far the list is scrolled, and where a new panel starts.
+    readonly property alias scrolled: scroll.contentY
+    property real startAt: 0
     // Islands: the panel is an island on the chrome, `islandGap` from the edges.
     readonly property bool island: Theme.islands
     readonly property int islandGap: island ? 6 : 0
 
     // The account the panel shows, or null for all accounts.
-    readonly property var account: single ? accounts[0] : accounts.find(a => a.id === selectedAccount) ?? null
-    // Kept for the shell's menu check: the folders are in the panel now, with no menu.
-    readonly property bool folderMenuOpen: false
+    readonly property var account: single ? accounts[0] : accounts.find(a => a.id === scopeAccount) ?? null
+    // A menu of the panel is open.
+    readonly property bool folderMenuOpen: tree.menuOpen
+    // The person hides, shows, creates or renames a folder: { account, key, hidden, made, named }, its key as in `openFolders`. A
+    // new object for each time. The folder list that comes for it does not wait for the pointer.
+    property var asked: null
+    // The work on whole folders: { "account:key": { off, turns } }, its key as in `openFolders`. `off`:
+    // why Trash or Spam cannot be emptied now, or "". `turns`: the row of the folder has a spinner.
+    property var folderWork: ({})
+    // Why the mail of a row cannot become read now, or "". A null row is the Unified Inbox.
+    property var readOff: (account, row) => ""
+    // The folder whose name is open for a change, or null: { account, folder, name, text, note, bad, busy, spins }.
+    // `text` is what the field starts with, `note` the words under it (`bad`: an error), `busy` the
+    // wait for the server.
+    property var renaming: null
+    // The keys of the person are for that name.
+    readonly property bool typing: tree.typing
+    signal nameEdited(string text)
+    // `left`: the person went to another place, without Enter.
+    signal nameSaved(bool left)
+    signal nameDropped()
 
     signal composeClicked()
     // `folder` is the folder's row, or null for a mailbox.
     signal mailboxActivated(real account, string key, var folder)
     signal accountToggled(int index, bool open)
+    // Folders open or close: their keys in `openFolders`.
+    signal branchToggled(real account, var keys, bool open)
+    // A command from the menu of a folder: one of FolderCommands.of(row). A null row: `create`, at the
+    // top level, or `read`, for the Unified Inbox.
+    signal folderCommand(real account, var row, var command)
+    // The Undo key undoes also in the panel while this is true; else its letter finds a folder.
+    property bool undoOffered: false
+    signal undoAsked()
 
     // The mailbox list's one Tab stop takes the focus (F6), else Compose.
     function focusCurrent(reason = Qt.TabFocusReason) {
-        const stop = entries(scroll.contentItem).find(item => item.tabStop)
-        if (stop) stop.forceActiveFocus(reason)
-        else compose.forceActiveFocus(reason)
+        if (!tree.focusCurrent(reason)) compose.forceActiveFocus(reason)
+    }
+    // The focus is on a mailbox or a folder.
+    readonly property bool focusInside: tree.inside
+    // The id of that folder, -1 for anything else.
+    readonly property real focusFolder: tree.inside ? tree.at(tree.focusId)?.folder ?? -1 : -1
+    // The mailbox or the folder with the focus, null for anything else: { account, mailbox, row }.
+    readonly property var focusRow: {
+        const line = tree.inside ? tree.at(tree.focusId) : null
+        return line?.kind === "row" ? { account: line.account, mailbox: line.mailbox, row: line.row } : null
+    }
+    // False when the panel does not show this folder.
+    function focusOn(account, folder, reason = Qt.OtherFocusReason) {
+        tree.refresh()
+        return tree.focusLine(tree.lineOf(account, folder), true, reason)
     }
     function focusDestination(reason = Qt.TabFocusReason) { focusCurrent(reason) }
 
@@ -91,106 +144,6 @@ T.Pane {
 
     function isSelected(account, key, folder) {
         return selectedAccount === account && selectedFolder === folder && (folder >= 0 || selectedKey === key)
-    }
-
-    // The visible rows under `item`, top to bottom.
-    function entries(item) {
-        const items = []
-        const collect = item => {
-            for (const child of item.children) {
-                if (child instanceof SidebarItem && child.visible) items.push(child)
-                else collect(child)
-            }
-        }
-        collect(item)
-        return items
-    }
-
-    // Up and Down move the focus between the rows; Home and End go to the first and last.
-    function moveFocus(from, step) {
-        const items = entries(scroll.contentItem)
-        const i = items.indexOf(from)
-        const next = step === -Infinity ? 0 : step === Infinity ? items.length - 1 : i + step
-        if (next >= 0 && next < items.length) items[next].forceActiveFocus(Qt.TabFocusReason)
-    }
-
-    // The mailbox list is one Tab stop (roving): the current row. The arrows move inside it.
-    component Entry: SidebarItem {
-        readonly property bool tabStop: current
-        Layout.fillWidth: true
-        onIsland: root.island
-        focusPolicy: tabStop || activeFocus ? Qt.TabFocus : Qt.NoFocus
-        Keys.onUpPressed: root.moveFocus(this, -1)
-        Keys.onDownPressed: root.moveFocus(this, 1)
-        Keys.onPressed: event => {
-            if (event.key === Qt.Key_Home) root.moveFocus(this, -Infinity)
-            else if (event.key === Qt.Key_End) root.moveFocus(this, Infinity)
-            else return
-            event.accepted = true
-        }
-    }
-
-    // .hb-sidebar__label: padding 14px 10px 4px, 500 12px/16px, fg-subtle.
-    component SectionLabel: Label {
-        Layout.leftMargin: 10
-        Layout.topMargin: 14
-        Layout.bottomMargin: 4
-        style: Theme.text.labelSm
-        color: Theme.fgSubtle
-    }
-
-    // One account's mailboxes, then its folders (S3, S4).
-    component AccountRows: ColumnLayout {
-        id: group
-        required property var accountData
-        readonly property var rows: accountData?.rows ?? []
-        readonly property var folders: rows.filter(row => row.folder !== "")
-        Layout.fillWidth: true
-        spacing: 1
-
-        Repeater {
-            model: group.rows.filter(row => row.folder === "")
-            delegate: Entry {
-                required property var modelData
-                icon.name: modelData.icon
-                text: modelData.label
-                count: modelData.key === "inbox" ? root.inboxCount(group.accountData) : 0
-                countUnread: root.countUnread
-                current: root.isSelected(group.accountData.id, modelData.key, -1)
-                onClicked: root.mailboxActivated(group.accountData.id, modelData.key, null)
-            }
-        }
-        SectionLabel {
-            visible: group.folders.length > 0
-            text: qsTr("Folders")
-        }
-        FolderRows { accountData: group.accountData }
-    }
-
-    // An account's folders, nested by path depth (Gmail categories first, as the store lists them).
-    component FolderRows: ColumnLayout {
-        id: folderRows
-        required property var accountData
-        // In a group: 12 px in from the head (22 px), a sub-folder 24 px more.
-        property bool grouped: false
-        Layout.fillWidth: true
-        spacing: 1
-        Repeater {
-            model: (folderRows.accountData?.rows ?? []).filter(row => row.folder !== "")
-            delegate: Entry {
-                required property var modelData
-                icon.name: modelData.icon
-                text: modelData.label
-                depth: Math.min(modelData.depth, 2)
-                leftPadding: folderRows.grouped ? 22 + 24 * depth : [10, 30, 50][depth]
-                unread: modelData.count > 0
-                // A folder that is not counted has -1.
-                count: root.countUnread ? Math.max(0, modelData.count) : 0
-                countUnread: root.countUnread
-                current: root.isSelected(folderRows.accountData.id, "", modelData.id)
-                onClicked: root.mailboxActivated(folderRows.accountData.id, "", modelData)
-            }
-        }
     }
 
     // The account name's flight to the list (AppShell): how much of the header keeps its space,
@@ -275,12 +228,12 @@ T.Pane {
             Layout.fillHeight: true
             Layout.bottomMargin: root.islandGap
             Layout.rightMargin: root.islandGap
-            contentHeight: column.implicitHeight + 16
+            contentHeight: tree.full
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             interactive: false
 
-            WheelScroller { flickable: scroll }
+            WheelScroller { id: wheel; flickable: scroll }
 
             Rectangle {
                 id: fadeEdge
@@ -296,93 +249,17 @@ T.Pane {
                 }
             }
 
-            ColumnLayout {
-                id: column
-                anchors { top: parent.top; left: parent.left; right: parent.right; topMargin: 4; leftMargin: 8; rightMargin: 8 }
-                spacing: 1
-
-                // All accounts: the Unified Inbox and the mailboxes that span accounts.
-                Repeater {
-                    model: root.account ? [] : [
-                        { key: "inbox", label: qsTr("Unified Inbox"), icon: "inbox", count: root.unified },
-                        { key: "starred", label: qsTr("Starred"), icon: "star", count: 0 },
-                        { key: "sent", label: qsTr("Sent"), icon: "send", count: 0 },
-                        { key: "drafts", label: qsTr("Drafts"), icon: "file", count: 0 }
-                    ].concat(root.outbox.count > 0 ? [{ key: "outbox", label: qsTr("Outbox"), icon: "clock", count: root.outbox.count, danger: root.outbox.failed }] : [])
-                     .concat(root.outbox.scheduled > 0 ? [{ key: "scheduled", label: qsTr("Scheduled"), icon: "calendar", count: root.outbox.scheduled }] : [])
-                    delegate: Entry {
-                        required property var modelData
-                        icon.name: modelData.icon
-                        text: modelData.label
-                        count: modelData.count
-                        countUnread: root.countUnread && modelData.key === "inbox"
-                        countDanger: modelData.danger ?? false
-                        current: root.isSelected(-1, modelData.key, -1)
-                        onClicked: root.mailboxActivated(-1, modelData.key, null)
-                    }
-                }
-
-                // One account (chosen in the rail, or the only one): its mailboxes and folders,
-                // then the Outbox while it has mail.
-                AccountRows {
-                    visible: root.account !== null
-                    accountData: root.account
-                }
-                Entry {
-                    visible: root.account !== null && root.outbox.count > 0
-                    icon.name: "clock"
-                    text: qsTr("Outbox")
-                    count: root.outbox.count
-                    countDanger: root.outbox.failed
-                    current: root.selectedKey === "outbox"
-                    onClicked: root.mailboxActivated(root.selectedAccount, "outbox", null)
-                }
-                Entry {
-                    visible: root.account !== null && (root.outbox.scheduled ?? 0) > 0
-                    icon.name: "calendar"
-                    text: qsTr("Scheduled")
-                    count: root.outbox.scheduled ?? 0
-                    current: root.selectedKey === "scheduled"
-                    onClicked: root.mailboxActivated(root.selectedAccount, "scheduled", null)
-                }
-
-                // All accounts: each account's folders in a group that opens and closes (S11).
-                SectionLabel {
-                    visible: !root.account && root.accounts.some(a => a.rows.some(row => row.folder !== ""))
-                    text: qsTr("Folders")
-                }
-                // A count, not the accounts: the shell builds `accounts` again on each toggle and
-                // each new mail, and a list model would make every group again, in its end state,
-                // with no motion.
-                Repeater {
-                    id: groups
-                    model: root.account ? 0 : root.accounts.length
-                    delegate: SidebarGroup {
-                        id: accountGroup
-                        required property int index
-                        readonly property var modelData: root.accounts[index] ?? { rows: [] }
-                        readonly property var folders: modelData.rows.filter(row => row.folder !== "")
-                        visible: folders.length > 0
-                        previous: index > 0 ? groups.itemAt(index - 1) : null
-                        flickable: scroll
-                        onIsland: root.island
-                        animate: root.visible
-                        text: modelData.name
-                        tone: modelData.tone
-                        iconPath: modelData.iconPath ?? ""
-                        letter: modelData.letter ?? ""
-                        avatar: modelData.avatar ?? ""
-                        open: modelData.open ?? false
-                        // The Inbox is not under the head, so no mail counts twice.
-                        // A folder that is not counted has -1.
-                        count: folders.reduce((n, row) => n + Math.max(0, row.count), 0)
-                        onToggled: (open, all) => {
-                            if (!all) return root.accountToggled(index, open)
-                            for (let i = 0; i < root.accounts.length; i++) root.accountToggled(i, open)
-                        }
-                        sourceComponent: FolderRows { accountData: accountGroup.modelData; grouped: true }
-                    }
-                }
+            SidebarTree {
+                id: tree
+                anchors { left: parent.left; right: parent.right; leftMargin: 8; rightMargin: 8 }
+                sidebar: root
+                flickable: scroll
+                scroller: wheel
+                leaves: root.panelLeaves
+                problem: root.folderError
+                startAt: root.startAt
+                onBranchToggled: (account, keys, open) => root.branchToggled(account, keys, open)
+                onFolderCommand: (account, row, command) => root.folderCommand(account, row, command)
             }
         }
     }

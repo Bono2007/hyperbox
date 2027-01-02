@@ -3,16 +3,20 @@
 //!
 //! A mailbox list that changed between two query pages (a new `queryState`) is `Server`: a
 //! later try reads it whole. A missing folder would look like a deleted one to the engine.
+//!
+//! `isSubscribed` says which folders are hidden. On a server that does not subscribe a user to
+//! each new mailbox, it says something only when one folder without a role has it.
 
 use std::collections::HashSet;
 
+use hyperbox_core::bins::Bins;
 use hyperbox_core::contract::model::FolderRole;
 use hyperbox_core::contract::source::{FolderRights, RemoteFolder};
 use hyperbox_core::contract::{Error, Result};
-use hyperbox_core::folder_names;
+use hyperbox_core::{folder_names, new_folder};
 use hyperbox_net::Lane;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::api::{Api, Call};
 use crate::error;
@@ -53,16 +57,219 @@ struct Mailbox {
     my_rights: Value,
 }
 
-/// The ids of the folders that Hyperbox shows as Trash and Spam.
-pub(crate) async fn trash_and_spam(api: &Api) -> Result<Vec<String>> {
-    let folders = folders(api, Lane::Now).await?.into_iter();
-    Ok(folders
-        .filter(|f| matches!(f.role, Some(FolderRole::Trash | FolderRole::Spam)))
-        .map(|f| f.remote_id)
-        .collect())
+/// The folders whose mail can be deleted for good.
+pub(crate) async fn bins(api: &Api, lane: Lane) -> Result<Bins> {
+    Ok(Bins::of(&folders(api, lane).await?))
 }
 
 pub(crate) async fn folders(api: &Api, lane: Lane) -> Result<Vec<RemoteFolder>> {
+    let mut folders = listed(api, lane).await?;
+    let count = subscriptions_count(api, &folders);
+    for folder in &mut folders {
+        folder.hidden &= count && folder.role.is_none();
+    }
+    Ok(folders)
+}
+
+fn subscriptions_count(api: &Api, listed: &[RemoteFolder]) -> bool {
+    api.subscribes_new_mailboxes() || listed.iter().any(|f| f.role.is_none() && !f.hidden)
+}
+
+/// Makes one folder. It gets a subscription only when the others have theirs: the first one of an
+/// account would hide all folders without one.
+pub(crate) async fn create(api: &Api, parent: Option<&str>, name: &str) -> Result<RemoteFolder> {
+    const SET: &str = "Mailbox/set";
+    let is_it = |f: &RemoteFolder| f.name == name && f.parent.as_deref() == parent;
+    let list = || listed(api, Lane::Now);
+    let made = new_folder::create_once(parent, list, is_it, |listed| async move {
+        let session = api.session_in(Lane::Now).await?;
+        let folder = json!({
+            "name": name,
+            "parentId": parent,
+            "isSubscribed": subscriptions_count(api, &listed),
+        });
+        let call = Call {
+            name: SET,
+            args: json!({ "accountId": session.account, "create": { "new": folder } }),
+        };
+        let answer = api.set(call, Lane::Now).await?;
+        let answer = answer.ok_or_else(error::call_too_large)?;
+        if let Some(refusal) = answer["notCreated"].get("new") {
+            return Err(new_folder::refused_name(error::from_set(SET, refusal)));
+        }
+        let made = &answer["created"]["new"];
+        let id = made["id"].as_str().filter(|id| is_id(id));
+        // The server gives only the values that it chose by itself.
+        let order = made["sortOrder"].as_u64().unwrap_or(0);
+        Ok(RemoteFolder {
+            parent: parent.map(str::to_owned),
+            order: order.try_into().ok(),
+            rights: rights(&made["myRights"]),
+            ..RemoteFolder::new(id.ok_or_else(error::unreadable)?, name, None)
+        })
+    });
+    Ok(RemoteFolder {
+        hidden: false,
+        ..made.await?
+    })
+}
+
+/// The mailboxes inside keep their parent, so one change is all.
+pub(crate) async fn rename(api: &Api, id: &str, name: &str) -> Result<RemoteFolder> {
+    let list = || folders(api, Lane::Now);
+    new_folder::rename_once(id, name, list, || async move {
+        let answer = update(api, &[id], &json!({ "name": name }))
+            .await?
+            .remove(0);
+        answer.map_err(new_folder::refused_name)
+    })
+    .await
+}
+
+/// The mailboxes inside keep their parent, so one change is all.
+pub(crate) async fn put_into(api: &Api, id: &str, parent: Option<&str>) -> Result<RemoteFolder> {
+    let list = || folders(api, Lane::Now);
+    new_folder::move_once(id, parent, list, || async move {
+        let answer = update(api, &[id], &json!({ "parentId": parent }))
+            .await?
+            .remove(0);
+        answer.map_err(new_folder::refused_place)?;
+        Ok(id.to_owned())
+    })
+    .await
+}
+
+/// The new name goes in the same change, so the server never has the one without the other.
+pub(crate) async fn trash(api: &Api, id: &str) -> Result<RemoteFolder> {
+    let list = || folders(api, Lane::Now);
+    new_folder::trash_once(id, list, |_, trash, name| async move {
+        let mut change = json!({ "parentId": trash });
+        if let Some(name) = name {
+            change["name"] = name.into();
+        }
+        let answer = update(api, &[id], &change).await?.remove(0);
+        answer.map_err(new_folder::refused_place)?;
+        Ok(id.to_owned())
+    })
+    .await
+}
+
+/// Deletes a mailbox without mail and without one inside. The server looks at both in the same
+/// step (`mailboxHasEmail`, `mailboxHasChild`), so an email that comes in meanwhile is safe.
+pub(crate) async fn delete(api: &Api, id: &str) -> Result<()> {
+    const SET: &str = "Mailbox/set";
+    let list = || folders(api, Lane::Now);
+    new_folder::delete_once(id, list, || async move {
+        let session = api.session_in(Lane::Now).await?;
+        let call = Call {
+            name: SET,
+            args: json!({
+                "accountId": session.account,
+                "destroy": [id],
+                "onDestroyRemoveEmails": false,
+            }),
+        };
+        let answer = api.set(call, Lane::Now).await?;
+        let answer = answer.ok_or_else(error::call_too_large)?;
+        let destroyed = answer["destroyed"].as_array();
+        if destroyed.is_some_and(|ids| ids.iter().any(|one| one == id)) {
+            return Ok(());
+        }
+        Err(match answer["notDestroyed"].get(id) {
+            Some(refusal) => match refusal["type"].as_str() {
+                Some("notFound") => gone(),
+                Some("mailboxHasEmail" | "mailboxHasChild") => new_folder::not_empty(),
+                _ => error::from_set(SET, refusal),
+            },
+            None => error::unreadable(),
+        })
+    })
+    .await
+}
+
+/// Hides one folder, or shows it. Each other one stays as it is for the user.
+pub(crate) async fn set_hidden(api: &Api, id: &str, hidden: bool) -> Result<()> {
+    let listed = listed(api, Lane::Now).await?;
+    let Some(target) = listed.iter().find(|f| f.remote_id == id) else {
+        return Err(gone());
+    };
+    if target.role.is_some() {
+        return Err(Error::Rejected("this folder always shows".into()));
+    }
+    let known = api.subscribes_new_mailboxes();
+    let others = || {
+        let others = listed.iter().filter(|f| f.role.is_none());
+        others.filter(|f| f.remote_id != id)
+    };
+    if hidden && !known && !others().any(|f| !f.hidden) {
+        // Without one other folder that shows, no value says that this one is hidden.
+        let all: Vec<&str> = others().map(|f| &*f.remote_id).collect();
+        if all.is_empty() || subscriptions_count(api, &listed) {
+            return Err(Error::Rejected(
+                "this server does not hide the only folder that shows".into(),
+            ));
+        }
+        return subscribe_all(api, &all).await;
+    }
+    if target.hidden == hidden || !subscriptions_count(api, &listed) {
+        return Ok(());
+    }
+    subscribe(api, &[id], !hidden).await?.remove(0)
+}
+
+/// Subscribes to all of these, or to none: with only a part of them, the others go away.
+async fn subscribe_all(api: &Api, ids: &[&str]) -> Result<()> {
+    let answers = subscribe(api, ids, true).await?;
+    let done = ids.iter().zip(&answers).filter(|(_, a)| a.is_ok());
+    let done: Vec<&str> = done.map(|(id, _)| *id).collect();
+    // A folder that is gone needs nothing.
+    let refused = |a: &Result<()>| a.is_err() && !matches!(a, Err(Error::NotFound(_)));
+    let Some(refusal) = answers.into_iter().find(refused) else {
+        return Ok(());
+    };
+    subscribe(api, &done, false).await?;
+    refusal
+}
+
+async fn subscribe(api: &Api, ids: &[&str], on: bool) -> Result<Vec<Result<()>>> {
+    update(api, ids, &json!({ "isSubscribed": on })).await
+}
+
+/// Makes the same change to each folder. The answer of the server for each.
+async fn update(api: &Api, ids: &[&str], change: &Value) -> Result<Vec<Result<()>>> {
+    const SET: &str = "Mailbox/set";
+    let session = api.session_in(Lane::Now).await?;
+    let mut answers = Vec::with_capacity(ids.len());
+    for part in ids.chunks(session.limits.set_objects) {
+        let patch = |id: &&str| ((*id).to_owned(), change.clone());
+        let update: Map<_, _> = part.iter().map(patch).collect();
+        let call = Call {
+            name: SET,
+            args: json!({ "accountId": session.account, "update": update }),
+        };
+        let answer = api.set(call, Lane::Now).await?;
+        let answer = answer.ok_or_else(error::call_too_large)?;
+        answers.extend(part.iter().map(|id| {
+            // The value in `updated` can be null.
+            if answer["updated"].get(id).is_some() {
+                return Ok(());
+            }
+            match answer["notUpdated"].get(id) {
+                Some(refusal) if refusal["type"] == "notFound" => Err(gone()),
+                Some(refusal) => Err(error::from_set(SET, refusal)),
+                None => Err(error::unreadable()),
+            }
+        }));
+    }
+    Ok(answers)
+}
+
+fn gone() -> Error {
+    Error::NotFound("the server does not have this folder".into())
+}
+
+/// The folders with `isSubscribed` as the server gives it: `hidden` is only its opposite here.
+async fn listed(api: &Api, lane: Lane) -> Result<Vec<RemoteFolder>> {
     let session = api.session_in(lane).await?;
     let account = session.account.clone();
     let page = session.limits.objects;

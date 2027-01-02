@@ -19,7 +19,7 @@ mod limiter;
 pub mod public_host;
 mod upload;
 
-pub use backoff::Backoff;
+pub use backoff::{Backoff, MAX_RETRY_AFTER};
 pub use gate::{Gate, Hold, Pass};
 pub use http::{Answer, ErrorStatusHook, Http, Received, ResponseHook, Transport};
 pub use limiter::{Budget, Lane, Limiter};

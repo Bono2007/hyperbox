@@ -54,14 +54,20 @@ T.ToolTip {
             // .hb-tooltip: height 28, padding 0 6px 0 10px, gap 8.
             leftPadding: control.keyText !== "" ? 8 : 10
             rightPadding: control.keyText !== "" ? 8 : 6
-            topPadding: control.keyText !== "" ? 3 : 0
-            bottomPadding: control.keyText !== "" ? 3 : 0
+            topPadding: control.keyText !== "" ? 3 : label.lineCount > 1 ? 5 : 0
+            bottomPadding: topPadding
 
             // A Row: the tooltip's width comes from this sequence, and a layout would round it up.
             contentItem: Row {
                 spacing: 8
+                // A name that a person or a server gave can be of any length.
                 Label {
+                    id: label
                     visible: control.keyText === ""
+                    width: Math.min(implicitWidth, 360, (T.Overlay.overlay?.width ?? 360) - 2 * Theme.space6)
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 8
+                    elide: Text.ElideRight
                     anchors.verticalCenter: parent.verticalCenter
                     style: Theme.text.labelSm
                     text: control.text

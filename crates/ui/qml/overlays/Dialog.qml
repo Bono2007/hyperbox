@@ -18,6 +18,7 @@ import Hyperbox.Ui
 // `details` adds lines about a further loss, in fg ("2 unsent messages in the Outbox will be
 // deleted."). `extraText` adds a ghost button at the left ("Open Outbox"): it closes the dialog with
 // no change, then `extraClicked()` runs its action. Tab goes extra, Cancel, confirm.
+// `confirmText: ""`: there is nothing to confirm, and Cancel is the one way out.
 // `cancelText: ""`: a dialog with one way out has no Cancel; the focus then starts on the confirm.
 T.Dialog {
     id: control
@@ -25,12 +26,17 @@ T.Dialog {
     property string body
     property list<string> details
     property string extraText
+    // Lines between the title and the body: what the dialog is about, as the account and the path of
+    // a new folder.
+    property alias about: aboutColumn.data
     // Fields under the body (.hb-dialog__fields: 16 px above, 12 px apart), as the import dialog's
     // previews and name field.
     property alias fields: fieldsColumn.data
     // The card's width; 420 as .hb-dialog, wider for a dialog with previews.
     property int cardWidth: 420
     property string confirmText
+    // Why the confirm is off now ("Connect to the internet to …"); empty when it works.
+    property string confirmReason
     property string cancelText: qsTr("Cancel")
     property bool danger: false
     // False: only the confirm key confirms, and Cancel shows its focus (a plain Enter cancels there).
@@ -62,7 +68,7 @@ T.Dialog {
         extraClicked()
     }
     function confirm() {
-        if (busy)
+        if (busy || confirmText === "" || confirmReason !== "")
             return
         if (closeOnConfirm)
             accept()
@@ -141,6 +147,12 @@ T.Dialog {
                 wrapMode: Text.Wrap
                 text: control.title
             }
+            ColumnLayout {
+                id: aboutColumn
+                visible: children.length > 0
+                Layout.fillWidth: true
+                spacing: card.spacing
+            }
             Label {
                 visible: control.body !== ""
                 Layout.fillWidth: true
@@ -211,8 +223,11 @@ T.Dialog {
                 }
                 Button {
                     id: confirmButton
+                    visible: control.confirmText !== ""
                     variant: control.danger ? "danger" : "primary"
                     onCard: true
+                    enabled: control.confirmReason === ""
+                    tooltip: control.confirmReason
                     text: control.confirmText
                     kbd: control.enterConfirms ? "Enter" : Keymap.hint("dialog.confirm")
                     loading: control.busy

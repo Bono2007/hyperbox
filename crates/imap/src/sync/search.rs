@@ -1,6 +1,6 @@
 //! Interactive search uses read-only mailbox selection and the same IDs and header fetches as sync.
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use hyperbox_core::contract::model::FolderRole;
 use hyperbox_core::contract::query::{FolderRef, Query, State as MailState, Term};
@@ -11,6 +11,7 @@ use super::{
     Run, account_state, fetch_headers, join_copies, mailbox_unavailable, selected_headers,
 };
 use crate::cursor::Loc;
+use crate::folders::Tree;
 use crate::session::{Budget, Command, Session};
 use crate::uidset::UidSet;
 
@@ -103,20 +104,41 @@ fn search_command(utf8: bool) -> Command {
     command.raw("UNDELETED")
 }
 
-fn matches(folder: &RemoteFolder, reference: &FolderRef) -> bool {
-    match reference {
-        FolderRef::Role(role) => folder.role == Some(*role),
-        FolderRef::Name(name) => folder.name.eq_ignore_ascii_case(name),
-        FolderRef::Id(_) => false,
+/// The mailboxes, and the path of each: `in:` takes a path, as `folder_path::Paths::named` does.
+struct Places<'a> {
+    folders: &'a [RemoteFolder],
+    paths: HashMap<&'a str, String>,
+}
+
+impl<'a> Places<'a> {
+    fn new(tree: &'a Tree) -> Self {
+        Self {
+            folders: &tree.mailboxes,
+            paths: tree.paths(),
+        }
+    }
+
+    fn matches(&self, folder: &RemoteFolder, reference: &FolderRef) -> bool {
+        match reference {
+            FolderRef::Role(role) => folder.role == Some(*role),
+            FolderRef::Name(typed) => {
+                let path = self.paths.get(&*folder.remote_id);
+                path.is_some_and(|path| path.eq_ignore_ascii_case(typed))
+                    || folder.name.eq_ignore_ascii_case(typed)
+                        && !self.paths.values().any(|p| p.eq_ignore_ascii_case(typed))
+            }
+            FolderRef::Id(_) => false,
+        }
     }
 }
 
-fn matches_folders(query: &Query, folders: &[RemoteFolder], paths: &[String]) -> bool {
+fn matches_folders(query: &Query, places: &Places, paths: &[String]) -> bool {
     query.clauses.iter().all(|c| match &c.term {
         Term::In(r) => {
-            folders
+            places
+                .folders
                 .iter()
-                .any(|f| matches(f, r) && paths.contains(&f.remote_id))
+                .any(|f| places.matches(f, r) && paths.contains(&f.remote_id))
                 != c.negated
         }
         _ => true,
@@ -124,10 +146,11 @@ fn matches_folders(query: &Query, folders: &[RemoteFolder], paths: &[String]) ->
 }
 
 fn search_folders<'a>(
-    folders: &'a [RemoteFolder],
+    places: &Places<'a>,
     query: &Query,
     gmail: bool,
 ) -> Result<Vec<&'a RemoteFolder>> {
+    let folders = places.folders;
     if gmail {
         // All Mail contains every Gmail message except Spam and Trash. A hidden
         // All Mail needs the other visible labels as a fallback. X-GM-RAW
@@ -138,10 +161,9 @@ fn search_folders<'a>(
         };
         let eligible = folders.iter().filter(|folder| {
             if trash_or_spam(folder) {
-                return !query
-                    .clauses
-                    .iter()
-                    .any(|c| c.negated && matches!(&c.term, Term::In(r) if matches(folder, r)));
+                return !query.clauses.iter().any(|c| {
+                    c.negated && matches!(&c.term, Term::In(r) if places.matches(folder, r))
+                });
             }
             !has_all || folder.role == Some(FolderRole::All)
         });
@@ -161,7 +183,7 @@ fn search_folders<'a>(
         .iter()
         .filter(|folder| {
             query.clauses.iter().all(|c| match &c.term {
-                Term::In(reference) => matches(folder, reference) != c.negated,
+                Term::In(reference) => places.matches(folder, reference) != c.negated,
                 _ => true,
             })
         })
@@ -177,13 +199,15 @@ pub(crate) async fn run(
 ) -> Result<SearchPage> {
     let limit = limit.min(200);
     let mut state = account_state(cursor)?;
-    let folders = session.list().await?;
+    let tree = session.tree().await?;
+    let places = Places::new(&tree);
+    let folders = places.folders;
     let listed: Vec<_> = folders.iter().map(|f| f.remote_id.clone()).collect();
     let gmail = session.gmail();
     let may_have_known_copies = !gmail && state.folders.iter().any(|f| !f.known.is_empty());
     let mut hits = Vec::new();
     let mut more = false;
-    let targets = search_folders(&folders, query, gmail)?;
+    let targets = search_folders(&places, query, gmail)?;
     let single_mailbox = targets.len() == 1;
     let excluded_folders: Vec<_> = folders
         .iter()
@@ -192,7 +216,7 @@ pub(crate) async fn run(
                 && query
                     .clauses
                     .iter()
-                    .any(|c| c.negated && matches!(&c.term, Term::In(r) if matches(f,r)))
+                    .any(|c| c.negated && matches!(&c.term, Term::In(r) if places.matches(f, r)))
         })
         .collect();
     for folder in targets {
@@ -416,7 +440,7 @@ pub(crate) async fn run(
             } else {
                 state.remote_id(canonical)
             };
-            if gmail || matches_folders(query, &folders, &state.paths(canonical)) {
+            if gmail || matches_folders(query, &places, &state.paths(canonical)) {
                 ranked_ids.push((date, remote_id));
             }
             // Revalidation checks membership only. Leave FLAGS, Gmail labels and
@@ -470,7 +494,7 @@ pub(crate) async fn run(
             if let Some(flags) = refreshed_flags.get(&s.remote_id) {
                 s.flags = *flags;
             }
-            let folders_match = gmail || matches_folders(query, &folders, &s.folders);
+            let folders_match = gmail || matches_folders(query, &places, &s.folders);
             (folders_match && seen.insert(s.remote_id.clone())).then_some(s)
         })
         .collect();

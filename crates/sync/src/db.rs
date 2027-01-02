@@ -56,6 +56,14 @@ impl Db {
         self.run(None, false, move |s| f(s.store.as_ref())).await
     }
 
+    /// [`Db::read`] with the queue, as far as its jobs are published.
+    pub async fn read_both<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&State) -> Result<R> + Send + 'static,
+    ) -> Result<R> {
+        self.run(None, false, move |s| f(s)).await
+    }
+
     /// Publishes the jobs of a large change in slices, so that a short call gets the lock between
     /// them. A call that needs the queue publishes the rest first ([`Queue::recover_edit`]).
     pub async fn publish_edits(&self) -> Result<()> {
@@ -102,6 +110,10 @@ impl Db {
         self.locked(hold, move |state, events| {
             let State { store, queue } = &mut *state;
             if queued || !queue.store_is_whole() {
+                // First: what the next two finish has the new ids.
+                for event in queue.recover_renames(store.as_mut())? {
+                    let _ = events.send(event);
+                }
                 let mut changed = queue.recover_edit(store.as_mut())?;
                 changed.extend(queue.recover_deletes(store.as_mut())?);
                 for account in changed {

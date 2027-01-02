@@ -9,6 +9,7 @@ Item {
     id: root
     readonly property alias shell: shell
     readonly property alias rail: rail
+    readonly property alias commandPalette: commands.commandPalette
     property alias calendarPending: shell.calendarPending
 
     AppRail {

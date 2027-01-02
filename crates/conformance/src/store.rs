@@ -298,6 +298,22 @@ impl Store for FailingStore {
     fn delete_message(&mut self, a: AccountId, r: &str) -> Result<()> {
         self.write_message(r, |store| store.delete_message(a, r))
     }
+    fn rename_ids(
+        &mut self,
+        a: AccountId,
+        folders: &[(String, String)],
+        messages: &[(String, String)],
+        cursor: Option<&SyncCursor>,
+    ) -> Result<()> {
+        if let Some(hook) = &self.rename_write_hook {
+            hook(false);
+        }
+        self.inner.rename_ids(a, folders, messages, cursor)?;
+        if let Some(hook) = &self.rename_write_hook {
+            hook(true);
+        }
+        Ok(())
+    }
     fn rename_message(&mut self, a: AccountId, old: &str, new: &str) -> Result<()> {
         if let Some(hook) = &self.rename_write_hook {
             hook(false);

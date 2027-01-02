@@ -5,12 +5,18 @@ import Hyperbox.Ui
 
 // One result of the CommandPalette: an action, a folder (the account's dot), a person (their
 // avatar) or a thread. The part of the label that matches `query` is marked. `current` (the folder a
-// thread is in, in the Move picker) shows a check; such an item is disabled. The palette makes these
-// from its groups; the keyboard focus stays in the palette's input.
+// thread is in, in the Move picker) shows a check; such an item is disabled, as one that is `off`.
+// The palette makes these from its groups; the keyboard focus stays in the palette's input.
 T.ItemDelegate {
     id: control
 
     property string hint
+    // A folder's path in place of the label, with the `marks` of FolderPath.
+    property var path: []
+    property var marks: []
+    // At the end of the item: why it cannot be picked. `tip` says it in a sentence.
+    property string side
+    property string tip
     // An icon name, shown when the item has no account and is not a person.
     property string iconName: "command"
     // An account tone 1 … 4: a folder of that account.
@@ -18,11 +24,19 @@ T.ItemDelegate {
     property bool person: false
     property string kbd
     property bool current: false
+    property bool off: false
     property string query
+    // The label has words of the app around the name ("Create “Acme”"): no part of it is marked.
+    property bool unmarked: false
+    // The choice was made and its work runs: a spinner takes the place of the icon.
+    property bool busy: false
     // The palette's active item: the raised selected fill and the accent bar.
     property bool active: false
     // Draws a state without input, for the gallery: hover | pressed.
     property string forceState: ""
+
+    // The path does not show whole.
+    readonly property bool cut: folder.visible && folder.cut
 
     readonly property bool showHover: enabled && (hovered || forceState === "hover")
     readonly property bool showPressed: enabled && (down || forceState === "pressed")
@@ -46,10 +60,10 @@ T.ItemDelegate {
     spacing: 10
     hoverEnabled: true
     focusPolicy: Qt.NoFocus
-    enabled: !current
+    enabled: !current && !off
     Accessible.role: Accessible.ListItem
-    Accessible.name: hint !== "" ? text + ", " + hint : text
-    Accessible.description: KeyLabel.text(kbd)
+    Accessible.name: [path.length > 0 ? path.join(" › ") : text, hint, side].filter(part => part !== "").join(", ")
+    Accessible.description: tip || KeyLabel.text(kbd)
     Accessible.selected: active
 
     contentItem: RowLayout {
@@ -73,16 +87,32 @@ T.ItemDelegate {
                 // .hb-pop sets --surface-pressed to surface-raised-selected.
                 color: Theme.surfaceRaisedSelected
             }
+            Spinner {
+                visible: control.busy
+                anchors.centerIn: parent
+                size: 12
+                decorative: true
+            }
             Icon {
-                visible: control.account === 0 && !control.person
+                visible: !(control.busy && Theme.motionScale > 0) && control.account === 0 && !control.person
                 anchors.centerIn: parent
                 name: control.iconName
                 size: 15
             }
         }
 
+        FolderPath {
+            id: folder
+            visible: control.path.length > 0
+            Layout.fillWidth: true
+            parts: control.path
+            marks: control.marks
+            color: control.enabled ? Theme.fg : Theme.fgMuted
+            quietColor: control.enabled ? Theme.fgSubtle : Theme.fgMuted
+        }
         // .hb-palette__label: one line, cut at the end; the hint follows 8 px after the label.
         Item {
+            visible: control.path.length === 0
             Layout.fillWidth: true
             implicitWidth: labelRow.implicitWidth
             implicitHeight: labelRow.implicitHeight
@@ -93,7 +123,7 @@ T.ItemDelegate {
                 anchors.verticalCenter: parent.verticalCenter
 
                 Repeater {
-                    model: control.parts(control.text, control.query)
+                    model: control.parts(control.text, control.unmarked ? "" : control.query)
                     // mark.hb-mark: the highlight fill, radius 2px, padding 0 1px. A disabled item
                     // shows no mark.
                     delegate: T.Control {
@@ -128,6 +158,12 @@ T.ItemDelegate {
             }
         }
 
+        Label {
+            visible: control.side !== ""
+            style: Theme.text.control
+            color: Theme.fgSubtle
+            text: control.side
+        }
         Icon {
             visible: control.current
             name: "check"

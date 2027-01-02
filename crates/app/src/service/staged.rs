@@ -14,12 +14,14 @@
 //! | `body-retry` | folder headers arrive. The first two foreground body requests fail offline and at the server, then succeed |
 //! | `slow-files` | the mail at once; each attachment arrives over [`SLOW_FILE`] with progress |
 //! | `folders` | account sync stays pending. Opening a folder returns headers; reopening Sent reveals a second batch |
+//! | `folder-closed` | the mail at once, but the server does not open the folder [`CLOSED`] of each Account. A person's first refresh meets no network, the second opens the folder |
 //! | `older` | account sync stays pending; folders page from the server. The first older page fails at the server once ("Try again" gets it), then the pages go on to the folder's end |
 //! | `body-slow`, `body-offline`, `body-failed`, `body-busy`, `body-deleted` | the first sync brings headers only (with their previews); an opened message's body then takes 6 s, or fails: no network (the account goes offline), at the server, a server that asks to wait 60 s, gone from the server |
 //! | `older-offline`, `older-busy`, `older-signin` | as `older`, but every older page fails: no network, a server that asks to wait 60 s, a sign-in that expired |
 //! | `fix-outlook`, `fix-fastmail`, `fix-consent`, `fix-bridge` | one Account needs the person (see [`Fix`]); the others sync as the demo |
 //! | `fix-smtp` | the Work Account is Microsoft 365 on IMAP and SMTP, and sends through Graph: its tenant turned SMTP AUTH off. Every Account syncs |
 //! | `fastmail` | as the demo; the second Account is a Fastmail one on JMAP, signed in in the browser |
+//! | `proton` | as the demo; the third Account is a Proton one through Bridge, with folders and labels |
 //! | `send-slow` | as the demo; the server takes each send after [`SLOW_SEND`] |
 //! | `send-reject`, `send-signin`, `send-blocked` | as the demo; every send is refused for good (a recipient the server does not know), needs a new sign-in, or meets a submission that waits for an admin's approval (the mail still syncs) |
 //! | `send-offline` | as the demo; every send fails with no network, until a person refreshes (`MailService.retry()`) after the first such failure |
@@ -28,13 +30,13 @@
 //! | `send-copy-graph` | as `send-copy`, but every Account sends through Graph: Exchange writes its own MIME of a sent Message, so its copy lists no files before its body comes |
 //! | `send-copy-late` | as `send-copy`, but a sent Message's copy comes only with a sync that a person asked for (`MailService.retry()`), never with a timed poll |
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use hyperbox_core::contract::model::{
-    Account, AccountId, CredentialRef, Flags, GrantId, ProfileId,
+    Account, AccountId, CredentialRef, Flags, GrantId, MailSemantics, ProfileId,
 };
 use hyperbox_core::contract::source::{
     Action, Applied, Change, Changes, MailCapabilities, MailSource, MailSubmission, Priority,
@@ -61,6 +63,9 @@ pub const PAGED: usize = 30;
 /// wire.
 pub const SLOW_SEND: Duration = Duration::from_secs(3);
 
+/// The folder that `folder-closed` does not open: Travel of the first demo Account.
+pub const CLOSED: &str = "Label_1";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
     Loading,
@@ -74,11 +79,21 @@ pub enum Stage {
     BodyRetry,
     Search,
     SlowFiles,
+    FolderClosed,
+    /// Each folder has old, unread mail that is only on the server, and large changes are slow.
+    /// `refuses`: the server does not delete the mail that is on this computer, or mark it as read.
+    /// `more`: this computer has more threads, and the list of no folder comes to its end.
+    OldMail {
+        refuses: bool,
+        more: bool,
+    },
     Older(OlderEnd),
     Body(BodyEnd),
     Fix(Fix),
     /// The Account of [`Fix::Fastmail`] is a Fastmail one on JMAP.
     Fastmail,
+    /// The Account of [`Fix::Bridge`] is a Proton one that syncs.
+    Proton,
     Send(SendEnd),
     Copy(ServerCopy),
 }
@@ -328,6 +343,19 @@ impl Stage {
             "search" => Some(Stage::Search),
             "folders" => Some(Stage::Folders),
             "slow-files" => Some(Stage::SlowFiles),
+            "folder-closed" => Some(Stage::FolderClosed),
+            "old-mail" => Some(Stage::OldMail {
+                refuses: false,
+                more: false,
+            }),
+            "old-mail-more" => Some(Stage::OldMail {
+                refuses: false,
+                more: true,
+            }),
+            "old-mail-refused" => Some(Stage::OldMail {
+                refuses: true,
+                more: false,
+            }),
             "body-slow" => Some(Stage::Body(BodyEnd::Slow)),
             "body-offline" => Some(Stage::Body(BodyEnd::Offline)),
             "body-failed" => Some(Stage::Body(BodyEnd::Failed)),
@@ -343,6 +371,7 @@ impl Stage {
             "fix-bridge" => Some(Stage::Fix(Fix::Bridge)),
             "fix-smtp" => Some(Stage::Fix(Fix::Smtp)),
             "fastmail" => Some(Stage::Fastmail),
+            "proton" => Some(Stage::Proton),
             "send-slow" => Some(Stage::Send(SendEnd::Slow)),
             "send-reject" => Some(Stage::Send(SendEnd::Reject)),
             "send-signin" => Some(Stage::Send(SendEnd::SignIn)),
@@ -357,7 +386,8 @@ impl Stage {
     }
 
     /// The demo Account `demo` as this stage has it: in a `fix-` stage the Account it names is
-    /// the provider's, in `fastmail` the second one is Fastmail's with its Archive folder, and in
+    /// the provider's, in `fastmail` the second one is Fastmail's with its Archive folder, in `proton` the third one is
+    /// Proton's with folders and labels, and in
     /// `send-copy-graph` every Account is a Microsoft one that sends
     /// through Graph. The demo's mail rules and settings stay.
     pub fn account(self, demo: Account) -> Account {
@@ -372,6 +402,10 @@ impl Stage {
                     serde_json::Value::Null,
                     None,
                 )
+            },
+            Stage::Proton if demo.tone == Fix::Bridge.tone() => Account {
+                semantics: MailSemantics::folders(),
+                ..Fix::Bridge.account(demo)
             },
             Stage::Copy(ServerCopy::Graph) => Account {
                 calendar: demo.calendar,
@@ -397,13 +431,26 @@ pub struct Staged {
     refusals: AtomicUsize,
     /// A person asked for a sync ([`MailSource::refresh`]) since the last sync began.
     asked: AtomicBool,
+    /// How often a person asked for a sync.
+    refreshes: AtomicUsize,
     /// `send-offline`: a send failed for want of the network.
     offline_failed: AtomicBool,
     /// `send-offline`: a person refreshed after that failure, and the network is back.
     online: AtomicBool,
     /// What the syncs of a `send-copy` stage brought of the server's copies.
     brought: Mutex<Brought>,
+    /// The old emails of an `old-mail` stage that became read.
+    read: Mutex<HashSet<String>>,
+    /// Where the old emails are that left the folder of their id.
+    places: Mutex<BTreeMap<String, Vec<String>>>,
 }
+
+/// The emails of a folder in the `old-mail` stages that no sync brings, and how their ids start.
+const OLD_MAIL: usize = 4_800;
+const OLD: &str = "demo-old-";
+/// The list asks for this many emails at a time. The engine asks for more when it looks for the
+/// emails of a thread in a whole folder, and that look comes to the end of the folder.
+const LIST_PAGE: usize = 50;
 
 /// What the syncs of a `send-copy` stage brought.
 #[derive(Default)]
@@ -421,6 +468,10 @@ impl Staged {
             Stage::Paged => DemoSource::repeated(tone, 10),
             Stage::Folders | Stage::Search => DemoSource::repeated(tone, 2),
             Stage::Older(_) => DemoSource::repeated(tone, 8),
+            // A server that refuses to mark mail as read has some unread mail.
+            Stage::OldMail { refuses: true, .. } => DemoSource::discarded(tone, 3).with_unread(2),
+            Stage::OldMail { more, .. } => DemoSource::discarded(tone, if more { 11 } else { 3 }),
+            Stage::Proton if tone == Fix::Bridge.tone() => DemoSource::bridge(),
             _ => DemoSource::new(tone),
         };
         Self {
@@ -435,10 +486,40 @@ impl Staged {
                 _ => 0,
             }),
             asked: AtomicBool::new(false),
+            refreshes: AtomicUsize::new(0),
             offline_failed: AtomicBool::new(false),
             online: AtomicBool::new(false),
             brought: Mutex::default(),
+            read: Mutex::default(),
+            places: Mutex::default(),
         }
+    }
+
+    /// An old email of an `old-mail` stage left folders or came into others.
+    fn move_old(&self, action: &Action) {
+        let (id, add, remove) = match action {
+            Action::Move {
+                remote_id,
+                add,
+                remove,
+            } => (remote_id, add.clone(), Some(remove)),
+            Action::Trash { remote_id } => (remote_id, vec!["TRASH".into()], None),
+            _ => return,
+        };
+        let Some((home, _)) = id.strip_prefix(OLD).and_then(|id| id.rsplit_once('-')) else {
+            return;
+        };
+        let mut places = self.places.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = (places.entry(id.clone())).or_insert_with(|| vec![home.into()]);
+        now.retain(|f| remove.is_some_and(|gone| !gone.contains(f)) && !add.contains(f));
+        now.extend(add);
+    }
+
+    /// The server does not open this folder now (`folder-closed`).
+    fn is_closed(&self, folder: &str) -> bool {
+        self.stage == Stage::FolderClosed
+            && folder == CLOSED
+            && self.refreshes.load(Ordering::SeqCst) < 2
     }
 
     /// Spends one refusal: true while any are left.
@@ -520,6 +601,67 @@ impl MailSource for Staged {
         self.demo.folders()
     }
 
+    /// In the `old-mail` stages the server has [`OLD_MAIL`] more emails in each folder.
+    fn folder_ids<'a>(
+        &'a self,
+        folder: &'a str,
+        unread_only: bool,
+    ) -> BoxFuture<'a, Result<Vec<String>>> {
+        Box::pin(async move {
+            let mut ids = self.demo.folder_ids(folder, unread_only).await?;
+            if let Stage::OldMail { .. } = self.stage {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let gone = self.demo.deleted();
+                let old = (0..OLD_MAIL).map(|n| format!("{OLD}{folder}-{n}"));
+                let read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
+                let places = self.places.lock().unwrap_or_else(PoisonError::into_inner);
+                let left = |id: &String| !(gone.contains(id) || unread_only && read.contains(id));
+                ids.extend(old.filter(|id| !places.contains_key(id)).filter(left));
+                let moved = places
+                    .iter()
+                    .filter(|(_, at)| at.iter().any(|f| f == folder));
+                ids.extend(moved.map(|(id, _)| id.clone()).filter(left));
+            }
+            Ok(ids)
+        })
+    }
+
+    fn set_hidden<'a>(&'a self, folder: &'a str, hidden: bool) -> BoxFuture<'a, Result<()>> {
+        self.demo.set_hidden(folder, hidden)
+    }
+
+    fn create_folder<'a>(
+        &'a self,
+        parent: Option<&'a str>,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<RemoteFolder>> {
+        self.demo.create_folder(parent, name)
+    }
+
+    fn move_folder<'a>(
+        &'a self,
+        folder: &'a str,
+        parent: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<RemoteFolder>> {
+        self.demo.move_folder(folder, parent)
+    }
+
+    fn rename_folder<'a>(
+        &'a self,
+        folder: &'a str,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<RemoteFolder>> {
+        self.demo.rename_folder(folder, name)
+    }
+
+    fn trash_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<Option<RemoteFolder>>> {
+        self.demo.trash_folder(folder)
+    }
+
+    fn delete_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<()>> {
+        self.demo.delete_folder(folder)
+    }
+
     fn sync<'a>(
         &'a self,
         since: Option<&'a SyncCursor>,
@@ -549,6 +691,9 @@ impl MailSource for Staged {
                 Stage::Slow if since.is_none() => tokio::time::sleep(SLOW).await,
                 Stage::RefreshSlow if since.is_some() => tokio::time::sleep(SLOW_REFRESH).await,
                 Stage::Offline => return Err(Error::Offline("demo: no network".into())),
+                Stage::FolderClosed if self.refreshes.load(Ordering::SeqCst) == 1 => {
+                    return Err(Error::Offline("demo: no network".into()));
+                }
                 Stage::Busy if !self.waited.swap(true, Ordering::SeqCst) => {
                     return Err(Error::Server {
                         message: "demo: quota".into(),
@@ -566,8 +711,11 @@ impl MailSource for Staged {
                 | Stage::Empty
                 | Stage::Search
                 | Stage::SlowFiles
+                | Stage::FolderClosed
+                | Stage::OldMail { .. }
                 | Stage::Fix(_)
                 | Stage::Fastmail
+                | Stage::Proton
                 | Stage::Send(_)
                 | Stage::Copy(_) => {}
             }
@@ -579,6 +727,9 @@ impl MailSource for Staged {
             if let Stage::Copy(copy) = self.stage {
                 page.changes.extend(self.server_copies(copy));
             }
+            if self.is_closed(CLOSED) {
+                page.unopened.push(CLOSED.into());
+            }
             self.sync_ready.store(true, Ordering::Release);
             Ok(page)
         })
@@ -588,6 +739,7 @@ impl MailSource for Staged {
     /// `send-offline` the network is back once a send failed.
     fn refresh(&self) {
         self.asked.store(true, Ordering::SeqCst);
+        self.refreshes.fetch_add(1, Ordering::SeqCst);
         if self.offline_failed.load(Ordering::SeqCst) {
             self.online.store(true, Ordering::SeqCst);
         }
@@ -602,6 +754,9 @@ impl MailSource for Staged {
         Box::pin(async move {
             match self.stage {
                 Stage::Loading => std::future::pending::<()>().await,
+                Stage::FolderClosed if self.is_closed(folder) => {
+                    return Err(Error::Rejected("demo: the folder does not open".into()));
+                }
                 Stage::Slow if !self.sync_ready.load(Ordering::Acquire) => {
                     tokio::time::sleep(SLOW).await
                 }
@@ -619,6 +774,12 @@ impl MailSource for Staged {
                     tokio::time::sleep(SLOW).await;
                     return Err(end.error());
                 }
+                Stage::OldMail { more: true, .. } if from.is_some() && limit <= LIST_PAGE => {
+                    return Err(Error::Server {
+                        message: "demo: no older mail".into(),
+                        retry_after: None,
+                    });
+                }
                 Stage::Older(_) if from.is_some() => {
                     // Long enough for the skeleton rows (delay-skeleton) to show.
                     tokio::time::sleep(SLOW).await
@@ -634,6 +795,8 @@ impl MailSource for Staged {
                 _ => {}
             }
             let mut page = self.demo.folder_page(folder, from, limit).await?;
+            page.more |=
+                matches!(self.stage, Stage::OldMail { more: true, .. }) && limit <= LIST_PAGE;
             if self.stage == Stage::Search {
                 page.changes
                     .retain(|c| !matches!(c, Change::New(m) if m.remote_id.ends_with("-c1")));
@@ -828,7 +991,37 @@ impl MailSource for Staged {
         actions: &'a [Action],
         priority: Priority,
     ) -> BoxFuture<'a, Vec<Result<Applied>>> {
-        self.demo.apply_all(actions, priority)
+        let Stage::OldMail { refuses, .. } = self.stage else {
+            return self.demo.apply_all(actions, priority);
+        };
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let mut ends = Vec::with_capacity(actions.len());
+            for action in actions {
+                self.move_old(action);
+                let here = |id: &str| !id.starts_with(OLD);
+                let refused = match action {
+                    Action::Delete { remote_id } => here(remote_id),
+                    Action::SetFlags { remote_id, changes } if changes.seen.is_some() => {
+                        let mut read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
+                        if changes.seen == Some(true) {
+                            read.insert(remote_id.clone());
+                            here(remote_id)
+                        } else {
+                            read.remove(remote_id);
+                            false
+                        }
+                    }
+                    _ => false,
+                };
+                ends.push(if refuses && refused {
+                    Err(Error::Rejected("demo: the email is locked".into()))
+                } else {
+                    self.demo.apply(action).await
+                });
+            }
+            ends
+        })
     }
 
     fn mirror_draft<'a>(
@@ -934,6 +1127,29 @@ mod tests {
         assert_eq!(Stage::parse(""), None);
         for (value, stage) in [
             ("fastmail", Stage::Fastmail),
+            ("proton", Stage::Proton),
+            ("folder-closed", Stage::FolderClosed),
+            (
+                "old-mail",
+                Stage::OldMail {
+                    refuses: false,
+                    more: false,
+                },
+            ),
+            (
+                "old-mail-more",
+                Stage::OldMail {
+                    refuses: false,
+                    more: true,
+                },
+            ),
+            (
+                "old-mail-refused",
+                Stage::OldMail {
+                    refuses: true,
+                    more: false,
+                },
+            ),
             ("send-slow", Stage::Send(SendEnd::Slow)),
             ("send-reject", Stage::Send(SendEnd::Reject)),
             ("send-signin", Stage::Send(SendEnd::SignIn)),

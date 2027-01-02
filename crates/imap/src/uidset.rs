@@ -77,6 +77,12 @@ impl UidSet {
         self.0.iter().flat_map(|&(a, b)| a..=b)
     }
 
+    /// How many UIDs it has, without a look at each.
+    pub(crate) fn count(&self) -> u64 {
+        let size = |&(a, b): &(u32, u32)| u64::from(b - a) + 1;
+        self.0.iter().map(size).sum()
+    }
+
     /// Parses `1:4,7,9:*`; `*` is not allowed. `None` when the text is not a set.
     pub(crate) fn parse(text: &str) -> Option<Self> {
         if text.is_empty() {
@@ -185,6 +191,7 @@ mod tests {
     fn parses_what_it_prints() {
         let set = UidSet::parse("1:3,7,11:9").unwrap();
         assert_eq!(set.to_string(), "1:3,7,9:11");
+        assert_eq!((set.count(), set.iter().count()), (7, 7));
         assert_eq!(UidSet::parse("").unwrap(), UidSet::default());
         assert!(UidSet::parse("1:*").is_none());
         assert!(UidSet::parse("a").is_none());

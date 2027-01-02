@@ -345,6 +345,11 @@ pub(crate) fn link_loop() -> Error {
     server("Microsoft Graph sent the same page twice")
 }
 
+/// Mail left a folder each time that the app listed it: a later try can work.
+pub(crate) fn list_changes() -> Error {
+    server("The Outlook folder changed while this app listed its mail")
+}
+
 /// A 404 on the delta page of a folder that Graph still has: the page comes again.
 pub(crate) fn folder_page_missing() -> Error {
     server("Microsoft Graph did not find a page of a folder it still has")

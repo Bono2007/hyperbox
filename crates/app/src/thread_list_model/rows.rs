@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use cxx_qt_lib::{QString, QVariant};
 use hyperbox_core::contract::model::{AccountId, Address, CODE_LIFETIME_MS, ThreadId, ThreadRow};
 
-use super::selection;
+use super::{selection, whole};
 use crate::service::Service;
 use crate::view;
 
@@ -217,16 +217,26 @@ pub(super) fn rows(s: &Service, threads: Vec<ThreadRow>) -> Vec<Row> {
         .collect()
 }
 
+/// The most rows that stand for a whole folder in `selectionJson`.
+const SAMPLE: usize = 20;
+
 /// The selection for QML: `ids` in check order; `accounts`, each checked Account once; `unread`,
 /// some checked Thread is unread; `starred`, every one has a star; `deck`, the last three checked,
-/// newest first (`id`, `from`, `subject`, `tone`); `senders`, each name once, in list order.
-pub(super) fn selection_text(rows: &[Row], selection: &selection::Selection) -> String {
+/// newest first (`id`, `from`, `subject`, `tone`); `senders`, each name once, in list order. With a
+/// whole folder selected: `whole` ([`whole::Whole::facts`]), its `accounts`, no `senders`, and in
+/// `ids` only [`SAMPLE`] rows that stand for all.
+pub(super) fn selection_text(
+    rows: &[Row],
+    selection: &selection::Selection,
+    whole: Option<&whole::Whole>,
+) -> String {
     let by_id: HashMap<ThreadId, &Row> = rows.iter().map(|r| (r.thread.id, r)).collect();
     let checked: Vec<&Row> = selection
         .ids()
         .iter()
         .filter_map(|id| by_id.get(id).copied())
         .collect();
+    let mut ids: Vec<i64> = checked.iter().map(|r| r.thread.id.0).collect();
     let mut accounts = Vec::new();
     for r in &checked {
         if !accounts.contains(&r.thread.account.0) {
@@ -234,7 +244,8 @@ pub(super) fn selection_text(rows: &[Row], selection: &selection::Selection) -> 
         }
     }
     let mut senders: Vec<&str> = Vec::new();
-    for r in rows.iter().filter(|r| selection.contains(r.thread.id)) {
+    let named = rows.iter().filter(|_| whole.is_none());
+    for r in named.filter(|r| selection.contains(r.thread.id)) {
         if !senders.contains(&r.from.as_str()) {
             senders.push(&r.from);
         }
@@ -252,8 +263,25 @@ pub(super) fn selection_text(rows: &[Row], selection: &selection::Selection) -> 
             })
         })
         .collect();
+    let mut whole = whole.map(whole::Whole::facts);
+    if let Some(whole) = &mut whole {
+        // One row of each account, then the last ones: the menu of actions reads them.
+        let of = |a: &i64| checked.iter().find(|r| r.thread.account.0 == *a);
+        let first: Vec<i64> = (accounts.iter().filter_map(of))
+            .map(|r| r.thread.id.0)
+            .collect();
+        ids = ids.split_off(ids.len().saturating_sub(SAMPLE));
+        ids.retain(|id| !first.contains(id));
+        ids.splice(0..0, first);
+        if ids.is_empty() {
+            // Every loaded row is unchecked, or is new mail.
+            ids.extend(rows.first().map(|r| r.thread.id.0));
+        }
+        accounts = serde_json::from_value(whole["accounts"].clone()).unwrap_or_default();
+    }
     serde_json::json!({
-        "ids": checked.iter().map(|r| r.thread.id.0).collect::<Vec<_>>(),
+        "ids": ids,
+        "whole": whole,
         "accounts": accounts,
         "unread": checked.iter().any(|r| r.thread.unread),
         "starred": !checked.is_empty() && checked.iter().all(|r| r.thread.starred),

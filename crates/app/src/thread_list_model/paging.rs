@@ -13,7 +13,7 @@ use hyperbox_core::contract::store::Page;
 use hyperbox_sync::AccountState;
 
 use super::rows::{Row, rows};
-use super::{PAGE, display, qobject};
+use super::{Hidden, PAGE, display, qobject};
 use crate::mail_service::account_state::request_failure;
 use crate::mailbox::Mailbox;
 use crate::service::service;
@@ -90,13 +90,15 @@ fn now_ms() -> i64 {
 /// What the list's end shows (ListEnd README). `loading` while a near-end request runs; else,
 /// with no more local rows, the first account (by id) whose older mail failed says why; with
 /// every server folder at its end, `end`. `names` gives each account's name and whether it is
-/// Gmail; the line names the account only when the list holds several.
+/// Gmail; the line names the account only when the list holds several. `complete`: this computer has
+/// every thread of the list, so their number is the one of the server.
 fn list_end(
     loading: bool,
     more_local: bool,
     windows: &HashMap<AccountId, FolderWindow>,
     names: &HashMap<AccountId, (String, bool)>,
 ) -> serde_json::Value {
+    let complete = !windows.is_empty() && windows.values().all(|w| w.ended && w.remote.is_some());
     let line = |state: &str, account: Option<AccountId>, retry_at: i64| {
         let (name, gmail) = account
             .and_then(|a| names.get(&a))
@@ -104,6 +106,7 @@ fn list_end(
             .unwrap_or_default();
         serde_json::json!({
             "state": state,
+            "complete": complete,
             "account": if windows.len() > 1 { name.clone() } else { String::new() },
             "signIn": name,
             "accountId": account.map_or(-1, |a| a.0),
@@ -458,6 +461,10 @@ impl qobject::ThreadListModel {
         if self.fill_to == 0 || self.fetching || self.local_error.is_some() {
             return;
         }
+        // The server still has the mail of a folder that an action takes out.
+        if (self.away.iter()).any(|(_, until)| matches!(until, Hidden::Pending)) {
+            return;
+        }
         let remaining = self.fill_to.saturating_sub(self.rows.len());
         match next_fill(remaining, self.more, &self.folders) {
             Fill::Done => self.as_mut().rust_mut().fill_to = 0,
@@ -525,15 +532,10 @@ impl qobject::ThreadListModel {
 
     fn append(mut self: Pin<&mut Self>, page: Vec<Row>) {
         let full = page.len() >= PAGE as usize;
-        let skip: HashSet<ThreadId> = self
-            .rows
-            .iter()
-            .map(|r| r.thread.id)
-            .chain(self.hidden.keys().copied())
-            .collect();
+        let skip: HashSet<ThreadId> = self.rows.iter().map(|r| r.thread.id).collect();
         let fresh: Vec<Row> = page
             .into_iter()
-            .filter(|r| !skip.contains(&r.thread.id))
+            .filter(|r| !skip.contains(&r.thread.id) && !self.is_out(r.thread.id))
             .collect();
         self.as_mut().rust_mut().more = full
             && !fresh.is_empty()
@@ -542,6 +544,7 @@ impl qobject::ThreadListModel {
             let mut rows = self.rows.clone();
             rows.extend(fresh);
             self.as_mut().replace_rows(rows);
+            self.as_mut().prune_checked();
         }
         self.as_mut().fill();
         self.update_list_end();
@@ -620,8 +623,21 @@ mod tests {
         assert_eq!(state(true, true, &windows), "loading");
         assert_eq!(state(false, true, &windows), "", "local rows still come");
         assert_eq!(state(false, false, &windows), "", "the server has more");
+        let complete = |windows: &HashMap<_, _>| {
+            list_end(false, true, windows, &names)["complete"] == serde_json::json!(true)
+        };
+        assert!(!complete(&windows));
         windows.insert(work, window(true, None));
         assert_eq!(state(false, false, &windows), "end");
+        assert!(complete(&windows), "also while local rows still come");
+        windows.insert(
+            home,
+            FolderWindow {
+                remote: None,
+                ..window(true, None)
+            },
+        );
+        assert!(!complete(&windows), "only the synced mail is here");
         for (error, expected) in [
             (Error::Offline("x".into()), "offline"),
             (Error::Auth("x".into()), "signin"),

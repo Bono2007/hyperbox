@@ -6,7 +6,7 @@
 //!   the client sends them to this server.
 //! - `POST /jmap/api/`: `Mailbox/query` (pages by `position` and `limit`, with
 //!   [`JmapState::query_state`]; a `role` filter) and `Mailbox/get` over
-//!   [`JmapState::mailboxes`]; `Email/get`, `Email/query` (newest first, `after`, `before` and `inMailbox`,
+//!   [`JmapState::mailboxes`]; `Email/get`, `Email/query` (newest first, `after`, `before`, `notKeyword` and `inMailbox`,
 //!   `position` or `anchor` paging, `calculateTotal`) and `Email/changes` over
 //!   [`JmapState::emails`] and its change log ([`FakeJmap::add_email`],
 //!   [`FakeJmap::update_email`], [`FakeJmap::destroy_email`]); `Email/set` updates of
@@ -24,21 +24,26 @@
 //!   /jmap/upload/{accountId}/` adds one (`u1`, `u2`, …).
 //! - The session's limits hold: a request with more calls than `maxCallsInRequest` or more bytes
 //!   than `maxSizeRequest` is a 400 `limit` problem; a `/get` with more ids than
-//!   `maxObjectsInGet` is a `requestTooLarge` method error.
+//!   `maxObjectsInGet`, or an `Email/set` with more objects than `maxObjectsInSet`, is a
+//!   `requestTooLarge` method error.
 //! - Faults: queued HTTP answers ([`JmapState::faults`]: a 429 with `Retry-After`, a 503, a
 //!   401), a method error by method name ([`JmapState::method_errors`]), a raw body for the
 //!   session or the API ([`JmapState::raw_session`], [`JmapState::raw_api`]), and a new
 //!   `queryState` after some queries ([`JmapState::query_state_after`]), changes that the
 //!   server forgot ([`JmapState::forgot_before`]), a clamped query limit
 //!   ([`JmapState::max_query`]), a download that redirects ([`JmapState::download_redirect`]),
-//!   another client's change right after an `Email/get` ([`JmapState::after_email_get`]).
+//!   another client's change right after an `Email/get` ([`JmapState::after_email_get`]), an
+//!   `Email/set` limit that the session does not tell ([`JmapState::max_set`]), what goes wrong
+//!   in one `Email/set` ([`JmapState::set_faults`]), and slow answers ([`JmapState::delay`]).
 //!
 //! A request without `Authorization: Bearer` [`TOKEN`] or Basic [`USER`] and [`PASSWORD`] gets
 //! a 401. Every address is example.com and the secrets are test values.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
+use crate::listing::ListPages;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Value, json};
@@ -62,6 +67,17 @@ pub struct Fault {
     pub status: u16,
     pub retry_after: Option<u64>,
     pub body: Value,
+}
+
+/// What goes wrong in one `Email/set`.
+#[derive(Debug, Clone)]
+pub enum SetFault {
+    /// This answer, and no change.
+    Refused(Fault),
+    /// The connection ends after the change, without an answer.
+    Cut,
+    /// The change is made, but the answer does not name this Email.
+    Unnamed(&'static str),
 }
 
 #[derive(Debug)]
@@ -93,6 +109,23 @@ pub struct JmapState {
     pub after_email_get: Option<fn(&mut JmapState)>,
     /// `Email/set` refuses every update and destroy with this SetError type.
     pub refuse_set: Option<String>,
+    /// An `Email/set` with more objects is `requestTooLarge`, whatever the session says.
+    pub max_set: Option<usize>,
+    /// `Mailbox/set` refuses to update or destroy these with this SetError type.
+    pub refused_mailboxes: HashMap<String, String>,
+    /// `Mailbox/set` refuses to create with this SetError.
+    pub refuse_mailbox: Option<Value>,
+    /// The next `Mailbox/set` does its work, and the connection ends without an answer.
+    pub cut_mailbox_set: bool,
+    /// By the number of the `Email/set` request, from 1.
+    pub set_faults: HashMap<usize, SetFault>,
+    /// The time before each API answer.
+    pub delay: Duration,
+    sets: usize,
+    /// The requests with an `Email/query`.
+    pub lists: ListPages<JmapState>,
+    /// An `Email/query` in a mailbox that is not there finds nothing. `false`: it is an error.
+    pub gone_is_empty: bool,
     /// The highest `limit` of an `Email/query`.
     pub max_query: Option<usize>,
     /// Raw messages by blob id.
@@ -251,6 +284,15 @@ impl FakeJmap {
             forgot_before: 0,
             after_email_get: None,
             refuse_set: None,
+            max_set: None,
+            refused_mailboxes: HashMap::new(),
+            refuse_mailbox: None,
+            cut_mailbox_set: false,
+            set_faults: HashMap::new(),
+            delay: Duration::ZERO,
+            sets: 0,
+            lists: ListPages::default(),
+            gone_is_empty: false,
             max_query: None,
             blobs: HashMap::new(),
             download_redirect: None,
@@ -327,6 +369,30 @@ impl FakeJmap {
 }
 
 impl JmapState {
+    fn mailbox_ids(&self) -> Vec<Value> {
+        self.mailboxes.iter().map(|m| m["id"].clone()).collect()
+    }
+
+    /// One `/set` with more objects than the server takes is refused.
+    fn takes(&self, args: &Value) -> Result<(), String> {
+        let objects: usize = ["create", "update", "destroy"]
+            .iter()
+            .map(|kind| match &args[*kind] {
+                Value::Object(map) => map.len(),
+                Value::Array(ids) => ids.len(),
+                _ => 0,
+            })
+            .sum();
+        let told = self.session["capabilities"]["urn:ietf:params:jmap:core"]["maxObjectsInSet"]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .map_or(usize::MAX, |n| n as usize);
+        if objects > told.min(self.max_set.unwrap_or(usize::MAX)) {
+            return Err("requestTooLarge".into());
+        }
+        Ok(())
+    }
+
     /// A new Email (see [`email`]) and its raw message: one change.
     pub fn add_email(&mut self, email: Value) {
         let id = email["id"].as_str().unwrap().to_owned();
@@ -369,11 +435,7 @@ impl Respond for Responder {
             return ResponseTemplate::new(401);
         }
         if let Some(fault) = state.faults.pop_front() {
-            let mut answer = ResponseTemplate::new(fault.status).set_body_json(fault.body);
-            if let Some(seconds) = fault.retry_after {
-                answer = answer.insert_header("Retry-After", seconds.to_string().as_str());
-            }
-            return answer;
+            return refused(&fault);
         }
         match (request.method.as_str(), request.url.path()) {
             ("GET", "/jmap/session") => {
@@ -428,6 +490,14 @@ fn download(state: &JmapState, path: &str) -> ResponseTemplate {
     }
 }
 
+fn refused(fault: &Fault) -> ResponseTemplate {
+    let answer = ResponseTemplate::new(fault.status).set_body_json(&fault.body);
+    match fault.retry_after {
+        Some(seconds) => answer.insert_header("Retry-After", seconds.to_string().as_str()),
+        None => answer,
+    }
+}
+
 fn problem(limit: &str) -> ResponseTemplate {
     ResponseTemplate::new(400).set_body_json(json!({
         "type": "urn:ietf:params:jmap:error:limit",
@@ -455,11 +525,31 @@ fn api(state: &mut JmapState, body: &[u8]) -> ResponseTemplate {
         return problem("maxCallsInRequest");
     }
     state.requests.push(request);
+    let mut fault = None;
+    if calls.iter().any(|call| call[0] == "Email/set") {
+        state.sets += 1;
+        fault = state.set_faults.get(&state.sets).cloned();
+    }
+    if let Some(SetFault::Refused(fault)) = fault {
+        return refused(&fault);
+    }
+    let lists = calls.iter().any(|call| call[0] == "Email/query");
+    if lists && let Some(refusal) = state.lists.ask() {
+        return match refusal.status() {
+            Some((status, retry_after)) => refused(&Fault {
+                status,
+                retry_after,
+                body: json!({}),
+            }),
+            None => cut(ResponseTemplate::new(200)),
+        };
+    }
     if let Some(raw) = &state.raw_api {
         return ResponseTemplate::new(200).set_body_raw(raw.clone(), "application/json");
     }
     let sends = request_sends(&state.requests);
     let mut created = HashMap::new();
+    let sets_mailbox = calls.iter().any(|call| call[0] == "Mailbox/set");
     let submits = calls.iter().any(|c| c[0] == "EmailSubmission/set");
     let mut responses = Vec::new();
     for call in calls {
@@ -484,11 +574,38 @@ fn api(state: &mut JmapState, body: &[u8]) -> ResponseTemplate {
     if let Some(status) = state.submit_status.filter(|_| submits) {
         return ResponseTemplate::new(status);
     }
+    if let Some(SetFault::Unnamed(id)) = fault {
+        for response in &mut responses {
+            if let Some(updated) = response[1]["updated"].as_object_mut() {
+                updated.remove(id);
+            }
+            if let Some(destroyed) = response[1]["destroyed"].as_array_mut() {
+                destroyed.retain(|one| one != id);
+            }
+        }
+    }
     let session_state = state.session["state"].clone();
-    ResponseTemplate::new(200).set_body_json(json!({
-        "methodResponses": responses,
-        "sessionState": session_state,
-    }))
+    let answer = ResponseTemplate::new(200)
+        .set_delay(state.delay)
+        .set_body_json(json!({
+            "methodResponses": responses,
+            "sessionState": session_state,
+        }));
+    if lists && let Some(change) = state.lists.change() {
+        change(state);
+    }
+    if sets_mailbox && std::mem::take(&mut state.cut_mailbox_set) {
+        return cut(answer);
+    }
+    match fault {
+        Some(SetFault::Cut) => cut(answer),
+        _ => answer,
+    }
+}
+
+/// Not the length of the body: hyper panics (in a debug build) and the connection ends.
+pub(crate) fn cut(answer: ResponseTemplate) -> ResponseTemplate {
+    answer.insert_header("content-length", "1000000")
 }
 
 /// `args` with each result reference (`"#ids": {resultOf, name, path}`, RFC 8620 §3.7)
@@ -523,6 +640,58 @@ fn request_sends(requests: &[Value]) -> bool {
             .as_array()
             .is_some_and(|u| u.iter().any(|c| c == "urn:ietf:params:jmap:submission"))
     })
+}
+
+/// The new mailboxes by creation id, and the refusals. As Stalwart, a name that is there is
+/// `invalidProperties`, and only the values that the server chose are in the answer.
+fn create_mailboxes(state: &mut JmapState, wanted: &Value) -> (Value, Value) {
+    let (mut made, mut refused) = (json!({}), json!({}));
+    for (key, fields) in wanted.as_object().into_iter().flatten() {
+        let taken = (state.mailboxes.iter())
+            .any(|m| m["name"] == fields["name"] && m["parentId"] == fields["parentId"]);
+        let taken = taken.then(|| json!({ "type": "invalidProperties", "properties": ["name"] }));
+        if let Some(refusal) = state.refuse_mailbox.clone().or(taken) {
+            refused[key] = refusal;
+            continue;
+        }
+        let id = format!("made{}", state.mailboxes.len() + 1);
+        let mut mailbox = mailbox(&id, "", None);
+        mailbox["sortOrder"] = 0.into();
+        for (property, value) in fields.as_object().into_iter().flatten() {
+            mailbox[property] = value.clone();
+        }
+        state.mailboxes.push(mailbox);
+        made[key] = json!({ "id": id, "sortOrder": 0 });
+    }
+    (made, refused)
+}
+
+/// RFC 8621 §2.5: a mailbox with a child stays, and one with mail too unless the client asks to
+/// remove the mail with it.
+fn destroy_mailboxes(state: &mut JmapState, args: &Value) -> (Value, Value) {
+    let (mut gone, mut refused) = (json!([]), json!({}));
+    for id in args["destroy"].as_array().into_iter().flatten() {
+        let id = id.as_str().unwrap_or_default();
+        let holds = |e: &Value| e["mailboxIds"].get(id).is_some();
+        let refusal = if let Some(kind) = state.refused_mailboxes.get(id) {
+            Some(kind.as_str())
+        } else if state.mailboxes.iter().all(|m| m["id"] != id) {
+            Some("notFound")
+        } else if state.mailboxes.iter().any(|m| m["parentId"] == id) {
+            Some("mailboxHasChild")
+        } else if args["onDestroyRemoveEmails"] != true && state.emails.iter().any(holds) {
+            Some("mailboxHasEmail")
+        } else {
+            None
+        };
+        if let Some(kind) = refusal {
+            refused[id] = json!({ "type": kind });
+            continue;
+        }
+        state.mailboxes.retain(|m| m["id"] != id);
+        gone.as_array_mut().expect("a list").push(id.into());
+    }
+    (gone, refused)
 }
 
 /// `created`: the ids of the objects this request made, by creation id (`#m` refers to `m`).
@@ -636,6 +805,11 @@ fn method(
                 time(&args["filter"]["before"]),
             );
             let mailbox = args["filter"]["inMailbox"].as_str();
+            let without = args["filter"]["notKeyword"].as_str();
+            let known = |id: &str| state.mailboxes.iter().any(|m| m["id"] == id);
+            if !state.gone_is_empty && mailbox.is_some_and(|id| !known(id)) {
+                return Err("invalidArguments".into());
+            }
             let mut found: Vec<&Value> = state
                 .emails
                 .iter()
@@ -644,6 +818,7 @@ fn method(
                     after.is_none_or(|a| at >= a)
                         && before.is_none_or(|b| at < b)
                         && mailbox.is_none_or(|m| e["mailboxIds"][m] == true)
+                        && without.is_none_or(|k| e["keywords"][k] != true)
                 })
                 .collect();
             // Newest first; the later added first among equal times.
@@ -805,13 +980,14 @@ fn method(
                 }
                 made.insert(creation, json!({ "id": id }));
             }
+            let mailboxes = state.mailbox_ids();
             for (email_id, patch) in updates {
                 let email = state
                     .emails
                     .iter_mut()
                     .find(|e| e["id"] == email_id.as_str());
                 if let Some(email) = email {
-                    *email = patched(email, &patch)?;
+                    *email = patched(email, &patch, &mailboxes)?;
                     state.log(EmailKind::Updated, &email_id);
                 }
             }
@@ -822,11 +998,57 @@ fn method(
                 "notCreated": not_made,
             }))
         }
+        "Mailbox/set" => {
+            state.takes(args)?;
+            let (created, not_created) = create_mailboxes(state, &args["create"]);
+            let mut updated = serde_json::Map::new();
+            let mut not_updated = serde_json::Map::new();
+            for (id, patch) in args["update"].as_object().cloned().unwrap_or_default() {
+                let refusal = state.refused_mailboxes.get(&id).cloned();
+                let places = patch.get("name").or(patch.get("parentId")).is_some();
+                let now = state.mailboxes.iter().find(|m| places && m["id"] == id);
+                let taken = now.is_some_and(|now| {
+                    let value = |name: &str| patch.get(name).unwrap_or(&now[name]).clone();
+                    let (name, parent) = (value("name"), value("parentId"));
+                    let near = |m: &&Value| m["id"] != id && m["parentId"] == parent;
+                    let mut near = state.mailboxes.iter().filter(near);
+                    near.any(|m| m["name"] == name)
+                });
+                let refusal = refusal.or(taken.then(|| "invalidProperties".into()));
+                let mailbox = state.mailboxes.iter_mut().find(|m| m["id"] == id);
+                match (refusal, mailbox) {
+                    (Some(kind), _) => {
+                        not_updated.insert(id, json!({ "type": kind }));
+                    }
+                    (None, None) => {
+                        not_updated.insert(id, json!({ "type": "notFound" }));
+                    }
+                    (None, Some(mailbox)) => {
+                        for (property, value) in patch.as_object().cloned().unwrap_or_default() {
+                            mailbox[property] = value;
+                        }
+                        updated.insert(id, Value::Null);
+                    }
+                }
+            }
+            let (destroyed, not_destroyed) = destroy_mailboxes(state, args);
+            Ok(json!({
+                "accountId": ACCOUNT,
+                "newState": "m2",
+                "created": created,
+                "notCreated": not_created,
+                "updated": updated,
+                "notUpdated": not_updated,
+                "destroyed": destroyed,
+                "notDestroyed": not_destroyed,
+            }))
+        }
         "Email/set" => {
             let known = args["ifInState"].as_str();
             if known.is_some_and(|known| known != format!("e{}", state.email_state)) {
                 return Err("stateMismatch".into());
             }
+            state.takes(args)?;
             let refuse_set = state.refuse_set.clone();
             let mut destroyed = Vec::new();
             let mut not_destroyed = serde_json::Map::new();
@@ -841,6 +1063,7 @@ fn method(
                 state.log(EmailKind::Destroyed, &id);
                 destroyed.push(id);
             }
+            let mailboxes = state.mailbox_ids();
             let mut updated = serde_json::Map::new();
             let mut not_updated = serde_json::Map::new();
             let updates = args["update"].as_object().cloned().unwrap_or_default();
@@ -851,7 +1074,7 @@ fn method(
                 };
                 let next = match &refuse_set {
                     Some(kind) => Err(kind.clone()),
-                    None => patched(email, &patch),
+                    None => patched(email, &patch, &mailboxes),
                 };
                 match next {
                     Ok(next) => {
@@ -879,8 +1102,9 @@ fn method(
 
 /// `email` after an `Email/set` patch (RFC 8620 §5.3): whole `keywords` or `mailboxIds`, or one
 /// path in them (`keywords/$seen`), set to `true` or removed with `null`. As a strict server
-/// does, `false` and an Email in no mailbox are `invalidProperties`.
-fn patched(email: &Value, patch: &Value) -> Result<Value, String> {
+/// does, `false`, a mailbox that does not exist and an Email in no mailbox are
+/// `invalidProperties`.
+fn patched(email: &Value, patch: &Value, mailboxes: &[Value]) -> Result<Value, String> {
     let invalid = || "invalidProperties".to_owned();
     let mut next = email.clone();
     for (path, value) in patch.as_object().ok_or_else(invalid)? {
@@ -907,8 +1131,9 @@ fn patched(email: &Value, patch: &Value) -> Result<Value, String> {
             _ => return Err(invalid()),
         }
     }
-    if next["mailboxIds"].as_object().is_none_or(|m| m.is_empty()) {
-        return Err(invalid());
+    let known = |id: &String| mailboxes.iter().any(|known| known == id);
+    match next["mailboxIds"].as_object() {
+        Some(ids) if !ids.is_empty() && ids.keys().all(known) => Ok(next),
+        _ => Err(invalid()),
     }
-    Ok(next)
 }

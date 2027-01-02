@@ -1,13 +1,14 @@
 //! Gmail's X-GM-EXT-1 identities and labels. A mailbox UID is only a locator.
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use hyperbox_core::contract::model::FolderRole;
 use hyperbox_core::contract::source::{Applied, Change, RemoteFolder};
 use hyperbox_core::contract::{Error, Result};
+use hyperbox_core::groups::stops_account;
 
 use crate::actions::not_found;
 use crate::cursor::State;
-use crate::delete;
+use crate::delete::{self, Removal, Results};
 use crate::marks::Stores;
 use crate::session::{Budget, Command, Fetched, Session};
 use crate::uidset::UidSet;
@@ -276,29 +277,82 @@ fn shows_all_mail(folders: &[RemoteFolder], unopened: &[String]) -> bool {
         })
 }
 
-/// Removes the message from `bins`, the Trash and Spam of the account.
-pub(crate) async fn delete_forever(
+/// Removes the messages from `bins`, the Trash and Spam of the account. Each one comes with its
+/// place in `results`.
+pub(crate) async fn delete_all(
     session: &mut Session,
-    id: u64,
+    messages: &[(usize, u64)],
     bins: &[&str],
-) -> Result<Applied> {
-    let mut deleted = false;
+    results: &mut Results,
+) -> Result<()> {
+    let ids: BTreeSet<u64> = messages.iter().map(|(_, id)| *id).collect();
     for bin in bins {
         if session.try_select(bin).await?.is_none() {
-            // `locate` says below whether the message can be in this one.
+            // The look for the ones that are in no bin says below whether one can be in this one.
             continue;
         }
-        let uids = session
-            .uid_search(Command::search().raw(format!("X-GM-MSGID {id}")))
-            .await?;
-        if !uids.is_empty() {
-            delete::remove(session, &uids.into_iter().collect()).await?;
-            deleted = true;
+        let uids = copies_of(session, &ids).await?;
+        if uids.is_empty() {
+            continue;
+        }
+        let mut removal = Removal::default();
+        let all = uids.values().flatten().copied().collect();
+        let ended = removal.run(session, &all).await;
+        for (at, id) in messages {
+            let end = uids.get(id).and_then(|uids| removal.end(uids));
+            match (end, &results[*at]) {
+                (Some(Err(error)), _) => results[*at] = Some(Err(error)),
+                (Some(Ok(())), None) => results[*at] = Some(Ok(Applied::Gone)),
+                _ => {}
+            }
+        }
+        ended?;
+    }
+    let mut left: BTreeSet<u64> = messages
+        .iter()
+        .filter(|(at, _)| results[*at].is_none())
+        .map(|(_, id)| *id)
+        .collect();
+    let mut stay = HashSet::new();
+    let mut gone = BTreeSet::new();
+    // One search for many says enough of nearly all of them.
+    if left.len() > 1 {
+        let folders = session.gmail_folders().await?;
+        let all_mail = folders.iter().find(|f| f.role == Some(FolderRole::All));
+        if let Some(path) = all_mail.map(|f| f.remote_id.clone())
+            && session.try_examine(&path).await?.is_some()
+            && let Some(found) = uids_of(session, &left).await?
+        {
+            stay.extend(found.into_keys());
+            left.retain(|id| !stay.contains(id));
+        }
+        if !left.is_empty() {
+            gone = missing(session, &left).await?.unwrap_or_default();
         }
     }
-    if deleted {
-        return Ok(Applied::Gone);
+    for (at, id) in messages {
+        if results[*at].is_some() {
+            continue;
+        }
+        let result = if gone.contains(id) {
+            Ok(Applied::Gone)
+        } else if stay.contains(id) {
+            Ok(Applied::Unchanged)
+        } else {
+            place(session, *id, bins).await
+        };
+        if let Err(error) = &result
+            && (stops_account(error) || !session.usable())
+        {
+            return Err(error.clone());
+        }
+        results[*at] = Some(result);
     }
+    Ok(())
+}
+
+/// What a message that was in none of `bins` gets.
+async fn place(session: &mut Session, id: u64, bins: &[&str]) -> Result<Applied> {
     match locate(session, id, false).await? {
         Some((path, _)) if bins.contains(&path.as_str()) => {
             Err(delete::retry("Gmail did not open Trash or Spam"))
@@ -306,6 +360,26 @@ pub(crate) async fn delete_forever(
         None if shows_all_mail(session.gmail_folders().await?, &[]) => Ok(Applied::Gone),
         _ => Ok(Applied::Unchanged),
     }
+}
+
+/// The UIDs in the open mailbox of each of `ids`, as [`uids_of`]. One message needs no answer that
+/// names it, so a line that cannot be read stops only a group.
+async fn copies_of(session: &mut Session, ids: &BTreeSet<u64>) -> Result<HashMap<u64, Vec<u32>>> {
+    if ids.len() == 1 {
+        let mut found = HashMap::new();
+        for id in ids {
+            let search = Command::search().raw(format!("X-GM-MSGID {id}"));
+            let uids = session.uid_search(search).await?;
+            if !uids.is_empty() {
+                found.insert(*id, uids);
+            }
+        }
+        return Ok(found);
+    }
+    let Some(found) = uids_of(session, ids).await? else {
+        return Err(delete::retry("Gmail named its messages only in part"));
+    };
+    Ok(found.into_iter().map(|(id, uid)| (id, vec![uid])).collect())
 }
 
 /// Reconcile a vanished mailbox UID or a rejected action against the current server labels.
@@ -370,15 +444,18 @@ pub(crate) async fn recheck(
     ])
 }
 
-/// All Mail is implicit. Gmail archives by removing the inbox label.
+/// Puts many messages in the `add` mailboxes and takes them out of the `remove` ones. All Mail is
+/// implicit: Gmail archives by removing the inbox label. Each of `ids` comes with its place in
+/// `results`. An error ends it for every message without a result.
 pub(crate) async fn move_labels(
     session: &mut Session,
-    id: u64,
+    ids: Vec<(u64, usize)>,
     add: &[String],
     remove: &[String],
+    results: &mut [Option<Result<Applied>>],
 ) -> Result<()> {
     let folders = session.gmail_folders().await?;
-    let labels = |paths: &[String], skip: &[String]| -> Result<Vec<String>> {
+    let labels = |change, paths: &[String], skip: &[String]| -> Result<Option<Stores>> {
         let mut labels = Vec::new();
         for path in paths.iter().filter(|p| !skip.contains(p)) {
             let folder = folders
@@ -393,19 +470,39 @@ pub(crate) async fn move_labels(
                 labels.push(label.to_owned());
             }
         }
-        Ok(labels)
-    };
-    let adding = labels(add, remove)?;
-    let removing = labels(remove, add)?;
-    for (change, names) in [("+X-GM-LABELS", adding), ("-X-GM-LABELS", removing)] {
-        if names.is_empty() {
-            continue;
+        if labels.is_empty() {
+            return Ok(None);
         }
-        // Moving to Trash or Spam can remove the UID from the selected mailbox.
-        let (_, uid) = locate(session, id, true)
-            .await?
-            .ok_or_else(|| Error::NotFound("The Gmail message is gone".into()))?;
-        session.store_labels(uid, change, &names).await?;
+        let stores = Stores::of_labels(change, &labels);
+        let stores = stores.ok_or_else(|| Error::Rejected("Invalid Gmail label name".into()))?;
+        Ok(Some(stores))
+    };
+    let changes = labels("+X-GM-LABELS", add, remove)
+        .and_then(|adding| Ok([adding, labels("-X-GM-LABELS", remove, add)?]));
+    let fill = |result: Result<Applied>, results: &mut [Option<Result<Applied>>]| {
+        for (_, at) in &ids {
+            results[*at] = Some(result.clone());
+        }
+    };
+    let changes = match changes {
+        Ok(changes) => changes,
+        Err(e) => {
+            fill(Err(e), results);
+            return Ok(());
+        }
+    };
+    fill(Ok(Applied::Unchanged), results);
+    for stores in changes.iter().flatten() {
+        // Each change finds the messages again: moving to Trash or Spam can remove the UID from
+        // the selected mailbox.
+        let left = ids.iter().copied();
+        let left: Vec<_> = left
+            .filter(|(_, at)| results[*at] == Some(Ok(Applied::Unchanged)))
+            .collect();
+        for (_, at) in &left {
+            results[*at] = None;
+        }
+        mark(session, left, stores, results).await?;
     }
     Ok(())
 }

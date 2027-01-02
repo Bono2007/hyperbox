@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use hyperbox_core::bins::Bins;
 use hyperbox_core::contract::model::{Flags, FolderRole, Timestamp};
 use hyperbox_core::contract::query::Query;
 use hyperbox_core::contract::source::{
@@ -14,7 +15,16 @@ use hyperbox_core::contract::source::{
 };
 use hyperbox_core::contract::{BoxFuture, Error, Result};
 use hyperbox_core::groups::{one_by_one, split};
+use hyperbox_core::new_folder;
 use tokio::time::Instant;
+
+use crate::lanes::History;
+
+/// What another device does before the next call of this name ([`Script::before`]).
+pub struct Before {
+    pub call: &'static str,
+    pub change: Box<dyn FnOnce(&mut Script) + Send>,
+}
 
 /// How the server names a Message after a move or trash. With `Copyuid` and `Unknown` the ids
 /// are mailbox UIDs: a move or trash of a gone id is `Applied::Unknown`, as `hyperbox-imap`
@@ -41,6 +51,25 @@ pub struct Remote {
     pub thread: Option<String>,
 }
 
+impl Remote {
+    pub(crate) fn as_new(&self, id: &str) -> Change {
+        Change::New(RemoteMessage {
+            remote_id: id.to_owned(),
+            provider_thread: self.thread.clone(),
+            folders: self.folders.clone(),
+            flags: self.flags,
+            received: None,
+            raw: self.raw.clone(),
+        })
+    }
+}
+
+/// The renames that a sync told.
+struct Told {
+    since: Option<SyncCursor>,
+    renames: Vec<(String, String)>,
+}
+
 /// What the fake server answers, and what it was asked.
 #[derive(Default)]
 pub struct Script {
@@ -55,13 +84,26 @@ pub struct Script {
     /// changes it.
     pub server: BTreeMap<String, Remote>,
     pub ids: Ids,
-    /// The server has labels (Gmail): a delete takes the whole Message, with its other labels.
+    /// The server has labels (Gmail): a delete takes the whole Message, with its other labels, and
+    /// `trash_folder` removes the label for good.
     /// Else (IMAP, JMAP) a copy in another Folder stays.
     pub labels: bool,
-    /// `connect` says the server can only diff (`DeltaKind::FullDiff`); else it has a history.
+    /// A Message in the trash keeps its labels, except the Inbox, as on Gmail. A label does not
+    /// list what is in the trash or Spam.
+    pub trash_keeps_labels: bool,
+    /// `connect` says the server can only diff (`DeltaKind::FullDiff`).
     pub full_diff: bool,
+    /// `connect` says that it is an IMAP server (`DeltaKind::Qresync`): `engine::setup` sets it for
+    /// an IMAP Account. Else it has a history.
+    pub imap: bool,
     /// Moves that gave a Message a new id: (old, new).
     pub renames: Vec<(String, String)>,
+    /// The cursor of the last sync that told renames, and what it told. The same cursor gets them
+    /// again, as on a real server.
+    told: Option<Told>,
+    /// The cursor of the last sync that got one of `pages`, and the page. The engine asks again
+    /// from the same cursor when it did not save the answer.
+    paged: Option<(Option<SyncCursor>, Changes)>,
     next_uid: u32,
     /// `apply` waits this long before it acts (an action in flight).
     pub apply_delay: Option<Duration>,
@@ -76,6 +118,45 @@ pub struct Script {
     pub short_answer: Option<usize>,
     /// `folders` panics (a bug in a source).
     pub panic_on_folders: bool,
+    /// `folders` reads the list, then waits this long before it answers.
+    pub folders_delay: Option<Duration>,
+    /// Answers to `set_hidden`, in order; `Ok` when none is left. The `apply` delays and
+    /// `lose_next_answer` count for it too.
+    pub hide_answers: VecDeque<Result<()>>,
+    /// The connection ends in the next `set_hidden`: these Folders are hidden, and not the one
+    /// that it names (IMAP, when the first hide makes the server count the subscriptions).
+    pub cut_hide: Option<Vec<String>>,
+    /// Every `set_hidden` that the server got.
+    pub hides: Vec<(String, bool)>,
+    /// Answers to `create_folder`, in order; `Ok` when none is left. The `apply` delay counts for
+    /// it too.
+    pub create_answers: VecDeque<Result<()>>,
+    /// Every `create_folder` that the server got.
+    pub creates: Vec<(Option<String>, String)>,
+    /// Answers to `rename_folder`, in order; a rename when none is left. `Ok(false)`: it began and
+    /// was cut off. The `apply` delay counts for it too.
+    pub rename_answers: VecDeque<Result<bool>>,
+    /// Every `rename_folder` that the server got.
+    pub folder_renames: Vec<(String, String)>,
+    /// Answers to `move_folder`, in order; `Ok` when none is left. The `apply` delay, the
+    /// `answer_delay` and `lose_next_answer` count for it too.
+    pub move_answers: VecDeque<Result<()>>,
+    /// Every `move_folder` that the server got.
+    pub folder_moves: Vec<(String, Option<String>)>,
+    /// As `move_answers`, for `trash_folder`.
+    pub trash_answers: VecDeque<Result<()>>,
+    /// The next refusal of `trash_folder` comes after the server took these Folders away.
+    pub cut_trash: Vec<String>,
+    /// Every `trash_folder` that the server got.
+    pub trashed: Vec<String>,
+    /// As `move_answers`, for `delete_folder`.
+    pub removal_answers: VecDeque<Result<()>>,
+    /// Every `delete_folder` that the server got.
+    pub removals: Vec<String>,
+    /// Runs once, before the server does a call of this name: the change of another device.
+    pub before: Option<Before>,
+    /// This many `folders` lists do not have the made Folders yet.
+    pub late_lists: usize,
     /// The next `apply` acts, then answers `Offline` (the answer was lost).
     pub lose_next_answer: bool,
     /// Answers to `sync` for one cursor, before `pages`.
@@ -83,6 +164,12 @@ pub struct Script {
     pub folders: Vec<RemoteFolder>,
     /// Answers to `sync`, in order. When none is left: no changes, the same cursor.
     pub pages: VecDeque<Result<Changes>>,
+    /// The next `sync` answers with its moves and the Messages for which this is true, as the
+    /// server has them when it answers.
+    pub sync_now: Option<fn(&Remote) -> bool>,
+    /// Else a sync answers with what happened at the server since its cursor, and a recheck with
+    /// the Messages as they are.
+    pub history: Option<History>,
     /// While set, every call fails with this error (offline, sign-in expired).
     pub down: Option<Error>,
     /// `sync` waits this long before it answers (a slow server).
@@ -134,6 +221,8 @@ pub struct Script {
     pub older_pages: VecDeque<Result<Changes>>,
     pub older_cursors: Vec<Option<SyncCursor>>,
     pub search_page: Vec<RemoteSummary>,
+    /// The way back of the answer to a search.
+    pub search_delay: Option<Duration>,
     /// The query of each `search` call, in order.
     pub searches: Vec<Query>,
     pub search_headers: Vec<String>,
@@ -145,10 +234,18 @@ pub struct Script {
     pub push_many: bool,
     /// The push is one stream for the account (`PushKind::EventSource`).
     pub push_stream: bool,
+    /// The gate of the account: a folder page passes it before its request, and the watch after
+    /// each change, as the commands of an IMAP account do.
+    pub gate: Option<Arc<hyperbox_net::Gate>>,
     /// The Folders of each `watch` call, in order.
     pub watched: Vec<Vec<String>>,
     /// How many times a person asked to refresh (`refresh`).
     pub refreshes: usize,
+    /// The Folder and `unread_only` of each `folder_ids` call.
+    pub lists: Vec<(String, bool)>,
+    /// `folder_ids` fails with these errors first, in order.
+    pub list_errors: VecDeque<Error>,
+    pub list_delay: Option<Duration>,
     pub rechecks: Vec<Vec<String>>,
     pub rechecked_changes: Vec<Change>,
     /// `recheck_members` fails with these errors first, in order.
@@ -192,6 +289,7 @@ impl Fake {
     /// Changes on the server, without a sync answer.
     pub fn seed(&self, changes: &[Change]) {
         let mut s = self.script();
+        s.note_history();
         for change in changes {
             match change {
                 Change::New(m) => {
@@ -283,21 +381,7 @@ impl Fake {
 
     /// A full sync answer: every Message on the server as new.
     pub fn full_page(&self, cursor: &str) {
-        let changes = self
-            .script()
-            .server
-            .iter()
-            .map(|(id, m)| {
-                Change::New(RemoteMessage {
-                    remote_id: id.clone(),
-                    provider_thread: m.thread.clone(),
-                    folders: m.folders.clone(),
-                    flags: m.flags,
-                    received: None,
-                    raw: m.raw.clone(),
-                })
-            })
-            .collect();
+        let changes = self.script().messages(|_| true);
         self.page(changes, cursor, false);
     }
 
@@ -364,9 +448,19 @@ impl Fake {
         Ok(applied)
     }
 
+    async fn pass_gate(&self) {
+        let gate = self.script().gate.clone();
+        if let Some(gate) = gate {
+            gate.pass().await;
+        }
+    }
+
     fn call(&self, name: &'static str) -> Result<MutexGuard<'_, Script>> {
         let mut s = self.script();
         s.calls.push((name, Instant::now()));
+        if let Some(before) = s.before.take_if(|before| before.call == name) {
+            (before.change)(&mut s);
+        }
         match &s.down {
             Some(e) => Err(e.clone()),
             None => Ok(s),
@@ -375,30 +469,98 @@ impl Fake {
 }
 
 impl Script {
+    /// The Messages of the server for which `wanted` is true, as new.
+    fn messages(&self, wanted: impl Fn(&Remote) -> bool) -> Vec<Change> {
+        let server = self.server.iter().filter(|(_, m)| wanted(m));
+        server.map(|(id, m)| m.as_new(id)).collect()
+    }
+
     /// The renames so far as changes (old id deleted, new id new), as an IMAP server reports a
     /// move in its next sync.
     fn rename_changes(&mut self) -> Vec<Change> {
-        std::mem::take(&mut self.renames)
+        let renames = std::mem::take(&mut self.renames);
+        self.as_changes(renames)
+    }
+
+    /// The renames since this cursor, and the next cursor.
+    fn renames_since(&mut self, since: Option<&SyncCursor>) -> (Vec<Change>, SyncCursor) {
+        let again = self.told.take().filter(|told| told.since.as_ref() == since);
+        let mut renames = again.map(|told| told.renames).unwrap_or_default();
+        renames.append(&mut self.renames);
+        let Some((_, last)) = renames.last() else {
+            return (
+                Vec::new(),
+                since.cloned().unwrap_or(SyncCursor("empty".into())),
+            );
+        };
+        let next = SyncCursor(format!("after {last}"));
+        self.told = Some(Told {
+            since: since.cloned(),
+            renames: renames.clone(),
+        });
+        (self.as_changes(renames), next)
+    }
+
+    fn as_changes(&self, renames: Vec<(String, String)>) -> Vec<Change> {
+        renames
             .into_iter()
             .flat_map(|(old, new)| {
-                let moved = self.server.get(&new).cloned().map(|m| {
-                    Change::New(RemoteMessage {
-                        remote_id: new,
-                        provider_thread: m.thread,
-                        folders: m.folders,
-                        flags: m.flags,
-                        received: None,
-                        raw: m.raw,
-                    })
-                });
+                let moved = self.server.get(&new).map(|m| m.as_new(&new));
                 [Some(Change::Deleted { remote_id: old }), moved]
             })
             .flatten()
             .collect()
     }
 
+    fn trash(&mut self, folder: &str) -> Result<Option<RemoteFolder>> {
+        new_folder::deletable(&self.folders, folder)?;
+        if self.labels {
+            let all = self.folders.clone();
+            self.folders
+                .retain(|f| !new_folder::is_inside(&all, &f.remote_id, folder));
+            return Ok(None);
+        }
+        let trash = self
+            .folders
+            .iter()
+            .find(|f| f.role == Some(FolderRole::Trash));
+        let trash = trash.expect("the fake has a Trash").remote_id.clone();
+        let near = |f: &&RemoteFolder| f.parent.as_ref() == Some(&trash) && f.remote_id != folder;
+        let names: Vec<String> = (self.folders.iter().filter(near))
+            .map(|f| f.name.clone())
+            .collect();
+        let found = self.folders.iter_mut().find(|f| f.remote_id == folder);
+        let found = found.expect("`deletable` found it");
+        if names.contains(&found.name) {
+            found.name.push_str(" 2");
+        }
+        found.parent = Some(trash);
+        Ok(Some(found.clone()))
+    }
+
+    fn remove_folder(&mut self, folder: &str) -> Result<()> {
+        if self.folders.iter().all(|f| f.remote_id != folder) {
+            return Ok(());
+        }
+        new_folder::deletable(&self.folders, folder)?;
+        let child = |f: &RemoteFolder| f.parent.as_deref() == Some(folder);
+        let holds = |m: &Remote| m.folders.iter().any(|f| f == folder);
+        if self.folders.iter().any(child) || self.server.values().any(holds) {
+            return Err(new_folder::not_empty());
+        }
+        self.folders.retain(|f| f.remote_id != folder);
+        Ok(())
+    }
+
+    fn note_history(&mut self) {
+        if let Some(history) = &mut self.history {
+            history.note(&self.server);
+        }
+    }
+
     /// Does the action on the server Message, as an IMAP or Gmail server would.
     pub fn act(&mut self, action: &Action) -> Result<Applied> {
+        self.note_history();
         let id = match action {
             Action::SetFlags { remote_id, .. }
             | Action::Move { remote_id, .. }
@@ -438,7 +600,14 @@ impl Script {
                     .folders
                     .iter()
                     .find(|f| f.role == Some(FolderRole::Trash));
-                m.folders = trash.map(|f| f.remote_id.clone()).into_iter().collect();
+                let trash = trash.map(|f| f.remote_id.clone());
+                if self.trash_keeps_labels {
+                    m.folders
+                        .retain(|f| f != "INBOX" && Some(f) != trash.as_ref());
+                } else {
+                    m.folders.clear();
+                }
+                m.folders.extend(trash);
             }
             Action::Delete { .. } => unreachable!("answered above"),
         }
@@ -462,24 +631,32 @@ impl Script {
         })
     }
 
-    /// `Action::Delete`: only what is in the trash or in Spam now.
+    fn is_bin(&self, folder: &str) -> bool {
+        self.folders.iter().any(|known| {
+            known.remote_id == folder
+                && matches!(known.role, Some(FolderRole::Trash | FolderRole::Spam))
+        })
+    }
+
+    fn is_deleted(&self, m: &Remote) -> bool {
+        m.folders.iter().any(|f| self.is_bin(f))
+    }
+
+    /// `Action::Delete`: only what is in the trash, in Spam or in one Folder inside the trash now.
     fn delete(&mut self, id: &str) -> Applied {
-        let bin = |f: &String| {
-            self.folders.iter().any(|known| {
-                known.remote_id == *f
-                    && matches!(known.role, Some(FolderRole::Trash | FolderRole::Spam))
-            })
-        };
         let Some(mut m) = self.server.get(id).cloned() else {
             return match self.ids {
                 Ids::Copyuid | Ids::Unknown => Applied::Unknown,
                 Ids::Stable | Ids::Silent => Applied::Gone,
             };
         };
-        if !m.folders.iter().any(bin) {
+        let bins = Bins::of(&self.folders);
+        let leaves = bins.leaves(m.folders.iter().map(String::as_str));
+        if leaves.is_empty() {
             return Applied::Unchanged;
         }
-        m.folders.retain(|f| !bin(f));
+        let leaves: Vec<String> = leaves.into_iter().map(str::to_owned).collect();
+        m.folders.retain(|f| !leaves.contains(f));
         if self.labels || m.folders.is_empty() {
             self.server.remove(id);
             return Applied::Gone;
@@ -496,6 +673,8 @@ impl MailSource for Fake {
             object_ids: matches!(s.ids, Ids::Stable | Ids::Silent),
             delta: if s.full_diff {
                 DeltaKind::FullDiff
+            } else if s.imap {
+                DeltaKind::Qresync
             } else {
                 DeltaKind::History
             },
@@ -509,18 +688,174 @@ impl MailSource for Fake {
             server_search: true,
             draft_mirror: !s.no_draft_mirror,
             body_on_demand: true,
+            hide_folder: true,
+            create_folder: true,
         });
         Box::pin(std::future::ready(r))
     }
 
     fn folders(&self) -> BoxFuture<'_, Result<Vec<RemoteFolder>>> {
-        let r = self
-            .call("folders")
-            .map(|s| (s.folders.clone(), s.panic_on_folders));
+        let r = self.call("folders").map(|mut s| {
+            let mut folders = s.folders.clone();
+            if s.late_lists > 0 {
+                s.late_lists -= 1;
+                folders.retain(|f| !f.remote_id.starts_with("made:"));
+            }
+            (folders, s.panic_on_folders, s.folders_delay)
+        });
         Box::pin(async move {
-            let (folders, panic) = r?;
+            let (folders, panic, delay) = r?;
             assert!(!panic, "the fake source fails on purpose");
+            if let Some(d) = delay {
+                tokio::time::sleep(d).await;
+            }
             Ok(folders)
+        })
+    }
+
+    fn set_hidden<'a>(&'a self, folder: &'a str, hidden: bool) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let delay = self.call("set_hidden")?.apply_delay;
+            if let Some(d) = delay {
+                tokio::time::sleep(d).await;
+            }
+            let (lost, delay) = {
+                let mut s = self.script();
+                s.hides.push((folder.to_owned(), hidden));
+                s.hide_answers.pop_front().unwrap_or(Ok(()))?;
+                let cut = s.cut_hide.take();
+                let changed = cut.clone().unwrap_or_else(|| vec![folder.to_owned()]);
+                let mut found = false;
+                for f in &mut s.folders {
+                    if changed.contains(&f.remote_id) {
+                        f.hidden = hidden;
+                        found = true;
+                    }
+                }
+                if !found && cut.is_none() {
+                    return Err(Error::NotFound("unknown folder".into()));
+                }
+                let lost = std::mem::take(&mut s.lose_next_answer);
+                (lost || cut.is_some(), s.answer_delay)
+            };
+            if let Some(d) = delay {
+                tokio::time::sleep(d).await;
+            }
+            if lost {
+                return Err(Error::Offline("connection lost".into()));
+            }
+            Ok(())
+        })
+    }
+
+    fn create_folder<'a>(
+        &'a self,
+        parent: Option<&'a str>,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<RemoteFolder>> {
+        Box::pin(async move {
+            let delay = self.call("create_folder")?.apply_delay;
+            if let Some(d) = delay {
+                tokio::time::sleep(d).await;
+            }
+            let mut s = self.script();
+            s.creates.push((parent.map(str::to_owned), name.to_owned()));
+            s.create_answers.pop_front().unwrap_or(Ok(()))?;
+            let made = RemoteFolder {
+                parent: parent.map(str::to_owned),
+                ..folder(&format!("made:{}", s.creates.len()), name, None)
+            };
+            s.folders.push(made.clone());
+            Ok(made)
+        })
+    }
+
+    fn rename_folder<'a>(
+        &'a self,
+        folder: &'a str,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<RemoteFolder>> {
+        Box::pin(async move {
+            let delay = self.call("rename_folder")?.apply_delay;
+            if let Some(d) = delay {
+                tokio::time::sleep(d).await;
+            }
+            let mut s = self.script();
+            s.folder_renames.push((folder.to_owned(), name.to_owned()));
+            let done = s.rename_answers.pop_front().unwrap_or(Ok(true))?;
+            let found = s.folders.iter_mut().find(|f| f.remote_id == folder);
+            let found = found.ok_or_else(|| Error::NotFound("unknown folder".into()))?;
+            if done {
+                found.name = name.to_owned();
+            }
+            Ok(found.clone())
+        })
+    }
+
+    fn move_folder<'a>(
+        &'a self,
+        folder: &'a str,
+        parent: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<RemoteFolder>> {
+        Box::pin(async move {
+            let delay = self.call("move_folder")?.apply_delay;
+            if let Some(d) = delay {
+                tokio::time::sleep(d).await;
+            }
+            let (moved, lost, delay) = {
+                let mut s = self.script();
+                let place = parent.map(str::to_owned);
+                s.folder_moves.push((folder.to_owned(), place.clone()));
+                s.move_answers.pop_front().unwrap_or(Ok(()))?;
+                new_folder::movable(&s.folders, folder, parent)?;
+                let found = s.folders.iter_mut().find(|f| f.remote_id == folder);
+                let found = found.expect("`movable` found it");
+                found.parent = place;
+                let moved = found.clone();
+                (
+                    moved,
+                    std::mem::take(&mut s.lose_next_answer),
+                    s.answer_delay,
+                )
+            };
+            if let Some(d) = delay {
+                tokio::time::sleep(d).await;
+            }
+            if lost {
+                return Err(Error::Offline("connection lost".into()));
+            }
+            Ok(moved)
+        })
+    }
+
+    fn trash_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<Option<RemoteFolder>>> {
+        Box::pin(async move {
+            let delay = self.call("trash_folder")?.apply_delay;
+            if let Some(d) = delay {
+                tokio::time::sleep(d).await;
+            }
+            let (trashed, lost, delay) = {
+                let mut s = self.script();
+                s.trashed.push(folder.to_owned());
+                if let Some(Err(refusal)) = s.trash_answers.pop_front() {
+                    let cut = std::mem::take(&mut s.cut_trash);
+                    s.folders.retain(|f| !cut.contains(&f.remote_id));
+                    return Err(refusal);
+                }
+                let trashed = s.trash(folder)?;
+                (
+                    trashed,
+                    std::mem::take(&mut s.lose_next_answer),
+                    s.answer_delay,
+                )
+            };
+            if let Some(d) = delay {
+                tokio::time::sleep(d).await;
+            }
+            if lost {
+                return Err(Error::Offline("connection lost".into()));
+            }
+            Ok(trashed)
         })
     }
 
@@ -532,7 +867,7 @@ impl MailSource for Fake {
         stored: &'a dyn hyperbox_core::contract::source::StoredMessages,
     ) -> BoxFuture<'a, Result<SearchPage>> {
         Box::pin(async move {
-            let (mut messages, more) = {
+            let (mut messages, more, delay) = {
                 let mut script = self.call("search")?;
                 script.searches.push(query.clone());
                 (
@@ -543,8 +878,12 @@ impl MailSource for Fake {
                         .cloned()
                         .collect::<Vec<_>>(),
                     script.search_page.len() > limit,
+                    script.search_delay,
                 )
             };
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
             let remote_ids = messages
                 .iter()
                 .map(|m| m.remote_id.clone())
@@ -573,16 +912,56 @@ impl MailSource for Fake {
             if let Some(d) = delay {
                 tokio::time::sleep(d).await;
             }
+            let way = {
+                let mut s = self.script();
+                let history = s.history.as_mut().map(|h| (h.way(), h.way()));
+                history.filter(|_| s.sync_now.is_none())
+            };
+            if let Some((there, back)) = way {
+                tokio::time::sleep(there).await;
+                let answer = {
+                    let mut s = self.call("sync")?;
+                    let s = &mut *s;
+                    let history = s.history.as_mut().expect("a history");
+                    history.answer(&s.server, since)
+                };
+                tokio::time::sleep(back).await;
+                return answer;
+            }
             let mut s = self.call("sync")?;
             s.sync_cursors.push(since.cloned());
             if let Some(i) = s.by_cursor.iter().position(|(c, _)| Some(c) == since) {
                 return Ok(s.by_cursor.remove(i).1);
             }
+            if let Some(wanted) = s.sync_now.take() {
+                let (moved, cursor) = s.renames_since(since);
+                let messages = s.messages(wanted).into_iter();
+                let others = messages.filter(|m| !moved.contains(m));
+                return Ok(Changes {
+                    changes: moved.iter().cloned().chain(others).collect(),
+                    cursor,
+                    more: false,
+                    unopened: Vec::new(),
+                });
+            }
+            if let Some((from, page)) = &s.paged
+                && from.as_ref() == since
+            {
+                return Ok(page.clone());
+            }
+            let page = s.pages.pop_front();
+            s.paged = match &page {
+                Some(Ok(page)) if Some(&page.cursor) != since => {
+                    Some((since.cloned(), page.clone()))
+                }
+                _ => None,
+            };
             // With no scripted answer, the server reports its moves (and nothing else).
-            s.pages.pop_front().unwrap_or_else(|| {
+            page.unwrap_or_else(|| {
+                let (changes, cursor) = s.renames_since(since);
                 Ok(Changes {
-                    changes: s.rename_changes(),
-                    cursor: since.cloned().unwrap_or(SyncCursor("empty".into())),
+                    changes,
+                    cursor,
                     more: false,
                     unopened: Vec::new(),
                 })
@@ -695,11 +1074,27 @@ impl MailSource for Fake {
 
     fn recheck_members<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, Result<Vec<Change>>> {
         Box::pin(async move {
-            let delay = {
+            let (delay, way) = {
                 let mut s = self.script();
                 s.rechecks.push(ids.to_vec());
-                s.recheck_delay
+                let way = s.history.as_mut().map(|h| (h.way(), h.way()));
+                (s.recheck_delay, way)
             };
+            if let Some((there, back)) = way {
+                tokio::time::sleep(there).await;
+                let now = |s: &Script| {
+                    let now = |id: &String| match s.server.get(id) {
+                        Some(m) => m.as_new(id),
+                        None => Change::Deleted {
+                            remote_id: id.clone(),
+                        },
+                    };
+                    ids.iter().map(now).collect()
+                };
+                let answer = self.call("recheck").map(|s| now(&s));
+                tokio::time::sleep(back).await;
+                return answer;
+            }
             if let Some(delay) = delay {
                 tokio::time::sleep(delay).await;
             }
@@ -743,6 +1138,7 @@ impl MailSource for Fake {
                 })
                 .await;
                 changed(folder);
+                self.pass_gate().await;
             }
         })
     }
@@ -755,15 +1151,76 @@ impl MailSource for Fake {
         &'a self,
         folder: &'a str,
         from: Option<&'a SyncCursor>,
-        _limit: usize,
+        limit: usize,
     ) -> BoxFuture<'a, Result<Changes>> {
         Box::pin(async move {
+            self.pass_gate().await;
             let mut script = self.call("folder_page")?;
             script.folder_reads.push((folder.to_owned(), from.cloned()));
-            script
-                .folder_pages
-                .pop_front()
-                .expect("unexpected folder request")
+            if let Some(page) = script.folder_pages.pop_front() {
+                return page;
+            }
+            let at: usize = from.map_or(0, |c| c.0.parse().expect("a cursor of this fake"));
+            let mail: Vec<(&String, &Remote)> = (script.server.iter())
+                .filter(|(_, m)| m.folders.iter().any(|f| f == folder))
+                .collect();
+            let page = mail.iter().skip(at).take(limit).map(|(id, m)| m.as_new(id));
+            Ok(Changes {
+                changes: page.collect(),
+                cursor: SyncCursor((at + limit).to_string()),
+                more: at + limit < mail.len(),
+                unopened: Vec::new(),
+            })
+        })
+    }
+
+    fn delete_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let delay = self.call("delete_folder")?.apply_delay;
+            if let Some(d) = delay {
+                tokio::time::sleep(d).await;
+            }
+            let mut s = self.script();
+            s.removals.push(folder.to_owned());
+            s.removal_answers.pop_front().unwrap_or(Ok(()))?;
+            s.remove_folder(folder)?;
+            if std::mem::take(&mut s.lose_next_answer) {
+                return Err(Error::Offline("connection lost".into()));
+            }
+            Ok(())
+        })
+    }
+
+    fn folder_ids<'a>(
+        &'a self,
+        folder: &'a str,
+        unread_only: bool,
+    ) -> BoxFuture<'a, Result<Vec<String>>> {
+        Box::pin(async move {
+            let (listed, delay) = {
+                let mut s = self.call("folder_ids")?;
+                s.lists.push((folder.to_owned(), unread_only));
+                if let Some(error) = s.list_errors.pop_front() {
+                    return Err(error);
+                }
+                let hidden =
+                    |m: &Remote| s.trash_keeps_labels && !s.is_bin(folder) && s.is_deleted(m);
+                let stars = s
+                    .folders
+                    .iter()
+                    .any(|f| f.remote_id == folder && f.role == Some(FolderRole::Starred));
+                let mail = s.server.iter().filter(|(_, m)| {
+                    let on = m.folders.iter().any(|f| f == folder) || (stars && m.flags.starred);
+                    let there = on && !hidden(m);
+                    there && !(unread_only && m.flags.seen)
+                });
+                let ids = mail.map(|(id, _)| id.clone()).collect();
+                (ids, s.list_delay)
+            };
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+            Ok(listed)
         })
     }
 

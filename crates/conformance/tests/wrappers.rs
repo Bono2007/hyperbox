@@ -31,7 +31,7 @@ fn a_wrapper_passes_groups_on() {
     let wrappers: Vec<_> = found.iter().filter(wraps).collect();
     let mut names: Vec<&str> = wrappers.iter().map(|(name, _)| name.as_str()).collect();
     names.sort_unstable();
-    assert_eq!(names, ["Appends", "Held", "Staged"]);
+    assert_eq!(names, ["Appends", "Held", "Staged", "Watched"]);
     for (name, block) in wrappers {
         assert!(
             block.contains(".apply_all(actions, priority)"),

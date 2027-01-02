@@ -148,7 +148,7 @@ Item {
         check(fired.join() === Object.keys(want).join(), "each action emits its signal, got " + fired.join())
         // Compact: icon buttons named by the action; Clear selection keeps its text.
         const compact = make(`SelectionBar { count: 12; compact: true; markLabel: "Mark as unread" }`)
-        const icons = ["Archive", "Move to folder", "Mark as unread", "Delete"]
+        const icons = ["Archive", "Move to folder…", "Mark as unread", "Delete"]
         for (const name of icons) {
             const b = find(compact, c => c.kbd !== undefined && c.text === name)
             check(b instanceof IconButton && b.size === "sm", `compact "${name}" is a small icon button`)

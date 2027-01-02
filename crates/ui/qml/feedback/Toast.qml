@@ -43,9 +43,11 @@ T.Popup {
 
     // How long a countdown runs, in ms: the undo send time, which Settings can change.
     property int countdownTime: Theme.timing.durationUndoSend
+    // How long a confirmation stays, in ms.
+    property int messageTime: Theme.timing.durationToastLife
     // How long the toast stays, in ms.
     property int lifetime: error ? Theme.timing.durationToastErrorLife
-        : countdown ? countdownTime : Theme.timing.durationToastLife
+        : countdown ? countdownTime : messageTime
     // The share of the lifetime left, 1 → 0.
     property real remaining: 1
     readonly property int secondsLeft: Math.ceil(remaining * lifetime / 1000)
@@ -184,15 +186,21 @@ T.Popup {
     }
     onTimedChanged: timed && visible ? life.restart() : life.stop()
 
-    // The error tone's own layout: two lines at most, its parts at the top.
-    readonly property bool wraps: error && !errorLine
+    // The widest card beside the edges of its parent. A send's pill has no limit.
+    readonly property real room: parent && !inverse && !errorLine ? parent.width - 2 * Theme.space2 : Infinity
+    // The error tone's own layout: two lines at most, its parts at the top. Another message has it
+    // where one line does not fit (a narrow window).
+    readonly property bool closable: error && !errorLine
+    readonly property bool wraps: closable || card.oneLine > room
 
     // The whole card is the content item, so one animator moves and fades it on the render thread.
     contentItem: T.Control {
         id: card
 
+        // The width with the message on one line: the parts of the row do not change with `wraps`.
+        readonly property real oneLine: implicitContentWidth + leftPadding + rightPadding
         // .hb-toast--error: max-width 560px; the text wraps inside it.
-        implicitWidth: Math.min(control.wraps ? 560 : Infinity, Math.round(Math.max(implicitBackgroundWidth + leftInset + rightInset, implicitContentWidth + leftPadding + rightPadding)))
+        implicitWidth: Math.min(control.wraps ? 560 : Infinity, control.room, Math.round(Math.max(implicitBackgroundWidth + leftInset + rightInset, implicitContentWidth + leftPadding + rightPadding)))
         implicitHeight: Math.round(Math.max(implicitBackgroundHeight + topInset + bottomInset, implicitContentHeight + topPadding + bottomPadding))
         // .hb-toast: height 40px, padding 0 10px 0 14px, gap 12px. An error: padding 8px 10px 8px 14px,
         // its parts at the top.
@@ -321,7 +329,7 @@ T.Popup {
                 // .hb-toast__close: margin-left −6px.
                 IconButton {
                     id: dismissButton
-                    visible: control.wraps || control.inverse
+                    visible: control.closable || control.inverse
                     Layout.alignment: control.wraps ? Qt.AlignTop : Qt.AlignVCenter
                     Layout.leftMargin: -6
                     size: "sm"

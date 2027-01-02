@@ -44,6 +44,7 @@ pub const ICLOUD: Profile = Profile {
         credential: CredentialRef::SameAsMail,
     }),
     authserv_id: None,
+    label_root: None,
     help: Help {
         app_password: Some("https://support.apple.com/en-us/102654"),
         settings: Some("https://support.apple.com/en-us/102525"),

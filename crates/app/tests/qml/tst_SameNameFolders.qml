@@ -216,11 +216,16 @@ Item {
                 test.change("Gmail/Label_3", null)
             } },
             { what: "the open folder is gone", until: () => !test.folder(test.receipts), then: () => {
-                check(shell.folderId === test.receipts && shell.folder === "2027", "it keeps its last row, got " + shell.folder)
-                // The folder is back with another id: the test gives it the id of a folder with mail.
-                test.change("Gmail/Label_2", Object.assign({ remoteId: "Label_3" }, test.as("2027")))
+                check(shell.mailbox === "inbox" && !shell.folder && shell.scope === test.gmail.id, "the Inbox of its account opens, got " + shell.mailbox + shell.folder)
+                test.change("Gmail/Label_3", {})
             } },
-            { what: "the folder is back", until: () => test.settled(test.legal) && test.row(test.moved) !== null, then: () => {
+            { what: "the folder is back", until: () => test.folder(test.receipts) !== null, then: () => test.click(test.folder(test.receipts)) },
+            // The server gives the open folder another id: the test gives it the id of a folder with mail.
+            { what: "it is open again", until: () => test.settled(test.receipts), then: () => {
+                test.changes = Object.assign({}, test.changes, { "Gmail/Label_3": null,
+                    "Gmail/Label_2": Object.assign({ remoteId: "Label_3" }, test.as("2027")) })
+            } },
+            { what: "the folder has another id", until: () => test.settled(test.legal) && test.row(test.moved) !== null, then: () => {
                 check(test.folder(test.legal).current, "it is selected")
                 shell.toast.dismiss()
             } },

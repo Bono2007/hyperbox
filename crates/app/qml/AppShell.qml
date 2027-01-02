@@ -134,6 +134,7 @@ AppFrame {
     readonly property alias readerPane: pane
     readonly property alias outboxReader: outboxReader
     readonly property alias banner: offline
+    readonly property alias closedFolderNote: closedFolder
     readonly property alias pickPane: addedPane
     readonly property alias sidebarOverlay: overlay
     // For tst_Sidebar.qml: the marks of notifications.md C2, by markKey().
@@ -143,7 +144,7 @@ AppFrame {
     // The thread of the current row. From the row itself, not from currentIndex: when the
     // current row leaves the list (archive, trash, a change from another device), the list makes
     // the next row current at the same index, and only the current item tells.
-    readonly property real currentThread: draftsView ? draftReaderThread : !restoringMailbox && list.listView.currentItem ? (list.listView.currentItem.model.threadId ?? -1) : -1
+    readonly property real currentThread: draftsView ? draftReaderThread : kept.thread >= 0 ? kept.thread : !restoringMailbox && list.listView.currentItem ? (list.listView.currentItem.model.threadId ?? -1) : -1
     // The thread the reader shows. While the current thread loads, the reader shows nothing,
     // never a thread that is no longer current (triage.md T1).
     readonly property real threadShown: reader.shown
@@ -222,7 +223,7 @@ AppFrame {
     readonly property alias problem: status.problem
     readonly property alias fixStatus: status.fixStatus
     readonly property bool listEmpty: draftsView ? draftRows.count === 0 : outboxView ? outboxRows.count === 0 : inbox.threadCount === 0
-    readonly property bool firstLoad: listEmpty && !inbox.searching && inbox.folderLoading && !problem && !inbox.folderError
+    readonly property bool firstLoad: listEmpty && !inbox.searching && inbox.folderLoading && !problem && !inbox.folderError && !folderEmptying.here
     // In a first load the reader says mail is on its way (artboard ImapFirstSync). With no
     // thread at all it stays empty (artboards InboxClear, SearchEmpty).
     readonly property bool showPick: !showAdded && firstLoad
@@ -281,7 +282,7 @@ AppFrame {
         id: inbox
         codes: root.signInCodes
         // The first rows arrive after the first sync: open the newest Thread.
-        onThreadCountChanged: if (!root.draftsView && !root.restoringMailbox && root.pendingThread < 0 && !searching && !root.searchReturn && list.currentIndex < 0 && threadCount > 0 && root.addedAccount === "" && root.viewing === null) list.currentIndex = 0
+        onThreadCountChanged: if (!root.draftsView && !root.restoringMailbox && root.pendingThread < 0 && !searching && !root.searchReturn && list.currentIndex < 0 && kept.thread < 0 && threadCount > 0 && root.addedAccount === "" && root.viewing === null) list.currentIndex = 0
     }
 
     ThreadReader {
@@ -420,10 +421,12 @@ AppFrame {
     // drafts how many checked ones stay (`kept`).
     property var removal: null
     function removeTogether(rows, kind, detail = {}) {
-        // A second action while rows still leave: the first ends at once, so neither is lost.
+        // A second action while rows still leave: the first ends at once, so neither is lost, and
+        // the rows that it took away are gone for the second.
         if (removal) {
+            const left = new Set(list.leavingRows)
             endRemoval()
-            rows = rows.filter(r => checks.rowOf(r.id) >= 0)
+            rows = rows.filter(r => !left.has(r.id))
             if (rows.length === 0) return
         }
         const ids = rows.filter(r => kind !== "move" || r.leaves).map(r => r.id)
@@ -432,14 +435,26 @@ AppFrame {
             inbox.clearChecked()
             return
         }
-        const at = ids.map(id => checks.rowOf(id)).filter(i => i >= 0)
+        // Thousands of rows can leave: one look at each row of the list, never one search for each.
+        const leaving = new Set(ids), count = list.listView.count
         const idAt = i => kind === "drafts" ? draftRows.get(i).entryKey : inbox.threadId(i)
-        let next = kind !== "drafts" && !paged && paneOpen && inbox.rowOf(heldThread) >= 0 && !ids.includes(heldThread) ? heldThread : null
-        for (let i = Math.max(...at) + 1; i < list.listView.count && next === null; i++)
-            if (!ids.includes(idAt(i))) next = idAt(i)
-        for (let i = Math.min(...at) - 1; i >= 0 && next === null; i--)
-            if (!ids.includes(idAt(i))) next = idAt(i)
+        let next = kind !== "drafts" && !paged && paneOpen && inbox.rowOf(heldThread) >= 0 && !leaving.has(heldThread) ? heldThread : null
+        let first = -1, before = null, after = null
+        for (let i = 0; i < count; i++) {
+            const id = idAt(i)
+            if (leaving.has(id)) {
+                if (first < 0) first = i
+                after = null
+            } else if (first < 0) before = id
+            else if (after === null) after = id
+        }
+        next = next ?? after ?? before
         removal = Object.assign({ rows, kind, next }, detail)
+        // None of them is in the list any more: nothing to show.
+        if (first < 0) {
+            finishRemoval()
+            return
+        }
         list.leavingRows = ids
         fadeRows.restart()
     }
@@ -465,37 +480,48 @@ AppFrame {
         }
         if (r.kind === "move") inbox.moveThreads(JSON.stringify(r.rows), r.name)
         else if (r.kind === "forever") inbox.deleteForever(JSON.stringify(r.rows))
-        for (const row of r.rows) {
-            if (r.kind === "archive") inbox.archive(row.id)
-            else if (r.kind === "delete") inbox.trash(row.id)
-        }
+        else if (r.kind === "archive") inbox.archiveThreads(JSON.stringify(r.rows.map(row => row.id)))
+        else inbox.trashThreads(JSON.stringify(r.rows.map(row => row.id)))
         list.leavingRows = []
         inbox.clearChecked()
         if (r.next !== null) list.currentIndex = inbox.rowOf(r.next)
-        if (r.kind === "archive" || r.kind === "delete") {
-            const ids = r.rows.map(row => row.id)
-            if (r.kind === "archive") offerUnarchive(ids)
-            else offerUndoTrash(ids)
-        } else if (r.kind === "forever") showDeletedForever(r.rows.map(row => row.id))
+        if (r.kind === "forever") showDeletedForever(r.rows.map(row => row.id))
     }
     function threadCount(n) { return n === 1 ? qsTr("1 thread") : qsTr("%1 threads").arg(n.toLocaleString(Format.locale, "f", 0)) }
-    // After an archive (E, the row's button, a row swipe, a selection): the toast offers Undo (Z).
-    // The engine unarchives, as for Undo of Send and archive, and the first thread opens again in
-    // the Inbox.
-    function offerUnarchive(ids) {
-        compose.showToast({ message: qsTr("Archived %1").arg(threadCount(ids.length)), icon: "check", action: qsTr("Undo"), kbd: Keymap.hint("app.undo"), undo: true }, () => {
-            for (const id of ids) MailService.unarchiveThread(id)
-            if (root.mailbox === "inbox" && root.folder === "" && !inbox.searching) root.unarchived = ids[0]
-        })
-    }
-    // The same after a move, one Undo for all its threads (`undo`, the action's number). `thread`,
-    // the first of them, opens again where it left the list, in every folder.
-    function offerUndoMove(message, undo, thread) {
+    // After an archive (E, the row's button, a row swipe, a selection), a delete or a move, from
+    // every path: one toast, and one Undo (Z) for all its threads (`undo`, the action's number).
+    // `thread`, the first of them, opens again: after a move where it left the list, in every
+    // folder, and else in the Inbox. `refused`: an error says why others did not change, and the
+    // toast waits for it.
+    function offerUndo(message, icon, undo, thread, refused, moved) {
         const from = place
-        compose.showToast({ message, icon: "check", action: qsTr("Undo"), kbd: Keymap.hint("app.undo"), undo: true }, () => {
+        const opens = () => moved ? root.place === from && inbox.rowOf(thread) < 0 : root.mailbox === "inbox" && root.folder === ""
+        const act = () => {
             MailService.undoAction(undo)
-            if (root.place === from && !inbox.searching && inbox.rowOf(thread) < 0) root.unarchived = thread
-        })
+            if (thread >= 0 && !inbox.searching && opens()) root.unarchived = thread
+        }
+        offered = { undo, act }
+        compose.showToast({ message, icon, action: qsTr("Undo"), kbd: Keymap.hint("app.undo"), undo: true, replaces: !refused }, act)
+    }
+    // The last Undo of a move, and its action.
+    property var offered: null
+    // The mail of these moves is gone for ever: nothing brings it back.
+    function dropUndo(undos) {
+        if (!offered || !undos.includes(offered.undo)) return
+        const act = offered.act
+        offered = null
+        if (compose.waitingToast?.action === act) compose.dropWaiting(compose)
+        if (compose.undoAction === act) compose.toast.close()
+    }
+    // The person emptied the folder on screen: no thread of it is open or checked any more.
+    function clearRows() {
+        endRemoval()
+        kept.release()
+        // First: a thread that was open before the checks must not come back.
+        list.currentIndex = -1
+        inbox.clearChecked()
+        actions.dismiss()
+        if (readerPaged) showPage(1)
     }
     // The same after a mark on more than one thread: they stay in the list, or come back with it.
     function offerUndoMark(mark, changed, undo) {
@@ -504,16 +530,9 @@ AppFrame {
             : mark === "star" ? qsTr("Starred %1").arg(n) : qsTr("Unstarred %1").arg(n)
         compose.showToast({ message, icon: "check", action: qsTr("Undo"), kbd: Keymap.hint("app.undo"), undo: true }, () => MailService.undoAction(undo))
     }
-    // The same after a delete, from every path: Undo puts each message back in its own folders.
-    function offerUndoTrash(ids) {
-        compose.showToast({ message: qsTr("Moved %1 to Trash").arg(threadCount(ids.length)), icon: "trash", action: qsTr("Undo"), kbd: Keymap.hint("app.undo"), undo: true }, () => {
-            for (const id of ids) MailService.undoTrash(id)
-            if (root.mailbox === "inbox" && root.folder === "" && !inbox.searching) root.unarchived = ids[0]
-        })
-    }
     // Nothing brings these back, so the toast has no Undo, and it takes the place of an older one.
     function showDeletedForever(ids) {
-        compose.showToast({ message: qsTr("Deleted %1 forever").arg(threadCount(ids.length)), icon: "trash" })
+        compose.showToast({ message: qsTr("Deleted %1 forever").arg(threadCount(ids.length)), icon: "trash", replaces: true })
     }
     function searchSender(address) {
         if (!address) return
@@ -588,21 +607,32 @@ AppFrame {
         parent: root
         shell: root
         stack: root.messageStack
+        onMoved: ids => { if (ids.includes(kept.thread)) kept.leave() }
     }
+    KeptThread {
+        id: kept
+        list: list
+        model: inbox
+        // One page at a time: the list has the cursor, not a thread that nobody sees.
+        readonly property bool covered: root.paged && root.page !== 2
+        onCoveredChanged: if (covered) leave()
+    }
+    function keepOpen(thread) { if (thread === currentThread) kept.keep(thread) }
     readonly property bool mailKeys: visible && mailContentActive && !overlay.visible && !actions.menusOpen && !globalMenusOpen
-        && !compose.sheet.visible && !compose.inlineEditing && !list.search.input.activeFocus
+        && !sidebar.typing && !compose.sheet.visible && !compose.inlineEditing && !list.search.input.activeFocus
         && !messageStack.senderOpen
     // The keys that act on a thread or move the list's cursor: not on the Mailboxes page of a narrow
     // window, where neither the list nor a thread shows. The jumps, search and compose work there.
-    readonly property bool listKeys: mailKeys && !(compact && page === 0)
+    readonly property bool listKeys: mailKeys && !(compact && page === 0) && !list.cleared
     KeyAction { action: "view.zoomIn"; enabled: root.listKeys && root.thread !== null; onActivated: pane.zoomTo(messageStack.stepZoom(1)) }
     KeyAction { action: "view.zoomOut"; enabled: root.listKeys && root.thread !== null; onActivated: pane.zoomTo(messageStack.stepZoom(-1)) }
     KeyAction { action: "view.zoomReset"; enabled: root.listKeys && root.thread !== null; onActivated: pane.zoomTo(1) }
-    KeyAction { action: "mail.archive"; enabled: root.listKeys && root.currentThread >= 0; onActivated: root.archive() }
-    KeyAction { action: "mail.delete"; enabled: root.listKeys && (root.currentThread >= 0 || root.draftRowAimed || (root.draftsView && root.selecting)); onActivated: root.trash() }
-    KeyAction { action: "mail.star"; enabled: root.listKeys && root.currentThread >= 0; onActivated: root.toggleStar() }
-    KeyAction { action: "mail.toggleRead"; enabled: root.listKeys && root.currentThread >= 0; onActivated: root.markUnread() }
-    KeyAction { action: "mail.move"; enabled: root.listKeys && root.currentThread >= 0; onActivated: actions.runCurrent("move") }
+    // With checked threads these act on the selection, also while no thread is open.
+    KeyAction { action: "mail.archive"; enabled: root.listKeys && actions.target >= 0; onActivated: root.archive() }
+    KeyAction { action: "mail.delete"; enabled: root.listKeys && (actions.target >= 0 || root.draftRowAimed || (root.draftsView && root.selecting)); onActivated: root.trash() }
+    KeyAction { action: "mail.star"; enabled: root.listKeys && actions.target >= 0; onActivated: root.toggleStar() }
+    KeyAction { action: "mail.toggleRead"; enabled: root.listKeys && actions.target >= 0; onActivated: root.markUnread() }
+    KeyAction { action: "mail.move"; enabled: root.listKeys && actions.target >= 0; onActivated: actions.runCurrent("move") }
     KeyAction { action: "mail.select"; enabled: root.listKeys && root.canSelect && list.currentIndex >= 0; onActivated: root.checks.toggleChecked(list.currentIndex) }
     KeyAction { action: "mail.selectDown"; enabled: root.listKeys && root.canSelect && list.currentIndex >= 0; onActivated: root.extendSelection(1) }
     KeyAction { action: "mail.selectUp"; enabled: root.listKeys && root.canSelect && list.currentIndex >= 0; onActivated: root.extendSelection(-1) }
@@ -652,21 +682,41 @@ AppFrame {
         target: MailService
         function onNotice(text) { compose.notify(text) }
         function onAccountsJsonChanged() { reader.refreshAccounts() }
+        function onFilingRefused(filing) { folderToasts.refused(JSON.parse(filing)) }
+        function onFolderRefused(json) {
+            const { account, folder, name, hidden, provider } = JSON.parse(json)
+            const row = root.nav.accounts.find(a => a.id === account)?.rows.find(row => row.id === folder) ?? { id: folder, label: name }
+            sidebarState.asked = { account, key: String(folder), hidden: !hidden }
+            folderToasts.hideRefused(account, row, hidden, provider)
+        }
         function onThreadsMarked(mark, changed, undo) { root.offerUndoMark(mark, changed, undo) }
         function onActionCompleted(text) { compose.showToast({message: text, icon: "check"}) }
     }
     Connections {
         target: inbox
         function onNotice(text) { compose.notify(text) }
-        function onThreadsMoved(changed, asked, name, undo, thread) {
+        function onThreadsLeft(action, changed, undo, thread, refused) {
+            const n = root.threadCount(changed)
+            root.offerUndo(action === "archive" ? qsTr("Archived %1").arg(n) : qsTr("Moved %1 to Trash").arg(n),
+                           action === "archive" ? "check" : "trash", undo, thread, refused, false)
+        }
+        function onThreadsFiled(json, changed, undo, thread, refused) {
+            const filing = JSON.parse(json)
+            if (filing.added) recentFolders.use(filing.account, filing.folder)
+            folderToasts.filed(filing, changed, undo, refused)
+        }
+        function onThreadsMoved(changed, asked, name, undo, thread, refused, folder, account) {
+            if (changed > 0 && folder >= 0) recentFolders.use(account, folder)
             if (changed === 0) {
                 compose.showToast({ message: qsTr("Already in %1").arg(name), icon: "check" })
                 return
             }
-            root.offerUndoMove(asked === 1 ? qsTr("Moved to %1").arg(name)
-                                           : qsTr("Moved %1 to %2").arg(root.threadCount(changed)).arg(name), undo, thread)
+            root.offerUndo(folderCreation.takeNew(folder) ? qsTr("Moved %1 to the new folder %2").arg(root.threadCount(changed)).arg(name)
+                           : asked === 1 ? qsTr("Moved to %1").arg(name) : qsTr("Moved %1 to %2").arg(root.threadCount(changed)).arg(name),
+                           "check", undo, thread, refused, true)
         }
     }
+    FolderToasts { id: folderToasts; shell: root; compose: root.compose }
     // Over the reader, 24 px above its bottom (.hb-toast; artboards Offline and ImapFirstSync).
     // The update offer is about the whole app, not the open thread: it centres in the window.
     SendToast {
@@ -707,6 +757,7 @@ AppFrame {
         place: root.draftsView ? "drafts" : root.mailbox === "inbox" && root.folder === "" && !inbox.searching ? "inbox" : "folder"
         markLabel: root.selection.unread ? qsTr("Mark as read") : qsTr("Mark as unread")
         starLabel: root.selection.starred ? qsTr("Unstar") : qsTr("Star")
+        blocked: wholeSelection.blocked
         moveBlocked: (root.selection.accounts?.length ?? 0) > 1 ? qsTr("Pick threads from one account to move them.") : ""
         forever: actions.checkedForever
         deleteBlocked: forever ? actions.offlineReason(root.accounts.filter(a => root.selection.accounts?.includes(a.id)).map(a => a.address)) : ""
@@ -775,7 +826,7 @@ AppFrame {
         onViewSentRequested: record => root.viewSent(record)
         // Open Outbox on a send's pill: the Outbox opens as its sidebar entry opens it.
         onOutboxRequested: {
-            root.go(root.scope, "outbox")
+            root.go(root.railScope, "outbox")
             root.showPage(1)
         }
     }
@@ -786,8 +837,11 @@ AppFrame {
     Binding { target: compose.sends; property: "reader"; value: reader }
     // What the list shows. A thread that comes back after the person left this place does not open.
     readonly property string place: [scope, mailbox, folderId, inbox.searching].join()
-    onPlaceChanged: unarchived = -1
-    // The thread that Undo of Send and archive, a delete or a move brings back: its row opens when it is in the list
+    onPlaceChanged: {
+        unarchived = -1
+        kept.release()
+    }
+    // The thread that Undo of an archive, a delete or a move brings back: its row opens when it is in the list
     // again (not pendingThread: the row's insert moves the cursor, which clears that).
     property real unarchived: -1
     Connections {
@@ -908,7 +962,12 @@ AppFrame {
         value: compose.replying && messageStack.messageOf(compose.replyMessage)?.can_reply_list === true
     }
 
-    // The mailbox on screen. `scope` is an account id, or -1 for all accounts; `mailbox`
+    // The account that the rail names, and so the panel's folders: -1 for All accounts. Only the
+    // rail and its keys name another one; a folder of All accounts opens and leaves it as it is.
+    // While it names an account, the mailbox on screen is one of that account.
+    property real railScope: -1
+    readonly property var railAccount: nav.accounts.find(a => a.id === railScope) ?? null
+    // The mailbox on screen. `scope` is its account's id, or -1 for all accounts; `mailbox`
     // a key (inbox, starred, sent, drafts, archive, spam, trash), or "" for a folder, whose
     // sidebar row is `folderRow`. Two folders of an account can have the same name (`folder`):
     // `folderId` says which one it is.
@@ -924,16 +983,25 @@ AppFrame {
     onNavChanged: {
         if (folderRow) {
             const row = rowNow(scope, folderRow)
-            if (row.id === folderId) folderRow = row
-            else setMailbox(scope, mailbox, row, false)
+            if (!row) leaveFolder()
+            else if (row.id === folderId) folderRow = row
+            else setMailbox(scope, mailbox, row)
         }
         if (rememberMailbox && !mailboxChosen) Qt.callLater(restoreMailbox)
     }
     // The row that the sidebar has now for a folder: its name can be new, and a folder that comes
-    // back to the server's list has a new id. A folder that is gone keeps its last row.
+    // back to the server's list has a new id. Null for a folder that is gone; an account whose
+    // folder list is not known keeps the last one.
     function rowNow(account, row) {
-        const rows = nav.accounts.find(a => a.id === account)?.rows ?? []
-        return rows.find(r => r.id === row.id) ?? rows.find(r => r.remoteId === row.remoteId) ?? row
+        const owner = nav.accounts.find(a => a.id === account)
+        if (!owner?.listed) return row
+        const rows = owner.rows
+        return rows.find(r => r.id === row.id) ?? rows.find(r => r.remoteId && r.remoteId === row.remoteId) ?? null
+    }
+    // The folder on screen was deleted on another device: the Inbox of what the rail names.
+    function leaveFolder() {
+        setMailbox(railScope, "inbox")
+        if (readerPaged) showPage(1)
     }
 
     // The folder that an older version saved by its name: the one with this path, or the only one
@@ -948,13 +1016,15 @@ AppFrame {
         const saved = windowSettings.lastMailbox
         if (!saved || typeof saved.key !== "string") { mailboxChosen = true; return }
         const owner = nav.accounts.find(a => a.id === saved.account && a.address === saved.address)
-        if (saved.account >= 0 && !owner) return setMailbox(-1, "inbox", null, false)
+        if (saved.account >= 0 && !owner) return setMailbox(-1, "inbox")
+        // An older version saved no `all`: its rail named the account of the mailbox.
+        railScope = owner && !saved.all ? owner.id : -1
         const account = owner ? owner.id : -1
         const available = owner ?? nav.accounts[0]
         const row = saved.key === "" && !saved.remoteId ? rowNamed(available.rows, saved.folder)
             : available.rows.find(r => r.key === saved.key && (!saved.remoteId || r.remoteId === saved.remoteId))
-        if (row) setMailbox(account, saved.key, row, false)
-        else setMailbox(account, "inbox", null, false)
+        if (row) setMailbox(account, saved.key, row)
+        else setMailbox(railScope, "inbox")
     }
 
     // The sidebar and its counts.
@@ -966,6 +1036,86 @@ AppFrame {
             && root.folder === "" && !inbox.searching && (!root.compact || root.page > 0)
     }
     property alias nav: sidebarState.nav
+    readonly property alias recentFolders: recentFolders
+    RecentFolders {
+        id: recentFolders
+        accounts: root.nav.accounts
+    }
+    // The row in the sidebar of what the list shows, or null for all accounts.
+    readonly property var rowOnScreen: scopeAccount?.rows.find(row => folderRow ? row.id === folderRow.id : row.key !== "" && row.key === mailbox) ?? null
+    readonly property alias largeChanges: largeChanges
+    LargeChanges {
+        id: largeChanges
+        shell: root
+        mailStatus: status
+        sidebarState: sidebarState
+    }
+    readonly property alias folderEmptying: folderEmptying
+    FolderEmptying {
+        id: folderEmptying
+        shell: root
+        sidebarState: sidebarState
+        changes: largeChanges
+        threads: inbox
+        list: list
+    }
+    readonly property alias folderReading: folderReading
+    FolderReading {
+        id: folderReading
+        shell: root
+        sidebarState: sidebarState
+        changes: largeChanges
+        toasts: folderToasts
+    }
+    readonly property alias wholeSelection: wholeSelection
+    WholeSelection {
+        id: wholeSelection
+        shell: root
+        sidebarState: sidebarState
+        changes: largeChanges
+        toasts: folderToasts
+        reading: folderReading
+        threads: inbox
+        list: list
+    }
+    readonly property alias folderCreation: folderCreation
+    FolderCreation {
+        id: folderCreation
+        shell: root
+        sidebarState: sidebarState
+    }
+    readonly property alias folderRenaming: folderRenaming
+    FolderRenaming {
+        id: folderRenaming
+        shell: root
+        sidebarState: sidebarState
+        creation: folderCreation
+    }
+    readonly property alias folderMoving: folderMoving
+    FolderMoving {
+        id: folderMoving
+        shell: root
+        sidebarState: sidebarState
+        creation: folderCreation
+        toasts: folderToasts
+    }
+    readonly property alias folderDeleting: folderDeleting
+    FolderDeleting {
+        id: folderDeleting
+        shell: root
+        sidebarState: sidebarState
+        toasts: folderToasts
+    }
+    readonly property alias folderRemoving: folderRemoving
+    FolderRemoving {
+        id: folderRemoving
+        shell: root
+        sidebarState: sidebarState
+        changes: largeChanges
+    }
+    // The panel with the folders that is on screen now, or null.
+    readonly property Item folderPanel: overlay.visible ? sidebarOver.item
+        : docked && sidebarExpanded || compact && page === 0 ? sidebar : null
     // The sidebar's Outbox: its rows, but a send that counts down or leaves shows itself, not
     // here. A failed or queued one stays.
     readonly property var sidebarOutbox: Object.assign({}, nav.outbox, { count: Math.max(0, compose.outbox.length - compose.sends.quietCount) })
@@ -974,7 +1124,14 @@ AppFrame {
     // The account the list shows, or null for all accounts.
     readonly property var scopeAccount: nav.accounts.find(a => a.id === scope) ?? null
     property alias openAccounts: sidebarState.openAccounts
+    // The folders that are open in the panel; for tests and captures, with setBranches.
+    readonly property alias openFolders: sidebarState.openFolders
+    function setBranches(account, keys, open) { sidebarState.setBranches(account, keys, open) }
     readonly property alias sidebarAccounts: sidebarState.sidebarAccounts
+    // The folder on screen did not open in the last sync.
+    readonly property string folderProblem: sidebarState.problemOf(scope, mailbox, folderRow)
+    // It opens again: the page that the server refused comes now.
+    onFolderProblemChanged: if (folderProblem === "" && inbox.folderError !== "") inbox.retryFolder(scope)
     readonly property alias newTotal: sidebarState.newTotal
     readonly property alias unreadTotal: sidebarState.unreadTotal
     // The Unified Inbox's number in the sidebar and on the rail's Mail button.
@@ -1081,7 +1238,7 @@ AppFrame {
     }
 
     // The words of the mailbox on screen: its title, and its empty state (reading.md "Mailboxes").
-    readonly property string mailboxTitle: folder !== "" ? folder.split("/").pop()
+    readonly property string mailboxTitle: folderRow ? folderRow.label ?? folder.split("/").pop()
         : mailbox === "inbox" ? (scope < 0 && !singleAccount ? qsTr("Unified Inbox") : qsTr("Inbox"))
         : ({ outbox: qsTr("Outbox"), scheduled: qsTr("Scheduled"), starred: qsTr("Starred"), sent: qsTr("Sent"), drafts: qsTr("Drafts"), archive: qsTr("Archive"),
              spam: qsTr("Spam"), trash: qsTr("Trash") })[mailbox] ?? ""
@@ -1089,32 +1246,34 @@ AppFrame {
     readonly property string windowTitle: [inbox.searching ? qsTr("Search") : mailboxTitle]
         .concat(scopeAccount && !singleAccount ? [scopeAccount.name] : []).concat(["Hyperbox"]).join(" · ")
 
-    // Opens a mailbox: the list shows it from its top, with no search; the scope follows.
-    // `row` is the sidebar row of a folder; a mailbox needs none.
-    function go(account, key, row) {
+    // Opens a mailbox: the list shows it from its top, with no search.
+    // `row` is the sidebar row of a folder; a mailbox needs none. `reveal`: the panel opens what
+    // holds the folder and shows its row. A choice in the panel leaves its branches as they are.
+    function go(account, key, row, reveal = true) {
         if (singleAccount && account < 0) account = nav.accounts[0].id
         const same = shows(account, key, row)
         // The mailbox on screen again: back to its newest mail.
         if (same && !query) list.scrollToTop()
         if (compact || !same || query) navigation.leaving()
         setMailbox(account, key, row)
+        if (reveal && folderRow) sidebarState.reveal(account, folderId)
         // The sidebar stays beside a full reader page: a mailbox chosen there shows its list.
         if (readerPaged) showPage(1)
     }
     function shows(account, key, row) {
         return scope === account && mailbox === key && folderId === (row?.id ?? -1)
     }
-    function setMailbox(account, key, row, revealAccount = true) {
+    function setMailbox(account, key, row) {
         endRemoval()
         pendingThread = -1
         draftReaderThread = -1
         if (singleAccount && account < 0) account = nav.accounts[0].id
         const same = shows(account, key, row)
-        if (revealAccount && account >= 0 && openAccounts[account] !== true) setOpen(account, true)
+        railScope = account >= 0 && (railScope >= 0 || singleAccount) ? account : -1
         if (rememberMailbox) {
             const owner = nav.accounts.find(a => a.id === account)
             // The store can give the folder another id later: the server's id for it stays.
-            windowSettings.lastMailbox = { account, address: owner?.address ?? "", key,
+            windowSettings.lastMailbox = { account, address: owner?.address ?? "", all: railScope < 0, key,
                 folder: row?.folder ?? "", remoteId: row?.remoteId ?? "" }
         }
         searchReturn = null
@@ -1131,7 +1290,7 @@ AppFrame {
         draftRows.clearChecked()
         scope = account
         mailbox = key
-        folderRow = row?.id >= 0 ? rowNow(account, row) : null
+        folderRow = row?.id >= 0 ? rowNow(account, row) ?? row : null
         localRead = false
         inbox.setView(account, key, folderId)
         list.currentIndex = -1
@@ -1191,11 +1350,13 @@ AppFrame {
             Qt.callLater(list.nearEnd)
         }
     }
-    // The same mailbox in the scope people are in: G S, G T, G D, G A (rule 4).
-    function goHere(key) { go(scope, key) }
-    // Account n (from 0) in sidebar order: its Inbox, its folders open (G 1 … G 9).
+    // The same mailbox of what the rail names: G S, G T, G D (rule 4).
+    function goHere(key) { go(railScope, key) }
+    // Account n (from 0) in sidebar order: its Inbox, and the rail names it (G 1 … G 9).
     function goAccount(index) {
-        if (index < nav.accounts.length) go(nav.accounts[index].id, "inbox")
+        if (index >= nav.accounts.length) return
+        railScope = nav.accounts[index].id
+        go(railScope, "inbox")
     }
     function setOpen(account, open) {
         openAccounts = Object.assign({}, openAccounts, { [account]: open })
@@ -1203,7 +1364,7 @@ AppFrame {
     // The palette's "Open all groups" and "Close all groups" (sidebar.md S11), while the panel shows
     // the accounts' folder groups.
     function folderGroupItems() {
-        if (scope >= 0 || singleAccount) return []
+        if (railScope >= 0 || singleAccount) return []
         const accounts = nav.accounts.filter(a => a.rows.some(row => row.folder !== ""))
         if (accounts.length < 2) return []
         const setAll = open => {
@@ -1214,12 +1375,106 @@ AppFrame {
         return [{ label: qsTr("Open all groups"), icon: "chevron-down", run: () => setAll(true) },
                 { label: qsTr("Close all groups"), icon: "chevron-right", run: () => setAll(false) }]
     }
+    // The commands of the folder on screen, for the palette: the same as in its menu.
+    function folderMenuItems() {
+        const row = folderRow ?? rowOnScreen
+        const unified = scope < 0 && mailbox === "inbox"
+        return (unified ? FolderCommands.ofUnified : FolderCommands.of(row)).map(({ label, icon, command }) => {
+            const run = () => runFolderCommand(scope, row, command, "palette")
+            if (command.id === "read") {
+                const tip = folderReading.off(scope, row)
+                return { label: qsTr("Mark all as read in %1").arg(unified ? qsTr("the Unified Inbox") : row.label), icon, command,
+                         kbd: Keymap.hint("folders.markAllRead"), off: tip !== "", tip, run }
+            }
+            if (command.id === "empty") {
+                const tip = folderEmptying.off(scope, row)
+                return { label, icon, command, kbd: Keymap.hint("folders.empty"), off: tip !== "", tip, run }
+            }
+            if (command.id === "rename") {
+                const tip = sidebarState.offline(scope) ? sidebarState.renameOfflineText : ""
+                return { label: qsTr("Rename %1").arg(row.label), icon, command, kbd: Keymap.hint("folders.rename"), off: tip !== "", tip, run }
+            }
+            if (command.id === "move") return { label: qsTr("Move %1…").arg(row.label), icon, command, run }
+            if (command.id === "delete") {
+                const tip = command.folders.length ? "" : FolderCommands.readOnlyText
+                return { label: qsTr("Delete %1").arg(row.label), icon, command, kbd: Keymap.hint("folders.delete"), off: tip !== "", tip, run }
+            }
+            if (command.id === "deleteForever") {
+                const tip = sidebarState.offline(scope) ? sidebarState.removeOfflineText : ""
+                return { label: qsTr("Delete %1 forever…").arg(row.label), icon, command, kbd: Keymap.hint("folders.delete"), off: tip !== "", tip, run }
+            }
+            if (command.id !== "create") return { label, icon, command, kbd: Keymap.hint("folders.hide"), run }
+            const tip = sidebarState.offline(scope) ? sidebarState.offlineText : ""
+            return { label: qsTr("New folder inside %1…").arg(row.label), icon, command, off: tip !== "", tip, run }
+        })
+    }
+    // "New folder" for the account on screen; where there is none, it asks for the place first.
+    readonly property var folderAccount: scopeAccount ?? (singleAccount ? nav.accounts[0] : null)
+    function newFolderItem() {
+        const at = folderAccount?.creates ? folderAccount : null
+        const tip = at && sidebarState.offline(at.id) ? sidebarState.offlineText : ""
+        return { label: at ? qsTr("New folder in %1…").arg(at.name) : qsTr("New folder…"), icon: "folder-plus",
+                 kbd: Keymap.hint("folders.create"), off: tip !== "", tip, run: () => newFolder(at) }
+    }
+    function newFolder(account, row = null) {
+        if (!account) return folderCreation.choose()
+        if (sidebarState.offline(account.id)) return compose.showToast({ message: qsTr("Connect to the internet to create a folder"), icon: "info" })
+        folderCreation.open(account.id, row)
+    }
+    // The key: inside the folder that has the focus in the panel.
+    function newFolderHere() {
+        const id = folderPanel?.focusFolder ?? -1
+        for (const account of id >= 0 ? nav.accounts : []) {
+            const row = account.rows.find(row => row.id === id)
+            if (row && folderCreation.takes(row)) return newFolder(account, row)
+        }
+        newFolder(folderAccount?.creates ? folderAccount : null)
+    }
+    // `via`: where the person chose it, as Analytics names it.
+    function runFolderCommand(account, row, command, via = "context_menu") {
+        if (command.id === "read") return folderReading.run(account, row, via)
+        if (command.id === "empty") return folderEmptying.open(account, row, via)
+        if (command.id === "create") return folderCreation.open(account, row)
+        if (command.id === "rename") return folderRenaming.start(account, row)
+        if (command.id === "move") return folderMoving.choose(account, row)
+        if (command.id === "delete") return folderDeleting.start(account, row.id)
+        if (command.id === "deleteForever") return folderRemoving.open(account, row, via)
+        const hidden = command.id === "hide"
+        hideFolders(account, row, command.folders, hidden)
+        folderToasts.hidden(account, row, command.folders, hidden)
+    }
+    // The key: the row that has the focus in the panel, else what is on screen.
+    function readHere() {
+        const { account, mailbox: key, row } = folderPanel?.focusRow ?? { account: scope, mailbox, row: folderRow ?? rowOnScreen }
+        if (row?.reads || account < 0 && key === "inbox") folderReading.run(account, row, "shortcut")
+    }
+    // Hides or shows `folders`, which are the folder of `row` and the ones that go with it.
+    function hideFolders(account, row, folders, hidden) {
+        sidebarState.asked = { account, key: String(row.id), hidden }
+        if (!hidden) sidebarState.openAround(account, row.id)
+        MailService.hideFolders(account, JSON.stringify(folders), hidden)
+    }
 
     KeyAction { action: "mail.goInbox"; enabled: root.mailKeys; onActivated: root.go(-1, "inbox") }
     KeyAction { action: "mail.goStarred"; enabled: root.mailKeys; onActivated: root.goHere("starred") }
     KeyAction { action: "mail.goSent"; enabled: root.mailKeys; onActivated: root.goHere("sent") }
     KeyAction { action: "mail.goDrafts"; enabled: root.mailKeys; onActivated: root.goHere("drafts") }
-    KeyAction { action: "mail.goArchive"; enabled: root.mailKeys; onActivated: root.goHere("archive") }
+    KeyAction { action: "mail.goArchive"; enabled: root.mailKeys; onActivated: root.go(root.scope, "archive") }
+    KeyAction { action: "mail.goFolders"; enabled: root.mailKeys; onActivated: root.focusFolders() }
+    KeyAction {
+        action: "folders.hide"
+        readonly property var command: (root.folderRow?.menu ?? []).find(command => command.id === "hide" || command.id === "show") ?? null
+        enabled: root.mailKeys && command !== null
+        onActivated: root.runFolderCommand(root.scope, root.folderRow, command)
+    }
+    KeyAction {
+        action: "folders.empty"
+        enabled: root.mailKeys && !!root.rowOnScreen?.empties
+        onActivated: root.runFolderCommand(root.scope, root.rowOnScreen, root.rowOnScreen.empties, "shortcut")
+    }
+    KeyAction { action: "folders.markAllRead"; enabled: root.mailKeys; onActivated: root.readHere() }
+    KeyAction { action: "folders.create"; enabled: root.mailKeys && root.nav.accounts.length > 0; onActivated: root.newFolderHere() }
+    KeyAction { action: "folders.rename"; enabled: root.mailKeys; onActivated: folderRenaming.startHere() }
     Instantiator {
         model: 9
         delegate: KeyAction {
@@ -1451,7 +1706,7 @@ AppFrame {
     }
     function mailLocation(thread = pendingThread >= 0 ? pendingThread : currentThread) {
         const destination = paged || navigation.hasPage ? page : paneOpen && thread >= 0 && !showSummary ? 2 : 1
-        return { account: scope, key: mailbox, folder: folderRow, thread, page: destination,
+        return { account: scope, all: railScope < 0, key: mailbox, folder: folderRow, thread, page: destination,
                  text: list.search.text, chips: list.search.chips.slice() }
     }
     function restoreReader(id) {
@@ -1468,6 +1723,7 @@ AppFrame {
         const same = shows(target.account, target.key, target.folder)
             && list.search.text === target.text && JSON.stringify(list.search.chips) === JSON.stringify(target.chips)
         pendingThread = -1
+        railScope = target.all ? -1 : target.account
         if (same && ((paged && target.page !== 2) || restoreReader(target.thread))) {
             showPage(target.page)
             return
@@ -1725,6 +1981,12 @@ AppFrame {
             overlay.open()
         }
     }
+    // The focus goes to the folders; a panel that does not show opens first.
+    function focusFolders() {
+        if (docked && sidebarExpanded || compact && page === 0) return sidebar.focusCurrent(Qt.ShortcutFocusReason)
+        toggleSidebar(Qt.ShortcutFocusReason)
+        if (docked) sidebar.focusCurrent(Qt.ShortcutFocusReason)
+    }
     // The docked sidebar's width that people chose (its handle), kept between runs. It shows wider
     // than sidebar-width only while the list and the reader keep their least widths beside it.
     property real sidebarWidth: Theme.sidebarWidth
@@ -1751,7 +2013,7 @@ AppFrame {
     }
 
     // The account choice in the rail: -1 for all accounts, else the account's index.
-    readonly property int scopeIndex: singleAccount ? -1 : nav.accounts.findIndex(a => a.id === scope)
+    readonly property int scopeIndex: singleAccount ? -1 : nav.accounts.findIndex(a => a.id === railScope)
     // A choice in the rail: all accounts opens the Unified Inbox, an account its Inbox.
     function chooseAccount(index) {
         if (overlay.visible) overlay.finishChoice()
@@ -1803,6 +2065,7 @@ AppFrame {
                 enabled: root.workspaceActive && (root.compact || (root.docked && root.sidebarExpanded)) && !overlay.visible
                 visible: root.compact || dockMotion.visualWidth > 0
                 accounts: root.sidebarAccounts
+                scopeAccount: root.railScope
                 selectedAccount: root.scope
                 selectedKey: root.mailbox
                 selectedFolder: root.folderId
@@ -1814,9 +2077,23 @@ AppFrame {
                 titleHidden: scopeFlight.visible
                 onComposeClicked: root.compose.newMessage("sidebar")
                 onMailboxActivated: (account, key, folder) => {
-                    root.go(account, key, folder)
+                    root.go(account, key, folder, false)
                     root.showPage(1)
                 }
+                openFolders: root.openFolders
+                panelLeaves: root.compact
+                folderError: inbox.folderError
+                asked: sidebarState.asked
+                folderWork: folderEmptying.work
+                readOff: folderReading.off
+                renaming: folderRenaming.field
+                onNameEdited: text => folderRenaming.edit(text)
+                onNameSaved: left => folderRenaming.save(left)
+                onNameDropped: folderRenaming.close()
+                onFolderCommand: (account, row, command) => root.runFolderCommand(account, row, command)
+                undoOffered: compose.undoOffered
+                onUndoAsked: compose.undoByKey()
+                onBranchToggled: (account, keys, open) => root.setBranches(account, keys, open)
                 onAccountToggled: (index, open) => root.setOpen(root.nav.accounts[index].id, open)
             }
         }
@@ -1911,6 +2188,8 @@ AppFrame {
         property int focusReason: Qt.TabFocusReason
         property bool requested: false
         property real slide: 0
+        // How far the panel was scrolled when it closed: the next one starts there.
+        property real scrolled: 0
         readonly property real progress: Theme.motionScale ? slide : requested ? 1 : 0
         onAboutToShow: requested = true
         onAboutToHide: requested = false
@@ -1940,8 +2219,8 @@ AppFrame {
             }
         }
         onOpened: {
-            // MediumOverlay: the focus goes to the selected item.
-            sidebarOver.item?.focusCurrent(focusReason)
+            // MediumOverlay: the focus goes to the selected item. An open name keeps it.
+            if (!folderRenaming.field) sidebarOver.item?.focusCurrent(focusReason)
         }
         onClosed: {
             if (root.mailContentActive && root.visible && restoreOpener) {
@@ -1976,6 +2255,7 @@ AppFrame {
                 }
                 contextEnabled: root.mailContentActive
                 accounts: root.sidebarAccounts
+                scopeAccount: root.railScope
                 selectedAccount: root.scope
                 selectedKey: root.mailbox
                 selectedFolder: root.folderId
@@ -1983,7 +2263,23 @@ AppFrame {
                 countUnread: root.countUnread
                 outbox: root.sidebarOutbox
                 onComposeClicked: { overlay.finishChoice(); root.compose.newMessage("sidebar") }
-                onMailboxActivated: (account, key, folder) => { overlay.finishChoice(); root.go(account, key, folder) }
+                onMailboxActivated: (account, key, folder) => { overlay.finishChoice(); root.go(account, key, folder, false) }
+                openFolders: root.openFolders
+                panelLeaves: true
+                folderError: inbox.folderError
+                asked: sidebarState.asked
+                folderWork: folderEmptying.work
+                readOff: folderReading.off
+                renaming: folderRenaming.field
+                onNameEdited: text => folderRenaming.edit(text)
+                onNameSaved: left => folderRenaming.save(left)
+                onNameDropped: folderRenaming.close()
+                onFolderCommand: (account, row, command) => root.runFolderCommand(account, row, command)
+                undoOffered: compose.undoOffered
+                onUndoAsked: compose.undoByKey()
+                startAt: overlay.scrolled
+                Component.onDestruction: overlay.scrolled = scrolled
+                onBranchToggled: (account, keys, open) => root.setBranches(account, keys, open)
                 onAccountToggled: (index, open) => root.setOpen(root.nav.accounts[index].id, open)
             }
         }
@@ -2159,7 +2455,7 @@ AppFrame {
         back: root.compact ? qsTr("Mailboxes") : ""
         // At the window's corner the window buttons sit over its title.
         cornerRoom: root.listAtCorner ? WindowFrame.buttonsRoom : 0
-        onBackClicked: navigation.back()
+        onBackClicked: navigation.back(Window.window?.activeFocusItem?.visualFocus ? Qt.TabFocusReason : Qt.MouseFocusReason)
         onThreadOpened: (index, previousIndex) => {
             // A click or Enter on a row (docs/adr/0026); the arrows move the cursor only.
             if (!root.draftsView && !root.outboxView) Analytics.count(inbox.searching ? "search_result_open" : "thread_open", "list")
@@ -2169,15 +2465,15 @@ AppFrame {
         }
         onCursorMoved: root.cursorMoved()
         // "Search Legal" in a folder, "Search Work" in one account's mailbox (sidebar.md S3).
-        search.placeholderText: root.folder ? qsTr("Search %1").arg(root.folder)
+        search.placeholderText: root.folder ? qsTr("Search %1").arg(root.mailboxTitle)
             : root.scopeAccount && !root.singleAccount ? qsTr("Search %1").arg(root.scopeAccount.name)
             : qsTr("Search mail")
-        // The account eyebrow over the title in one account (S3, S4).
-        scopeName: root.scopeAccount && !root.singleAccount ? root.scopeAccount.name : ""
+        // The account eyebrow over the title while the rail names one account (S3, S4).
+        scopeName: root.railAccount && !root.singleAccount ? root.railAccount.name : ""
         // The docked panel names the account while it shows; the name flies here as it closes.
         scopeReveal: root.docked ? 1 - dockMotion.progress : 1
         scopeHidden: scopeFlight.visible
-        scopeTone: root.scopeAccount?.tone ?? 0
+        scopeTone: root.railAccount?.tone ?? 0
         photoResolver: SenderPhoto {
             gravatar: root.gravatar
             companyLogos: root.companyLogos
@@ -2210,6 +2506,7 @@ AppFrame {
         }
         resizable: readerBeside || readerBelow
         title: inbox.searching ? qsTr("Search") : root.mailboxTitle
+        titlePath: inbox.searching ? [] : root.folderRow?.path ?? []
         meta: inbox.searching ? (inbox.threadCount === 1 ? qsTr("1 result") : qsTr("%1 results").arg(inbox.threadCount)) : ""
         model: root.draftsView ? draftRows : root.outboxView ? outboxRows : inbox
         swipeActions: true
@@ -2228,11 +2525,17 @@ AppFrame {
         }
         currentIndex: -1
         serverGroup: inbox.searching && root.searchState.remote > 0
-        listEnd: !root.draftsView && !root.outboxView && !inbox.searching ? listEndLine : null
+        listEnd: !root.draftsView && !root.outboxView && !inbox.searching && !folderEmptying.here ? listEndLine : null
         resultsFooter: inbox.searching && !inbox.queryError
             && (root.searchState.busy || mailSearch.failedSearch.length || root.searchState.prepareError || root.searchState.more) ? searchFeedback : null
-        syncActivities: status.syncActivities
-        footerStart: root.outboxView && root.outboxFailed > 0 ? qsTr("%n not sent", "", root.outboxFailed)
+        cleared: folderEmptying.covers
+        // A large change: its words, then what is next in `footerStart`, without the count of threads.
+        readonly property string changeKind: inbox.searching || root.outboxView && root.outboxFailed > 0 ? "" : largeChanges.kind
+        footerKind: changeKind
+        footerProgress: changeKind === "" ? -1 : largeChanges.progress
+        syncActivities: inbox.searching ? [] : largeChanges.entries.concat(status.syncActivities)
+        footerStart: changeKind !== "" ? largeChanges.text
+            : root.outboxView && root.outboxFailed > 0 ? qsTr("%n not sent", "", root.outboxFailed)
             : inbox.searching ? (root.searchOffline ? qsTr("Offline. Searched this computer only. Some message text is not downloaded yet.")
             : root.searchState.busy ? root.searchedHere : root.searchStatus)
             : status.syncing ? qsTr("Syncing…")
@@ -2243,15 +2546,18 @@ AppFrame {
             : root.fixStatus !== "" ? root.fixStatus
             : status.viewStatus
         // Search over what is downloaded (old-mail.md S2, S4).
-        footerIcon: inbox.searching && root.searchOffline ? "wifi-off" : ""
+        footerIcon: changeKind !== "" ? largeChanges.icon : inbox.searching && root.searchOffline ? "wifi-off" : ""
         footerTip: inbox.searching && inbox.missingBodies > 0
             ? qsTr("Hyperbox downloads message text in the background: %1 messages left.").arg(inbox.missingBodies.toLocaleString(Format.locale, "f", 0)) : ""
-        footerTone: root.outboxView ? (root.outboxFailed > 0 ? "danger" : "")
+        footerTone: changeKind !== "" ? (changeKind === "paused" ? "warning" : "")
+            : root.outboxView ? (root.outboxFailed > 0 ? "danger" : "")
             : !inbox.searching && root.fixStatus !== "" ? "danger"
             : !inbox.searching && (status.viewKey === "Offline" || status.viewKey === "Sync failed") ? "warning" : ""
         // The unread count is in the header; the footer counts threads ("1 of 16 threads" while
         // a Show only filter is on).
-        footerEnd: root.scheduledView ? qsTr("%n scheduled", "", outboxRows.count)
+        footerEnd: changeKind === "runs" || changeKind === "paused" ? largeChanges.end
+            : cleared ? ""
+            : root.scheduledView ? qsTr("%n scheduled", "", outboxRows.count)
             : root.outboxView ? qsTr("%n waiting", "", outboxRows.count)
             : inbox.searching || root.draftsView ? qsTr("Newest first")
             : root.firstSyncs.length > 0
@@ -2259,7 +2565,7 @@ AppFrame {
             : listOptions.filtering
             ? qsTr("%1 of %2 threads").arg(inbox.shownCount.toLocaleString(Format.locale, "f", 0)).arg(inbox.threadCount.toLocaleString(Format.locale, "f", 0))
             : inbox.threadCount === 1 ? qsTr("1 thread") : qsTr("%1 threads").arg(inbox.threadCount.toLocaleString(Format.locale, "f", 0))
-        count: inbox.searching || root.draftsView || root.outboxView || inbox.unreadCount === 0 ? ""
+        count: cleared || inbox.searching || root.draftsView || root.outboxView || inbox.unreadCount === 0 ? ""
             : qsTr("%1 unread").arg(inbox.unreadCount.toLocaleString(Format.locale, "f", 0))
         // View options. The Drafts list is its own model: no options there yet.
         viewOptions: !root.draftsView && !root.outboxView
@@ -2273,8 +2579,10 @@ AppFrame {
         grouped: !root.draftsView && !root.outboxView && listOptions.group !== "none"
         groups: JSON.parse(inbox.groupsJson || "[]")
         // A filter that matches nothing shows only its end line, never the mailbox's empty state.
-        emptyState: root.outboxView || (listOptions.filtering && !root.draftsView) ? null : inbox.searching ? (inbox.queryError || inbox.folderLoading || root.searchState.busy
-            || (root.searchState.eligible && !root.searchState.started && !root.searchState.settled) ? null : noMatches) : root.problem !== null || inbox.folderError ? noMailYet
+        // While the rows on screen leave and older ones take their place, the mailbox is not empty.
+        emptyState: folderEmptying.here && !inbox.searching && (list.cleared || inbox.threadCount === 0) ? mailboxEmpty
+            : root.outboxView || (!root.draftsView && (listOptions.filtering || inbox.threadCount > 0)) ? null : inbox.searching ? (inbox.queryError || inbox.folderLoading || root.searchState.busy
+            || (root.searchState.eligible && !root.searchState.started && !root.searchState.settled) ? null : noMatches) : root.problem !== null || inbox.folderError || root.folderProblem !== "" ? noMailYet
             : mailboxEmpty
         loading: root.firstLoad
         skeletonDelay: root.localRead ? 0 : Theme.timing.delaySkeleton
@@ -2287,7 +2595,8 @@ AppFrame {
                 // A server wait is not a failure (triage.md H8): the footer and the reader say it.
                 // "Do not trust" on Bridge's new certificate removes it (FixBridgeCert declinedMail);
                 // the footer and the rail badge stay.
-                shown: !inbox.searching && (root.problem ? root.problem.state !== "busy" && !root.problem.declined : inbox.folderError.length > 0)
+                shown: !inbox.searching && (root.problem ? root.problem.state !== "busy" && !root.problem.declined
+                    : inbox.folderError.length > 0 && root.folderProblem === "")
                 Layout.fillWidth: true
                 Layout.leftMargin: 12
                 Layout.rightMargin: 12
@@ -2312,28 +2621,54 @@ AppFrame {
                     onTriggered: now = Date.now()
                 }
             },
-            // Ctrl A (artboard Selection, state all): every loaded thread is checked. The offer
-            // to select the whole mailbox waits for the bulk-by-query contract.
-            Rectangle {
-                visible: root.selecting && root.checks.checkedCount > 1 && root.checks.checkedCount === list.listView.count
+            // The provider did not open this folder: its mail that is on this computer stays in the
+            // list (artboard Folders, state error).
+            Banner {
+                id: closedFolder
+                shown: root.folderProblem !== "" && !inbox.searching
                 Layout.fillWidth: true
                 Layout.leftMargin: 12
                 Layout.rightMargin: 12
                 Layout.bottomMargin: 10
-                // .hb-selall: padding 8px 12px, radius-md, surface-raised; 400 12px/16px fg-muted.
-                implicitHeight: allText.implicitHeight + 16
-                radius: Theme.radiusMd
-                color: Theme.surfaceRaised
-                Label {
-                    id: allText
-                    anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 12; rightMargin: 12 }
-                    style: Theme.text.caption
-                    color: Theme.fgMuted
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.WordWrap
-                    font.features: { "tnum": 1 }
-                    text: (root.draftsView ? qsTr("All %1 drafts in view are selected.") : qsTr("All %1 threads in view are selected.")).arg(root.checks.checkedCount.toLocaleString(Format.locale, "f", 0))
+                tone: "warning"
+                icon: "alert"
+                // The words stay while it fades out.
+                property string words
+                Binding on words { when: root.folderProblem !== ""; value: root.folderProblem; restoreMode: Binding.RestoreNone }
+                text: words
+                detail: inbox.threadCount > 0 ? qsTr("Its mail is still here.") : ""
+                action: qsTr("Try again")
+                busy: status.refreshing
+                busyLabel: qsTr("Asking…")
+                actionOff: status.scopeState?.state === "offline" ? qsTr("Connect to the internet to try again.") : ""
+                onActionClicked: {
+                    status.askRefresh()
+                    MailService.retryAccount(root.scope)
                 }
+            },
+            EmptyFolderBar {
+                visible: !inbox.searching && !!root.rowOnScreen?.empties && inbox.threadCount > 0 && list.rowsSeen > 0
+                Layout.fillWidth: true
+                opacity: list.rowsSeen
+                name: root.rowOnScreen?.label ?? ""
+                threads: root.listEnd.state === "end" ? inbox.threadCount : -1
+                off: root.rowOnScreen?.empties ? folderEmptying.off(root.scope, root.rowOnScreen) : ""
+                onEmptyClicked: folderEmptying.open(root.scope, root.rowOnScreen, "button")
+            },
+            // Ctrl A (artboard Selection, states all, allOffer and allInbox): every loaded thread is
+            // checked, and the link selects the rest of the folder.
+            SelectAllOffer {
+                objectName: "selectAllOffer"
+                visible: wholeSelection.lineShown
+                Layout.fillWidth: true
+                Layout.leftMargin: 12
+                Layout.rightMargin: 12
+                Layout.bottomMargin: 10
+                text: wholeSelection.line
+                link: wholeSelection.link
+                off: wholeSelection.off
+                busy: wholeSelection.signed
+                onClicked: wholeSelection.follow()
             }
         ]
     }
@@ -2353,21 +2688,25 @@ AppFrame {
     property bool nextWaits: false
     // Older threads can still come after the last row.
     readonly property bool moreThreads: !draftsView && !inbox.searching && ["", "loading"].includes(listEnd.state ?? "")
+    // The rows before and after the open thread, also when it left the list (KeptThread).
+    readonly property int rowBefore: (kept.thread >= 0 ? kept.row : list.currentIndex) - 1
+    readonly property int rowAfter: kept.thread >= 0 ? kept.row : list.currentIndex + 1
+    function step(row) {
+        // A thread that the reader kept: the page stays for the next one.
+        if (kept.thread >= 0) pagedThread = -1
+        list.listView.currentIndex = row
+        cursorMoved()
+    }
     function next() {
-        const v = list.listView
-        if (v.currentIndex < v.count - 1 || v.count === 0) {
-            v.incrementCurrentIndex()
-            cursorMoved()
+        if (rowAfter < list.listView.count) {
+            step(rowAfter)
         } else if (!root.draftsView && !inbox.searching) {
             root.nextWaits = true
             inbox.loadMore()
         }
     }
     function previous() {
-        const v = list.listView
-        if (v.currentIndex <= 0) return
-        v.decrementCurrentIndex()
-        cursorMoved()
+        if (rowBefore >= 0) step(rowBefore)
     }
     Connections {
         target: inbox
@@ -2387,7 +2726,8 @@ AppFrame {
             // A Show only filter has its own end line; an empty list shows its empty state or
             // the first load's skeleton.
             readonly property string wanted: root.listEnd.state ?? ""
-            state: wanted === "end" && list.filterEnd !== "" ? ""
+            // The note over the list says already that the folder did not open.
+            state: wanted === "end" && list.filterEnd !== "" || wanted === "error" && root.folderProblem !== "" ? ""
                 : list.listView.count === 0 && (wanted !== "loading" || list.showsSkeleton) ? "" : wanted
             mailbox: root.scope < 0 && root.mailbox === "inbox" && root.folder === "" ? "" : root.mailboxTitle
             account: root.listEnd.account ?? ""
@@ -2412,7 +2752,10 @@ AppFrame {
             readonly property string since: root.syncedAt > 0
                 ? new Date(root.syncedAt).toLocaleTimeString(Format.locale, Locale.ShortFormat) : ""
             // The key "" is a folder: setMailbox sets it before the folder's name.
-            readonly property var words: root.folder !== "" || root.mailbox === ""
+            readonly property var words: folderEmptying.here
+                ? { title: qsTr("Emptying %1…").arg(root.mailboxTitle),
+                    body: folderEmptying.hereOffline ? qsTr("Connect to the internet to delete the rest.") : qsTr("You can work in other folders while this runs.") }
+                : root.folder !== "" || root.mailbox === ""
                 ? { title: qsTr("Nothing in %1").arg(root.mailboxTitle), body: qsTr("Threads you move to %1 show up here.").arg(root.mailboxTitle) }
                 : ({
                     inbox: { title: qsTr("Inbox clear"),
@@ -2622,12 +2965,13 @@ AppFrame {
             anchors.centerIn: parent
             count: root.checks.checkedCount
             drafts: root.draftsView
+            emails: wholeSelection.emails
             items: root.selection.deck ?? []
             detail: root.selectionDetail(root.selection)
         }
     }
     // "Codeyard, Ledgerly and Taskline, from Gmail and Fastmail."; after Ctrl A, "Every thread in
-    // view, from …".
+    // view, from … The server has 956 more.".
     function selectionDetail(s) {
         const join = names => names.length < 2 ? names.join("")
             : qsTr("%1 and %2").arg(names.slice(0, -1).join(", ")).arg(names[names.length - 1])
@@ -2636,9 +2980,10 @@ AppFrame {
         const names = senders.length > 3 ? qsTr("%1, %2, %3 and %n others", "", senders.length - 3).arg(senders[0]).arg(senders[1]).arg(senders[2])
             : join(senders)
         const who = draftsView ? (all ? qsTr("Every draft in view") : names ? qsTr("To %1").arg(names) : qsTr("No recipients"))
-            : all ? qsTr("Every thread in view") : names
+            : wholeSelection.detail || (all ? qsTr("Every thread in view") : names)
         const accounts = (s.accounts ?? []).map(id => root.accounts.find(a => a.id === id)?.name).filter(n => !!n)
-        return accounts.length && !root.singleAccount ? qsTr("%1, from %2.").arg(who).arg(join(accounts)) : who ? who + "." : ""
+        const line = accounts.length && !root.singleAccount ? qsTr("%1, from %2.").arg(who).arg(join(accounts)) : who ? who + "." : ""
+        return [line, wholeSelection.more].filter(text => text !== "").join("\n")
     }
 
     OutboxReader {
@@ -2718,8 +3063,8 @@ AppFrame {
         toolbar.fullView: root.fullView
         toolbar.buttonsRoom: root.below ? 0 : WindowFrame.buttonsRoom
         toolbar.steps: root.paged && !root.compact && !root.draftsView
-        toolbar.canStepBack: list.currentIndex > 0
-        toolbar.canStepOn: list.currentIndex < list.listView.count - 1 || root.moreThreads
+        toolbar.canStepBack: root.rowBefore >= 0
+        toolbar.canStepOn: root.rowAfter < list.listView.count || root.moreThreads
         stack.instantMotion: root.paged
         stack.menusOpen: !root.mailContentActive || actions.menusOpen || root.globalMenusOpen || compose.sheet.visible
         stack.replyMessage: compose.replyMessage

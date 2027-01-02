@@ -47,7 +47,7 @@ Item {
                   check(shell.messages.length === 3, "three messages in the reader")
                   check(shell.messages[2].to_line === "to you, Omar", "to you, Omar")
                   check(shell.messages[1].from === "You", "your own message says You")
-                  check(shell.thread.folders.join() === "Inbox,Travel", "Folder chips: Inbox, Travel")
+                  check(shell.thread.folders.map(f => f.path.join("/")).join() === "Inbox,Travel", "Folder chips: Inbox, Travel")
                   const first = card(shell, 0)
                   check(first && first.collapsed, "an older read message is collapsed")
                   check(!card(shell, 2).collapsed, "the newest message is open")

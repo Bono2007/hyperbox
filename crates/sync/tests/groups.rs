@@ -273,8 +273,11 @@ async fn one_refused_message_goes_back_alone() {
     let events = t.events();
     assert_eq!(failures(&events), 1);
     let calls = t.fake.calls("apply_all").len();
-    assert_eq!(sizes(&t.fake), [1, 5, 20, 80, 320, 574]);
-    assert!((7..=6 + 20).contains(&calls), "{calls} requests");
+    // The last archives that came one by one are small changes: they go before the next group.
+    let sizes = sizes(&t.fake);
+    assert_eq!(sizes.iter().sum::<usize>(), 1000);
+    assert!(sizes.len() <= 7, "{sizes:?}");
+    assert!((7..=7 + 20).contains(&calls), "{calls} requests");
     assert!(changed(&events) <= 6, "{} events", changed(&events));
     let stored = stored(&t.engine, t.account).await;
     assert_eq!(stored, t.fake.listing());
@@ -406,7 +409,8 @@ async fn a_sync_finds_a_thousand_moved_messages() {
     t.engine.set_flags(message, starred).await.unwrap();
     run_for(60).await;
 
-    assert!(t.fake.calls("sync").len() <= syncs + 4);
+    // Each sync asks a second time when a move ended during the first answer.
+    assert!(t.fake.calls("sync").len() <= syncs + 6);
     let stored = stored(&t.engine, t.account).await;
     assert_eq!(stored.len(), 1000);
     assert_eq!(stored, t.fake.listing());

@@ -18,7 +18,7 @@ use hyperbox_core::contract::source::{
 use hyperbox_core::demo::demo;
 use hyperbox_core::mail::ThreadSummary;
 use hyperbox_demo::{
-    DEMO_NOW, DemoSource, LONG_THREAD, LONG_THREAD_LIST, QUOTED_IMAGES, demo_accounts,
+    CONTRACT, DEMO_NOW, DemoSource, LONG_THREAD, LONG_THREAD_LIST, QUOTED_IMAGES, demo_accounts,
 };
 
 #[test]
@@ -110,7 +110,21 @@ fn folders_are_gmail_like() {
         inside.filter_map(|f| Some((f.name, f.parent?))).collect()
     };
     assert_eq!(nested(folders), [("2026".into(), "Label_1".into())]);
-    assert_eq!(nested(work), [("North".into(), "Label_2".into())]);
+    // Two folders with one name: only the path tells them apart.
+    assert_eq!(
+        nested(work),
+        [
+            ("North", "Label_2"),
+            ("Contracts", "Label_3"),
+            ("Renewals", "Label_5"),
+            ("Q1", "Label_6"),
+            ("Signed", "Label_7"),
+            ("Website", "Label_9"),
+            ("2026", "Label_3"),
+            ("2026", "Label_4"),
+        ]
+        .map(|(name, parent)| (name.to_owned(), parent.to_owned()))
+    );
 }
 
 /// A demo thread as the source serves it: the row and its Messages, oldest first.
@@ -141,11 +155,13 @@ fn served() -> Vec<Served> {
     }
     let mut out: Vec<Served> = threads
         .into_iter()
-        // The long thread of the LongThread board and the quoted images thread have no row:
-        // they are only in Travel.
+        // The long thread of the LongThread board, the quoted images thread and the signed
+        // contract have no row: they are only in their folders.
         .filter(|(_, messages)| {
             !messages.iter().any(|(_, meta, _)| {
-                meta.subject.ends_with(LONG_THREAD) || meta.subject.ends_with(QUOTED_IMAGES)
+                [LONG_THREAD, QUOTED_IMAGES, CONTRACT]
+                    .iter()
+                    .any(|only| meta.subject.ends_with(only))
             })
         })
         .map(|(thread, mut messages)| {

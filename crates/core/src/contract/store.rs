@@ -273,6 +273,22 @@ pub trait Store: Send {
     /// The server gave a Message a new `remote_id` (an IMAP move). If a sync already saved the
     /// new id as its own row, the old row goes and the new one stays.
     fn rename_message(&mut self, account: AccountId, old: &str, new: &str) -> Result<()>;
+    /// Gives Folders and Messages of an Account new `remote_id`s, as pairs of the old and the new
+    /// one, and the Account the `cursor` that goes with them (contract v33). `None` leaves the
+    /// cursor. All change at once in one transaction, or none. Each row stays the same Folder or
+    /// Message, with its mail, body and files. A pair whose old id is not in the store does
+    /// nothing. The cached answers of server searches go, because they name old ids.
+    ///
+    /// When another row has the new id already, the two rows **exchange** their ids. So a second
+    /// call with the same pairs takes the first one back: a caller that does not know the end of
+    /// an earlier call looks at the ids in the store before it calls again.
+    fn rename_ids(
+        &mut self,
+        account: AccountId,
+        folders: &[(String, String)],
+        messages: &[(String, String)],
+        cursor: Option<&SyncCursor>,
+    ) -> Result<()>;
 
     /// The Threads that match `query` (a View, the Unified Inbox, or a search), newest first.
     /// A Thread matches when any of its Messages matches.

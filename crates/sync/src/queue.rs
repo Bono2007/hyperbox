@@ -12,14 +12,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::Clock;
 use crate::edits::Journal;
-use crate::jobs::{self, Job, Taken};
+use crate::jobs::{self, Job, Small, Taken};
 use crate::outcomes::{Ending, Outcomes};
 use crate::replies::NewWatch;
 use crate::{OutboxId, OutboxItem, OutboxState};
 use hyperbox_core::contract::source::SyncCursor;
 
 /// The newest schema of the queue file that this build reads and writes.
-pub const VERSION: u32 = 19;
+pub const VERSION: u32 = 29;
 
 const SCHEMA: &str = "
 CREATE TABLE actions (
@@ -220,12 +220,19 @@ pub struct Queue {
     pub(crate) journal: Journal,
     /// Permanent deletes that the store does not show yet ([`Queue::recover_deletes`]).
     pub(crate) deletes_pending: bool,
+    /// New ids of a renamed Folder wait for the store (`paths.rs`).
+    pub(crate) renames_pending: bool,
     /// How the Outbox Messages of this run left the Outbox, in memory beside the rows: each
     /// outcome is recorded in the store call that drops its row, under the same lock.
     pub(crate) outcomes: Outcomes,
     /// The changes that a server took and whose end this file could not save (a full disk), by
     /// job. In memory: in this run they never go out again.
     pub(crate) taken: HashMap<i64, Taken>,
+    /// The small changes that go before a large one (`Queue::claim_group`), by Account. In
+    /// memory: after a restart all changes go in their order.
+    pub(crate) small: HashMap<AccountId, Small>,
+    pub(crate) labels: crate::label_deletes::Ended,
+    pub(crate) removed: crate::whole_folder::removing::Removed,
 }
 
 impl Queue {
@@ -306,6 +313,38 @@ impl Queue {
             if version < 19 {
                 tx.execute_batch(crate::moving::gmail::SCHEMA).db()?;
             }
+            if version < 20 {
+                tx.execute_batch(crate::finished::SCHEMA).db()?;
+            }
+            if version < 21 {
+                tx.execute_batch(crate::whole_folder::SCHEMA).db()?;
+            }
+            if version < 22 {
+                tx.execute_batch(crate::hidden_changes::SCHEMA).db()?;
+            }
+            if version < 23 {
+                tx.execute_batch(crate::progress::SCHEMA).db()?;
+            }
+            if version < 24 {
+                tx.execute_batch(crate::renames::SCHEMA).db()?;
+            }
+            if version < 25 {
+                tx.execute_batch(crate::folder_moves::SCHEMA).db()?;
+            }
+            if version < 26 {
+                tx.execute_batch(crate::folder_moves::SCHEMA_26).db()?;
+                tx.execute_batch(crate::label_deletes::SCHEMA).db()?;
+            }
+            if version < 27 {
+                tx.execute_batch(crate::paths::SCHEMA).db()?;
+            }
+            if version < 28 {
+                tx.execute_batch(crate::whole_folder::removing::SCHEMA_28)
+                    .db()?;
+            }
+            if version < 29 {
+                tx.execute_batch(crate::folder_moves::SCHEMA_29).db()?;
+            }
             if tx
                 .prepare("PRAGMA foreign_key_check")
                 .db()?
@@ -324,6 +363,7 @@ impl Queue {
         tx.execute_batch(crate::sent_elsewhere::SCHEMA).db()?;
         tx.execute_batch(crate::leftovers::SCHEMA).db()?;
         tx.execute_batch(crate::departed::SCHEMA).db()?;
+        tx.execute_batch(crate::vanished_drafts::SCHEMA).db()?;
         tx.execute(
             "UPDATE outbox SET state = 'failed', error = ?, submitting = 0 WHERE state = 'sending' AND submitting",
             [Error::SendUnconfirmed.to_string()],
@@ -337,6 +377,9 @@ impl Queue {
              UPDATE actions SET state = 'queued' WHERE state = 'sending';",
         )
         .db()?;
+        tx.execute_batch(crate::label_deletes::RELEASE_ALL).db()?;
+        tx.execute_batch(crate::folder_moves::RELEASE_ALL).db()?;
+        crate::progress::recover(&tx)?;
         tx.commit().db()?;
         conn.pragma_update(None, "foreign_keys", true).db()?;
         // Every transaction on this file writes. A deferred one that has read cannot wait for
@@ -346,8 +389,12 @@ impl Queue {
             conn,
             journal: Journal::Unwritten,
             deletes_pending: true,
+            renames_pending: true,
             outcomes: Outcomes::new(Clock::new()),
             taken: HashMap::new(),
+            small: HashMap::new(),
+            labels: Default::default(),
+            removed: Default::default(),
         })
     }
 
@@ -967,11 +1014,19 @@ impl Queue {
             "full_sync",
             "leftovers_checked",
             "departed",
+            "hidden_changes",
+            "folder_renames",
+            "folder_moves",
+            "label_deletes",
+            "label_delete_emails",
+            "folder_removals",
+            "no_folder_in_trash",
             "older",
             "draft_imports",
             "draft_retirements",
             "draft_locations",
             "draft_mirrors",
+            "vanished_drafts",
             "local_drafts",
             "action_bases",
             "action_reconcile",
@@ -985,6 +1040,9 @@ impl Queue {
             "sent_parts",
             "reply_watch",
             "deletes",
+            "finished",
+            "folder_changes",
+            "folder_change_items",
         ] {
             tx.execute(
                 &format!("DELETE FROM {table} WHERE account = ?"),
@@ -1315,7 +1373,7 @@ mod tests {
         drop(Queue::open(&path).unwrap());
         let old = Connection::open(&path).unwrap();
         old.execute_batch(&format!(
-            "DROP TABLE deletes; DROP TABLE gmail_copies; ALTER TABLE moves DROP COLUMN gmail;
+            "DROP TABLE no_folder_in_trash; DROP TABLE folder_removals; DROP TABLE label_deletes; DROP TABLE label_delete_emails; DROP TABLE folder_moves; DROP TABLE folder_renames; DROP INDEX actions_by_change; ALTER TABLE actions DROP COLUMN change; DROP TABLE hidden_changes; DROP TABLE folder_changes; DROP TABLE folder_change_items; DROP TABLE finished; DROP TABLE deletes; DROP TABLE gmail_copies; ALTER TABLE moves DROP COLUMN gmail;
              ALTER TABLE move_plan DROP COLUMN thread; DROP TABLE actions;
              {}
              PRAGMA user_version=12;
@@ -1369,7 +1427,10 @@ mod tests {
             &queue.conn,
             AccountId(1),
             None,
-            &Job::Moved { folder: None },
+            &Job::Moved {
+                folder: None,
+                found: false,
+            },
             &[],
             "failed",
         )
@@ -1389,7 +1450,7 @@ mod tests {
         drop(Queue::open(&path).unwrap());
         let old = Connection::open(&path).unwrap();
         old.execute_batch(
-            "DROP TABLE deletes; DROP TABLE gmail_copies; ALTER TABLE moves DROP COLUMN gmail;
+            "DROP TABLE no_folder_in_trash; DROP TABLE folder_removals; DROP TABLE label_deletes; DROP TABLE label_delete_emails; DROP TABLE folder_moves; DROP TABLE folder_renames; DROP INDEX actions_by_change; ALTER TABLE actions DROP COLUMN change; DROP TABLE hidden_changes; DROP TABLE folder_changes; DROP TABLE folder_change_items; DROP TABLE finished; DROP TABLE deletes; DROP TABLE gmail_copies; ALTER TABLE moves DROP COLUMN gmail;
              ALTER TABLE move_plan DROP COLUMN thread;
              PRAGMA user_version=11;
              INSERT INTO draft_mirrors(account,key,revision,deleted,pending,first_pending,due,attempted,location_revision,location) VALUES
@@ -1508,7 +1569,7 @@ mod tests {
         queue
             .conn
             .execute_batch(
-                "DROP TABLE deletes; DROP TABLE gmail_copies;
+                "DROP TABLE no_folder_in_trash; DROP TABLE folder_removals; DROP TABLE label_deletes; DROP TABLE label_delete_emails; DROP TABLE folder_moves; DROP TABLE folder_renames; DROP INDEX actions_by_change; ALTER TABLE actions DROP COLUMN change; DROP TABLE hidden_changes; DROP TABLE folder_changes; DROP TABLE folder_change_items; DROP TABLE finished; DROP TABLE deletes; DROP TABLE gmail_copies;
                  DROP TABLE move_plan; DROP TABLE move_keys; DROP TABLE moves; DROP TABLE invitation_mails; DROP TABLE invitations;
                  DROP TABLE own_answers; DROP TABLE imip_sent;
                  PRAGMA user_version=6;",
@@ -1542,7 +1603,7 @@ mod tests {
         queue
             .conn
             .execute_batch(
-                "DROP TABLE deletes; DROP TABLE gmail_copies;
+                "DROP TABLE no_folder_in_trash; DROP TABLE folder_removals; DROP TABLE label_deletes; DROP TABLE label_delete_emails; DROP TABLE folder_moves; DROP TABLE folder_renames; DROP INDEX actions_by_change; ALTER TABLE actions DROP COLUMN change; DROP TABLE hidden_changes; DROP TABLE folder_changes; DROP TABLE folder_change_items; DROP TABLE finished; DROP TABLE deletes; DROP TABLE gmail_copies;
                  DROP TABLE move_plan; DROP TABLE move_keys; DROP TABLE moves; DROP TABLE invitation_mails; DROP TABLE invitations;
                  DROP TABLE own_answers; PRAGMA user_version=7;",
             )
@@ -1676,7 +1737,12 @@ mod tests {
         let mut store = SqliteStore::in_memory().unwrap();
         assert!(
             queue
-                .settle_action(&mut store, account, &pending, Resolution::Rejected)
+                .settle_action(
+                    &mut store,
+                    account,
+                    &pending,
+                    Resolution::Rejected { gone: false }
+                )
                 .unwrap()
         );
         drop(queue);

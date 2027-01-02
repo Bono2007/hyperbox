@@ -125,6 +125,12 @@ impl Api {
         })
     }
 
+    /// The server subscribes a user to each new mailbox, as Fastmail does. Another one can give
+    /// `isSubscribed: false` to a mailbox that nobody ever hid (Stalwart).
+    pub(crate) fn subscribes_new_mailboxes(&self) -> bool {
+        self.hosts.of_known_provider()
+    }
+
     /// The session, read again from the server.
     pub(crate) async fn fetch_session(&self) -> Result<Arc<Session>> {
         self.fetch_session_in(Lane::Sync).await
@@ -204,6 +210,28 @@ impl Api {
         response(&answered, &call, &id, &self.session).map(Some)
     }
 
+    /// The arguments of one `/set` call that changes many objects. `None`: it is more than the
+    /// server takes in one call or in one request, so the server changed nothing.
+    pub(crate) async fn set(&self, call: Call, lane: Lane) -> Result<Option<Value>> {
+        let session = self.session_in(lane).await?;
+        let Ok((body, _)) = batch(std::slice::from_ref(&call), &session) else {
+            return Ok(None);
+        };
+        let answer = self.ask(&session, body, lane, Purpose::Read).await?;
+        if error::over_size(answer.status, &answer.body) {
+            return Ok(None);
+        }
+        let answered = self.answered(&session, answer, Purpose::Read).await?;
+        let id = call_id(0);
+        let too_large = |(name, args, of): &(String, Value, String)| {
+            name == "error" && *of == id && error::is_too_large(args)
+        };
+        if answered.method_responses.iter().any(too_large) {
+            return Ok(None);
+        }
+        response(&answered, &call, &id, &self.session).map(Some)
+    }
+
     /// Each call's arguments, in order, from one request that sends mail: the calls may refer
     /// to each other's results (`#id`), so they never split. An answer that may follow a send
     /// is read with care: a cut answer, a server error or an unreadable body is
@@ -252,17 +280,35 @@ impl Api {
         lane: Lane,
         purpose: Purpose,
     ) -> Result<Answered> {
-        let answer = self
-            .send(
-                Method::POST,
-                &session.api,
-                Some(Body::json(body)),
-                ANSWER_LIMIT,
-                session.limits.concurrent,
-                lane,
-                purpose,
-            )
-            .await?;
+        let answer = self.ask(session, body, lane, purpose).await?;
+        self.answered(session, answer, purpose).await
+    }
+
+    async fn ask(
+        &self,
+        session: &Session,
+        body: String,
+        lane: Lane,
+        purpose: Purpose,
+    ) -> Result<Answer> {
+        self.send(
+            Method::POST,
+            &session.api,
+            Some(Body::json(body)),
+            ANSWER_LIMIT,
+            session.limits.concurrent,
+            lane,
+            purpose,
+        )
+        .await
+    }
+
+    async fn answered(
+        &self,
+        session: &Session,
+        answer: Answer,
+        purpose: Purpose,
+    ) -> Result<Answered> {
         let sent = purpose == Purpose::Send;
         if sent && (answer.cut || (answer.status.is_server_error() && answer.busy.is_none())) {
             return Err(Error::SendUnconfirmed);
@@ -476,6 +522,8 @@ impl Api {
             .acquire_many(permits as u32)
             .await
             .expect("the semaphore stays open");
+        // The request that had the slot can have met the limit.
+        self.http.limiter().wait_for_hold().await;
         let mut tries = 0;
         loop {
             let req = self.http.request(method.clone(), self.routed(url));

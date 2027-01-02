@@ -55,6 +55,7 @@ pub const YAHOO: Profile = Profile {
         credential: CredentialRef::SameAsMail,
     }),
     authserv_id: None,
+    label_root: None,
     help: Help {
         app_password: Some("https://help.yahoo.com/kb/SLN15241.html"),
         settings: Some("https://help.yahoo.com/kb/SLN4075.html"),

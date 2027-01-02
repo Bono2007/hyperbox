@@ -102,7 +102,8 @@ QtObject {
             return { rest: shown.slice(word.length), hint: qsTr("From"), clause: "from:" + person.email, person: person }
         }
         const folder = folders().find(f => f.label.toLowerCase().startsWith(lower))
-        if (folder) return { rest: folder.label.slice(word.length), hint: qsTr("Folder"), clause: folder.clause }
+        if (folder) return { rest: folder.label.slice(word.length), clause: folder.clause,
+                              hint: folder.path.length > 1 ? folder.path.join(" › ") : qsTr("Folder") }
         return null
     }
 
@@ -145,7 +146,7 @@ QtObject {
         for (const a of accounts) for (const row of a.rows ?? []) {
             if (!row.folder || seen[row.folder]) continue
             seen[row.folder] = true
-            out.push({ label: row.label, hint: row.folder !== row.label ? row.folder : "", icon: "folder",
+            out.push({ id: row.folder, label: row.label, path: row.path, icon: "folder",
                        account: a.tone ?? 0, clause: 'in:"' + row.folder.replace(/"/g, "") + '"' })
         }
         return out
@@ -154,7 +155,8 @@ QtObject {
         const lower = value.toLowerCase()
         return !lower || label.toLowerCase().split(/\s+/).some(w => w.startsWith(lower)) || label.toLowerCase().startsWith(lower)
     }
-    // The values a key takes: [{ label, hint, icon | person, account, clause | pickDate, name, email }].
+    // The values a key takes: [{ label, hint, icon | person, account, clause | pickDate, name, email }],
+    // a folder with `path` and `marks` for FolderPath.
     function optionsFor(key, value) {
         if (key === "from" || key === "to") {
             return people(value).map(p => ({ label: p.label, hint: p.hint, person: true,
@@ -164,7 +166,9 @@ QtObject {
             const roles = [["inbox", qsTr("Inbox"), "inbox"], ["sent", qsTr("Sent"), "send"], ["drafts", qsTr("Drafts"), "file"],
                 ["archive", qsTr("Archive"), "archive"], ["starred", qsTr("Starred"), "star"], ["spam", qsTr("Spam"), "spam"],
                 ["trash", qsTr("Trash"), "trash"]].map(r => ({ label: r[1], icon: r[2], clause: "in:" + r[0] }))
-            return roles.concat(folders()).filter(o => matches(o.label, value)).slice(0, 5)
+            const own = folders().map(f => Object.assign({ parts: f.path.map(FolderFind.fold) }, f))
+            return roles.filter(o => matches(o.label, value))
+                .concat(FolderFind.find(own, value, []).map(hit => Object.assign({ marks: hit.marks }, hit.folder))).slice(0, 5)
         }
         if (key === "after" || key === "before") {
             const today = new Date()

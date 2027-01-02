@@ -25,6 +25,7 @@ tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 rusqlite = { version = "0.40", features = ["hooks"] }
 hyperbox-gmail = { path = "../gmail" }
 hyperbox-graph = { path = "../graph", features = ["fake"] }
+hyperbox-imap = { path = "../imap" }
 hyperbox-jmap = { path = "../jmap", features = ["fake"] }
 wiremock = "0.6"
 hyperbox-conformance = { path = "../conformance" }

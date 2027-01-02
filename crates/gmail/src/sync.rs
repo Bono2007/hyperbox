@@ -19,7 +19,7 @@ use crate::{decode, labels};
 /// `messages.get` calls in flight at once. Gmail allows about 50 per second per user.
 const CONCURRENT_GETS: usize = 8;
 /// The largest `maxResults` that `messages.list` and `history.list` take.
-const MAX_PAGE: usize = 500;
+pub(crate) const MAX_PAGE: usize = 500;
 /// Messages on the first page of a first sync. A Message without its body costs 20 quota units
 /// and the limiter spends 80 a second, so the first rows show after about 4 s.
 const FIRST_PAGE: usize = 20;
@@ -38,7 +38,7 @@ pub async fn resume_full(
         api,
         Lane::Sync,
         None,
-        None,
+        &[],
         Some(&page),
         limit.min(FULL_PAGE),
     )
@@ -153,7 +153,16 @@ pub async fn next(api: &Api, mut queue: FolderQueue, limit: usize) -> Result<Cha
     } else {
         FULL_PAGE
     };
-    let page = match list(api, Lane::Sync, q.as_deref(), id, token, limit.min(size)).await {
+    let page = match list(
+        api,
+        Lane::Sync,
+        q.as_deref(),
+        id.as_slice(),
+        token,
+        limit.min(size),
+    )
+    .await
+    {
         Ok(page) => page,
         // A label was removed, or its accelerator token lapsed. The complete stream
         // covers those messages using current memberships. Failure of that stream propagates.
@@ -213,7 +222,13 @@ pub async fn next(api: &Api, mut queue: FolderQueue, limit: usize) -> Result<Cha
 /// Where history starts after a first sync: read before its first page, so no change made
 /// during the first sync is lost.
 async fn history_start(api: &Api) -> Result<String> {
-    Ok(api.get::<Profile>(&["profile"], &[]).await?.history_id)
+    history_id(api, Lane::Sync).await
+}
+
+/// The number of the last change of the mailbox.
+pub(crate) async fn history_id(api: &Api, lane: Lane) -> Result<String> {
+    let profile: Profile = api.get_in(lane, &["profile"], &[]).await?;
+    Ok(profile.history_id)
 }
 
 fn now() -> i64 {
@@ -287,7 +302,7 @@ pub async fn older(
         api,
         Lane::Sync,
         Some(&q),
-        None,
+        &[],
         page.as_deref(),
         limit.min(FULL_PAGE),
     )
@@ -317,7 +332,7 @@ pub async fn total(api: &Api, window: Option<u32>) -> Result<Option<u64>> {
     match window {
         Some(days) => {
             let q = format!("after:{}", window_edge(days));
-            Ok(list(api, Lane::Sync, Some(&q), None, None, 1)
+            Ok(list(api, Lane::Sync, Some(&q), &[], None, 1)
                 .await?
                 .result_size_estimate)
         }
@@ -350,6 +365,83 @@ fn raw_bytes(remote_id: &str, message: Message) -> Result<Vec<u8>> {
     decode(&raw).map_err(|e| Error::Parse(format!("message {remote_id}: {e}")))
 }
 
+/// The search text and the label that list a folder.
+fn shown_in(folder: &str) -> (Option<&'static str>, Option<&str>) {
+    match folder {
+        crate::ARCHIVE_VIEW => (
+            Some("-in:inbox -in:sent -in:draft -in:trash -in:spam"),
+            None,
+        ),
+        labels::STARRED => (Some("-in:trash -in:spam"), Some(folder)),
+        _ => (None, Some(folder)),
+    }
+}
+
+/// How many times [`folder_ids`] lists a mailbox that changes all the time.
+const LISTED_AT_MOST: usize = 3;
+
+/// The ids of all messages with a label, or of its unread ones.
+///
+/// Google does not say what a page token points at. When it is a number of messages, one that
+/// leaves between two pages moves another one to a page that was read already. So a list of more
+/// pages is made again when the mailbox changed meanwhile, and a message of any list counts.
+pub async fn folder_ids(api: &Api, folder: &str, unread_only: bool) -> Result<Vec<String>> {
+    let (q, label) = shown_in(folder);
+    let labels: Vec<&str> = (label.into_iter())
+        .chain(unread_only.then_some(labels::UNREAD))
+        .collect();
+    let mut ids = HashSet::new();
+    let mut before = history_id(api, Lane::Bulk).await?;
+    for _ in 0..LISTED_AT_MOST {
+        let mut page: Option<String> = None;
+        let mut pages = 0;
+        loop {
+            let list = match list(api, Lane::Bulk, q, &labels, page.as_deref(), MAX_PAGE).await {
+                Err(Error::Rejected(refused)) => {
+                    return Err(match label {
+                        Some(label) if !has_label(api, label).await? => {
+                            Error::NotFound(format!("Gmail has no label {label}"))
+                        }
+                        _ => Error::Rejected(refused),
+                    });
+                }
+                Err(Error::CursorExpired(message)) => return Err(cut_off(message)),
+                list => list?,
+            };
+            ids.extend(list.messages.into_iter().map(|m| m.id));
+            pages += 1;
+            match list.next_page_token {
+                Some(next) if page.as_ref() == Some(&next) => {
+                    return Err(cut_off("Gmail gave the same page two times".into()));
+                }
+                Some(next) => page = Some(next),
+                None => break,
+            }
+        }
+        if pages == 1 {
+            break;
+        }
+        let after = history_id(api, Lane::Bulk).await?;
+        if after == before {
+            break;
+        }
+        before = after;
+    }
+    Ok(ids.into_iter().collect())
+}
+
+async fn has_label(api: &Api, id: &str) -> Result<bool> {
+    let list: LabelList = api.get_in(Lane::Bulk, &["labels"], &[]).await?;
+    Ok(list.labels.iter().any(|label| label.id == id))
+}
+
+fn cut_off(message: String) -> Error {
+    Error::Server {
+        message,
+        retry_after: None,
+    }
+}
+
 /// The selected label gets its own foreground quota priority, query and continuation.
 pub async fn folder_page(
     api: &Api,
@@ -375,15 +467,8 @@ pub async fn folder_page(
     } else {
         FIRST_PAGE
     });
-    let (q, label) = match folder {
-        crate::ARCHIVE_VIEW => (
-            Some("-in:inbox -in:sent -in:draft -in:trash -in:spam"),
-            None,
-        ),
-        labels::STARRED => (Some("-in:trash -in:spam"), Some(folder)),
-        _ => (None, Some(folder)),
-    };
-    let messages = list(api, Lane::Now, q, label, page.as_deref(), size).await?;
+    let (q, label) = shown_in(folder);
+    let messages = list(api, Lane::Now, q, label.as_slice(), page.as_deref(), size).await?;
     let changes = summaries(
         api,
         Lane::Now,
@@ -417,7 +502,7 @@ pub async fn search(
         return Ok(SearchPage::default());
     }
     let limit = limit.min(MAX_PAGE);
-    let page = list(api, Lane::Now, Some(&q), None, None, limit).await?;
+    let page = list(api, Lane::Now, Some(&q), &[], None, limit).await?;
     let mut seen = HashSet::new();
     let more = page.next_page_token.is_some();
     let mut remote_ids: Vec<_> = page
@@ -451,18 +536,18 @@ pub async fn search(
 }
 
 /// One newest-first page. Gmail omits spam and trash by default, including on a label query.
-async fn list(
+pub(crate) async fn list(
     api: &Api,
     lane: Lane,
     q: Option<&str>,
-    label: Option<&str>,
+    labels: &[&str],
     page: Option<&str>,
     limit: usize,
 ) -> Result<MessageList> {
     let max = page_size(limit);
     let mut query = vec![("maxResults", max.as_str()), ("includeSpamTrash", "true")];
     query.extend(q.map(|q| ("q", q)));
-    query.extend(label.map(|label| ("labelIds", label)));
+    query.extend(labels.iter().map(|&label| ("labelIds", label)));
     query.extend(page.map(|page| ("pageToken", page)));
     api.get_in(lane, &["messages"], &query).await
 }

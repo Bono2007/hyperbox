@@ -111,14 +111,7 @@ impl Engine {
         if limit == 0 {
             return Ok((Vec::new(), false));
         }
-        let worker = self
-            .loops()
-            .running
-            .get(&account)
-            .map(|r| r.worker.clone())
-            .ok_or_else(|| {
-                hyperbox_core::contract::Error::Offline("This account is not connected.".into())
-            })?;
+        let worker = self.worker(account)?;
         worker.search_page(&query, limit.min(200)).await
     }
 }

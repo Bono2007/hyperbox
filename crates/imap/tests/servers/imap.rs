@@ -93,7 +93,7 @@ pub(crate) fn subject(m: &RemoteSummary) -> String {
 }
 
 #[tokio::test]
-async fn folders_have_roles_and_skip_noselect() {
+async fn folders_have_roles_and_noselect_holds_no_mail() {
     let tls = localhost();
     let imap = FakeImap::start(Mode::Tls, &tls, PLAIN).await;
     {
@@ -110,7 +110,10 @@ async fn folders_have_roles_and_skip_noselect() {
         .folders()
         .await
         .unwrap();
-    let seen: Vec<(&str, &str, Option<FolderRole>)> = folders
+    let (seen, no_mail): (Vec<_>, Vec<_>) = folders.iter().partition(|f| f.holds_mail);
+    let no_mail: Vec<&str> = no_mail.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(no_mail, ["Parent"]);
+    let seen: Vec<(&str, &str, Option<FolderRole>)> = seen
         .iter()
         .map(|f| (f.remote_id.as_str(), f.name.as_str(), f.role))
         .collect();
@@ -226,12 +229,18 @@ async fn one_message_id_is_one_message_across_mailboxes() {
     // Another client removes the copy from Archive.
     world.imap.lock().expunge("Archive", archive_uid);
     let (calls, cursor) = sync_all(&source, Some(cursor), 10).await;
+    // The store can have the email under the id of the copy, when Hyperbox moved it there.
     assert_eq!(
         calls.concat(),
-        [Change::Folders {
-            remote_id: format!("INBOX/101:{inbox_uid}"),
-            folders: vec!["INBOX".into()],
-        }]
+        [
+            Change::Deleted {
+                remote_id: format!("Archive/102:{archive_uid}"),
+            },
+            Change::Folders {
+                remote_id: format!("INBOX/101:{inbox_uid}"),
+                folders: vec!["INBOX".into()],
+            }
+        ]
     );
 
     // … and copies it there again.
@@ -2473,6 +2482,75 @@ async fn delivery_from_a_folder_refresh_uses_the_previous_uid_boundary() {
 }
 
 #[tokio::test]
+async fn empty_header_search_does_not_leave_old_draft_revisions() {
+    for capabilities in [PLAIN, &[]] {
+        use hyperbox_core::contract::source::DraftMirror;
+        let world = World::new(capabilities).await;
+        let source = world.source();
+        let draft = |revision| {
+            DraftMirror::new("11111111-1234-4123-8123-111111111111", revision, [3; 32]).unwrap()
+        };
+        let bytes = |d: &DraftMirror| {
+            d.sign(
+                format!(
+                    "Message-ID: <{}>\r\n{}: {}\r\n\r\nBody\r\n",
+                    d.message_id(),
+                    DraftMirror::REVISION_HEADER,
+                    d.revision()
+                )
+                .as_bytes(),
+            )
+        };
+        let first = draft(1);
+        {
+            let mut server = world.imap.lock();
+            server.add_mailbox("Drafts", &["\\Drafts"], 105);
+            // A successful search with no hits, even for the copy just appended.
+            server.reject_search_keys = vec!["HEADER".into()];
+            server.search_refusal = "OK searched".into();
+            let edited = String::from_utf8(bytes(&first))
+                .unwrap()
+                .replace("Body", "Edited elsewhere");
+            server.append(
+                "Drafts",
+                &edited,
+                "11-Nov-2026 09:00:00 +0000",
+                &["\\Draft"],
+            );
+        }
+        let location = source
+            .mirror_draft(&first, Some(&bytes(&first)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(location, "Drafts/105:2");
+        // Only a missing APPENDUID needs a scan on the first save.
+        assert_eq!(
+            world.imap.lock().logged("UID FETCH 1:*").len(),
+            usize::from(capabilities.is_empty())
+        );
+        let mut next = draft(2);
+        next.attempted = true;
+        next.confirmed = Some((1, location));
+        source
+            .mirror_draft(&next, Some(&bytes(&next)))
+            .await
+            .unwrap();
+        assert_eq!(world.imap.lock().uids("Drafts"), [1, 3]);
+
+        // Restart before recording the new location. Only the signed copy can go.
+        let restarted = world.source();
+        restarted.mirror_draft(&next, None).await.unwrap();
+        assert_eq!(world.imap.lock().uids("Drafts"), [1]);
+        // An empty result must not disable later searches on this session.
+        assert_eq!(
+            world.imap.lock().logged("UID SEARCH HEADER").len(),
+            if capabilities.is_empty() { 5 } else { 3 }
+        );
+    }
+}
+
+#[tokio::test]
 async fn draft_reconciliation_recovers_after_append_and_mailbox_uid_reuse() {
     use hyperbox_core::contract::source::DraftMirror;
     const KEY: &str = "11111111-1234-4123-8123-111111111111";
@@ -2857,9 +2935,10 @@ async fn uid_search_all_sync_keys_refused_falls_back_to_uid_fetch() {
     assert!(got.contains(&"arc".to_owned()), "{got:?}");
     assert!(!got.contains(&"old".to_owned()), "{got:?}");
 
-    // Move to Archive still works when HEADER search is refused (returns Unknown because
-    // copy_outside cannot rule out another copy).
-    let moved = source
+    // Move to Archive still works when HEADER search is refused. A source that has no sync yet
+    // answers Unknown, because it cannot rule out another copy.
+    let moved = world
+        .source()
         .apply(&Action::Move {
             remote_id: "INBOX/101:2".into(),
             add: vec!["Archive".into()],

@@ -11,12 +11,14 @@ mod codec;
 mod contacts;
 mod files;
 mod folders;
+mod ids;
 mod messages;
 mod schema;
 mod search;
 mod text;
 mod threading;
 
+pub use accounts::normalize_sender_names;
 pub use contacts::{Correspondent, correspondents_in};
 /// The newest schema of the mail database that this build reads and writes.
 pub use schema::VERSION as SCHEMA_VERSION;
@@ -160,6 +162,14 @@ impl SqliteStore {
     }
 }
 
+fn set_cursor(conn: &Connection, account: AccountId, cursor: &SyncCursor) -> Result<()> {
+    let sql = "UPDATE accounts SET cursor = ? WHERE id = ?";
+    match conn.execute(sql, params![cursor.0, account.0]).db()? {
+        0 => Err(account_not_found(account)),
+        _ => Ok(()),
+    }
+}
+
 impl Store for SqliteStore {
     fn begin_calendar_sync(
         &mut self,
@@ -252,6 +262,7 @@ impl Store for SqliteStore {
     }
 
     fn add_account(&mut self, account: &Account) -> Result<AccountId> {
+        let account = accounts::normalized(account);
         let tx = self.conn.transaction().db()?;
         let id = tx
             .query_row(
@@ -266,7 +277,7 @@ impl Store for SqliteStore {
                 |r| r.get(0).map(AccountId),
             )
             .db()?;
-        accounts::save_services(&tx, id, account)?;
+        accounts::save_services(&tx, id, &account)?;
         tx.commit().db()?;
         Ok(id)
     }
@@ -293,6 +304,7 @@ impl Store for SqliteStore {
     fn update_accounts(&mut self, accounts: &[Account]) -> Result<()> {
         let tx = self.conn.transaction().db()?;
         for account in accounts {
+            let account = accounts::normalized(account);
             let changed = tx
                 .execute(
                     "UPDATE accounts SET name = ?, tone = ?, settings = ? WHERE id = ?",
@@ -307,7 +319,7 @@ impl Store for SqliteStore {
             if changed == 0 {
                 return Err(Error::NotFound(format!("account {}", account.id.0)));
             }
-            accounts::save_services(&tx, account.id, account)?;
+            accounts::save_services(&tx, account.id, &account)?;
         }
         tx.commit().db()
     }
@@ -449,9 +461,11 @@ impl Store for SqliteStore {
         folders: &[FolderId],
     ) -> Result<()> {
         let tx = self.conn.transaction().db()?;
-        let (id, _) =
+        let (id, thread) =
             messages::find(&tx, account, remote_id)?.ok_or_else(|| not_found(remote_id))?;
-        messages::set_folders(&tx, account, id, folders)?;
+        if messages::set_folders(&tx, account, id, folders)? {
+            threading::refresh(&tx, thread)?;
+        }
         tx.commit().db()
     }
 
@@ -465,11 +479,11 @@ impl Store for SqliteStore {
             let remote_id = &edit.remote_id;
             let (id, thread) =
                 messages::find(&tx, account, remote_id)?.ok_or_else(|| not_found(remote_id))?;
-            if let Some(flags) = edit.flags {
-                messages::set_flags(&tx, account, remote_id, flags)?;
-            }
             if let Some(folders) = &edit.folders {
                 messages::set_folders(&tx, account, id, folders)?;
+            }
+            if let Some(flags) = edit.flags {
+                messages::set_flags(&tx, account, remote_id, flags)?;
             }
             threads.insert(thread.0);
         }
@@ -494,9 +508,10 @@ impl Store for SqliteStore {
         if old == new {
             return Ok(());
         }
-        if let Some((dest, _)) = messages::find(&tx, account, new)? {
+        if let Some((dest, dest_thread)) = messages::find(&tx, account, new)? {
             // A foreground folder read can see the new UID before the move returns.
-            // Keep its flags and folders, and fill only the body it has not downloaded.
+            // Keep its flags and folders, carry over draft status when moving a draft to Trash,
+            // and fill only the body it has not downloaded.
             let needs_body: bool = tx
                 .query_row(
                     "SELECT body_missing FROM messages WHERE id = ?",
@@ -511,14 +526,37 @@ impl Store for SqliteStore {
                 let code = meta.code.as_deref();
                 messages::set_body(&tx, account, new, &meta.attachments, code, &body)?;
             }
+            let carry_draft =
+                messages::is_draft_row(&tx, id)? && messages::in_trash_not_sent(&tx, dest)?;
             messages::delete(&tx, id)?;
+            if carry_draft {
+                messages::mark_draft(&tx, dest)?;
+            }
             threading::refresh(&tx, thread)?;
+            if dest_thread != thread {
+                threading::refresh(&tx, dest_thread)?;
+            }
         } else {
             tx.execute(
                 "UPDATE messages SET remote_id = ? WHERE id = ?",
                 params![new, id.0],
             )
             .db()?;
+        }
+        tx.commit().db()
+    }
+
+    fn rename_ids(
+        &mut self,
+        account: AccountId,
+        folders: &[(String, String)],
+        messages: &[(String, String)],
+        cursor: Option<&SyncCursor>,
+    ) -> Result<()> {
+        let tx = self.conn.transaction().db()?;
+        ids::rename(&tx, account, folders, messages)?;
+        if let Some(cursor) = cursor {
+            set_cursor(&tx, account, cursor)?;
         }
         tx.commit().db()
     }
@@ -754,17 +792,7 @@ impl Store for SqliteStore {
     }
 
     fn set_cursor(&mut self, account: AccountId, cursor: &SyncCursor) -> Result<()> {
-        let changed = self
-            .conn
-            .execute(
-                "UPDATE accounts SET cursor = ? WHERE id = ?",
-                params![cursor.0, account.0],
-            )
-            .db()?;
-        if changed == 0 {
-            return Err(account_not_found(account));
-        }
-        Ok(())
+        set_cursor(&self.conn, account, cursor)
     }
 
     fn cached_file(

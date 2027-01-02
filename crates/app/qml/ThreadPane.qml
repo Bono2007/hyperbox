@@ -83,9 +83,14 @@ ReaderPane {
         account: root.thread ? root.thread.account.name : row?.account ?? ""
         address: root.thread ? root.thread.account.address : row?.address ?? ""
         folders: root.thread ? root.thread.folders : []
+        canAdd: root.thread?.canAdd ?? false
+        thread: root.threadId
+        provider: root.thread?.provider ?? ""
         starred: root.messages.some(m => m.starred)
         noReply: root.thread?.noReply ?? false
         onReadingKey: event => root.flickable.readingKey(event)
+        onRemoveFolder: folder => root.actions.leaveFolder(root.threadId, folder)
+        onAddFolder: root.actions.runOpen(root.threadId, "add")
     }
     // A thread that takes longer than delay-skeleton to load (LoadingEmptyKit,
     // "Loading thread").

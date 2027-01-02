@@ -1084,7 +1084,7 @@ Window {
             Binding { target: calendar.item; property: "appRail"; value: windowRail; when: !!calendar.item }
             Binding { target: calendar.item; property: "frameWidth"; value: stage.width - themeEditor.dockWidth; when: !!calendar.item }
             // One account choice for both apps: the calendar shows the account chosen in the rail.
-            Binding { target: calendar.item; property: "accountScope"; value: shell.item?.scope ?? -1; when: !!calendar.item && !!shell.item }
+            Binding { target: calendar.item; property: "accountScope"; value: shell.item?.railScope ?? -1; when: !!calendar.item && !!shell.item }
             Connections {
                 target: calendar.item
                 function onMailRequested(reason) { window.requestWorkspace(false, reason) }

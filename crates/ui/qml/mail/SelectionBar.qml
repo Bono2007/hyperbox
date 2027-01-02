@@ -32,7 +32,7 @@ T.Control {
     readonly property var actions: [
         { icon: outside ? "inbox" : "archive", text: outside ? qsTr("Move to Inbox") : qsTr("Archive"),
           label: outside ? qsTr("Move to Inbox") : qsTr("Archive"), kbd: Keymap.hint("mail.archive"), signal: "archiveClicked" },
-        { icon: "move", text: qsTr("Move"), label: qsTr("Move to folder"), kbd: Keymap.hint("mail.move"), signal: "moveClicked", blocked: moveBlocked },
+        { icon: "move", text: qsTr("Move"), label: qsTr("Move to folder…"), kbd: Keymap.hint("mail.move"), signal: "moveClicked", blocked: moveBlocked },
         { icon: markLabel === qsTr("Mark as unread") ? "mark-unread" : "mark-read", text: markLabel, label: markLabel, kbd: Keymap.hint("mail.toggleRead"), signal: "markClicked" },
         { icon: "trash", text: deleteLabel, label: deleteLabel, kbd: Keymap.hint("mail.delete"), signal: "deleteClicked" },
     ]

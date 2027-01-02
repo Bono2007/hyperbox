@@ -11,13 +11,17 @@
 //! with `Rejected`. Server copies of drafts go through `mirror_draft` (`drafts.rs`).
 
 mod apply;
+mod bins;
 mod body;
+mod deletes;
 mod drafts;
 mod folder_changes;
 mod folders;
 mod keys;
+mod listing;
 mod message;
 mod outgoing;
+mod own_moves;
 mod sync;
 
 use std::sync::{Arc, Mutex};
@@ -42,6 +46,7 @@ pub struct GraphMail {
     well_known: Mutex<Option<folders::WellKnown>>,
     folders: Mutex<folders::Memory>,
     last_mime: body::LastMime,
+    own_moves: own_moves::OwnMoves,
     /// The id of the hidden folder of outgoing drafts (`outgoing.rs`), once found.
     outgoing: Mutex<Option<String>>,
     /// The sync window in days (`with_window`); `None`: a full sync brings all mail.
@@ -99,6 +104,7 @@ impl GraphMail {
             well_known: Mutex::default(),
             folders: Mutex::default(),
             last_mime: body::LastMime::default(),
+            own_moves: own_moves::OwnMoves::default(),
             outgoing: Mutex::default(),
             window: None,
             consent_page: None,
@@ -123,11 +129,48 @@ impl MailSource for GraphMail {
             server_search: false,
             draft_mirror: true,
             body_on_demand: true,
+            hide_folder: false,
+            create_folder: true,
         })))
     }
 
     fn folders(&self) -> BoxFuture<'_, contract::Result<Vec<RemoteFolder>>> {
         Box::pin(async { self.list_folders().await.map_err(|e| self.contract(e)) })
+    }
+
+    fn create_folder<'a>(
+        &'a self,
+        parent: Option<&'a str>,
+        name: &'a str,
+    ) -> BoxFuture<'a, contract::Result<RemoteFolder>> {
+        Box::pin(self.make_folder(parent, name))
+    }
+
+    fn rename_folder<'a>(
+        &'a self,
+        folder: &'a str,
+        name: &'a str,
+    ) -> BoxFuture<'a, contract::Result<RemoteFolder>> {
+        Box::pin(self.rename(folder, name))
+    }
+
+    fn move_folder<'a>(
+        &'a self,
+        folder: &'a str,
+        parent: Option<&'a str>,
+    ) -> BoxFuture<'a, contract::Result<RemoteFolder>> {
+        Box::pin(self.put_into(folder, parent))
+    }
+
+    fn trash_folder<'a>(
+        &'a self,
+        folder: &'a str,
+    ) -> BoxFuture<'a, contract::Result<Option<RemoteFolder>>> {
+        Box::pin(async move { self.trash(folder).await.map(Some) })
+    }
+
+    fn delete_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, contract::Result<()>> {
+        Box::pin(self.delete_empty(folder))
     }
 
     fn sync<'a>(
@@ -154,6 +197,18 @@ impl MailSource for GraphMail {
     ) -> BoxFuture<'a, contract::Result<Changes>> {
         Box::pin(async move {
             self.read_folder_page(folder, from, limit)
+                .await
+                .map_err(|e| self.contract(e))
+        })
+    }
+
+    fn folder_ids<'a>(
+        &'a self,
+        folder: &'a str,
+        unread_only: bool,
+    ) -> BoxFuture<'a, contract::Result<Vec<String>>> {
+        Box::pin(async move {
+            self.list_ids(folder, unread_only)
                 .await
                 .map_err(|e| self.contract(e))
         })
@@ -212,7 +267,7 @@ impl MailSource for GraphMail {
     ) -> BoxFuture<'a, contract::Result<Option<Vec<u8>>>> {
         let lane = match priority {
             Priority::Now => Lane::Now,
-            Priority::Bulk => Lane::Sync,
+            Priority::Bulk => Lane::Bulk,
             Priority::Background => Lane::Background,
         };
         Box::pin(async move {
@@ -248,6 +303,18 @@ impl MailSource for GraphMail {
                 .await
                 .map_err(|e| self.contract(e))
         })
+    }
+
+    fn apply_all<'a>(
+        &'a self,
+        actions: &'a [Action],
+        priority: Priority,
+    ) -> BoxFuture<'a, Vec<contract::Result<Applied>>> {
+        let lane = match priority {
+            Priority::Bulk => Lane::Bulk,
+            _ => Lane::Now,
+        };
+        Box::pin(self.apply_actions(actions, lane))
     }
 
     fn mirror_draft<'a>(

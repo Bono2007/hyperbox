@@ -326,6 +326,13 @@ fn work(s: &State, account: AccountId) -> Result<Option<&'static str>> {
             Some("a send")
         } else if has("SELECT EXISTS(SELECT 1 FROM draft_mirrors WHERE account = ? AND pending)")? {
             Some("draft copies")
+        } else if has("SELECT EXISTS(SELECT 1 FROM hidden_changes WHERE account = ?)")?
+            || has("SELECT EXISTS(SELECT 1 FROM folder_renames WHERE account = ?)")?
+            || has("SELECT EXISTS(SELECT 1 FROM folder_moves WHERE account = ?)")?
+            || has("SELECT EXISTS(SELECT 1 FROM label_deletes WHERE account = ?)")?
+            || has("SELECT EXISTS(SELECT 1 FROM folder_removals WHERE account = ?)")?
+        {
+            Some("a folder change")
         } else {
             None
         },
@@ -434,6 +441,25 @@ fn finish(s: &mut State, account: AccountId) -> Result<()> {
     let tx = s.queue.conn.transaction().db()?;
     tx.execute("DELETE FROM moves WHERE account = ?", [account.0])
         .db()?;
+    // They name the ids of the old server.
+    for table in [
+        "finished",
+        "folder_changes",
+        "folder_change_items",
+        "hidden_changes",
+        "folder_renames",
+        "folder_moves",
+        "label_deletes",
+        "label_delete_emails",
+        "folder_removals",
+        "no_folder_in_trash",
+    ] {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE account = ?"),
+            [account.0],
+        )
+        .db()?;
+    }
     tx.execute(
         "DELETE FROM move_plan WHERE account = ? AND new IS NOT NULL",
         [account.0],
@@ -699,12 +725,15 @@ fn folder_map(
             taken.insert(to.to_owned());
         }
     }
-    let unmapped: Vec<&Folder> = imap
+    // A Folder that only holds Folders has no mail to pair.
+    let holders: Vec<&Folder> = imap.iter().filter(|f| f.holds_mail).collect();
+    let unmapped: Vec<&Folder> = holders
         .iter()
+        .copied()
         .filter(|f| !map.contains_key(&f.remote_id))
         .collect();
     for f in unmapped {
-        if !unique(&f.name, imap.iter().map(|f| f.name.as_str())) {
+        if !unique(&f.name, holders.iter().map(|f| f.name.as_str())) {
             continue;
         }
         if let Some(g) = graph.iter().find(|g| {

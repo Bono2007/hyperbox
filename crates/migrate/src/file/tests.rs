@@ -360,3 +360,35 @@ fn the_first_format_still_reads() {
     std::fs::copy(&fixture, &path).unwrap();
     check(&open(&path, None).unwrap());
 }
+
+#[test]
+fn archive_decodes_rfc2047_sender_and_alias_names() {
+    use hyperbox_core::contract::model::{Address, Identity};
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("Hyperbox.hyperbox");
+    let mut row = account(1, "ana@example.com");
+    row.sender_name = Some("=?UTF-8?B?0JjQstCw0L0g0J/QtdGC0YDQvtCy?=".into());
+    row.identities = vec![
+        Identity {
+            address: Address {
+                name: Some("=?ISO-8859-1?Q?Ren=E9?=".into()),
+                email: "rene@example.com".into(),
+            },
+        },
+        Identity {
+            address: Address {
+                name: Some("=?UTF-8?Q?___?=".into()),
+                email: "blank@example.com".into(),
+            },
+        },
+    ];
+    let w = Writer::create(&dir.path().join("export"), &about(), None).unwrap();
+    w.account(&row).unwrap();
+    w.finish(&path, &|| true).unwrap();
+
+    let loaded = open(&path, None).unwrap().accounts().unwrap().remove(0);
+    assert_eq!(loaded.sender_name.as_deref(), Some("Иван Петров"));
+    assert_eq!(loaded.identities[0].address.name.as_deref(), Some("René"));
+    assert_eq!(loaded.identities[1].address.name, None);
+}

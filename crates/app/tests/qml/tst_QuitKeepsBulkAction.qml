@@ -45,8 +45,8 @@ Item {
                   check(test.ids.every(id => shell.threads.rowOf(id) >= 0), "the rows are still in the list")
                   shell.compose.quit()
                   check(test.quit, "the quit ran")
-                  shell.compose.toast.dismiss()
               } },
+            { what: "the toast comes with the end of the action", until: () => shell.compose.toast.visible, then: () => shell.compose.toast.dismiss() },
             { what: "the toast goes", until: () => !shell.compose.toast.visible }
         ]
     }

@@ -78,6 +78,7 @@ pub(crate) async fn mirror(
                 session,
                 mailbox.exists.saturating_add(1),
                 draft.message_id(),
+                true,
             )
             .await?
             .into_iter()
@@ -131,10 +132,15 @@ async fn owned(
     epoch: u32,
     exists: u32,
 ) -> Result<(UidSet, Vec<(u32, i64, String)>)> {
-    let hits: UidSet = find_draft_uids(session, exists, draft.message_id())
-        .await?
-        .into_iter()
-        .collect();
+    let hits: UidSet = find_draft_uids(
+        session,
+        exists,
+        draft.message_id(),
+        draft.attempted || draft.confirmed.is_some(),
+    )
+    .await?
+    .into_iter()
+    .collect();
     let mut copies = Vec::new();
     if hits.is_empty() {
         return Ok((hits, copies));
@@ -206,20 +212,28 @@ async fn owned(
     Ok((hits, copies))
 }
 
-/// Finds UIDs in the selected Drafts folder whose Message-ID contains `message_id`. Falls back
-/// to scanning Drafts headers with `UID FETCH 1:*` when the server refuses `UID SEARCH HEADER`.
-async fn find_draft_uids(session: &mut Session, exists: u32, message_id: &str) -> Result<Vec<u32>> {
+/// iCloud can accept a header search but miss a recent APPEND. Check the headers
+/// directly on an empty result if a copy can already exist. A first save need not scan.
+async fn find_draft_uids(
+    session: &mut Session,
+    exists: u32,
+    message_id: &str,
+    may_have_copy: bool,
+) -> Result<Vec<u32>> {
     if !session.search_refused(SearchForm::Header) {
         let search = Command::search()
             .raw("HEADER Message-ID")
             .string(message_id);
-        if let Some(uids) = session.try_message_id_search(search).await? {
-            return Ok(uids);
+        match session.try_message_id_search(search).await? {
+            Some(uids) if !uids.is_empty() || !may_have_copy => return Ok(uids),
+            Some(_) => {}
+            None => {
+                log::info!(
+                    "IMAP: the server refused UID SEARCH HEADER Message-ID; falling back to UID FETCH in Drafts"
+                );
+                session.set_search_refused(SearchForm::Header);
+            }
         }
-        log::info!(
-            "IMAP: the server refused UID SEARCH HEADER Message-ID; falling back to UID FETCH in Drafts"
-        );
-        session.set_search_refused(SearchForm::Header);
     }
     if exists == 0 {
         return Ok(Vec::new());

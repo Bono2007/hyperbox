@@ -31,11 +31,13 @@
 mod account;
 mod bodies;
 pub mod calendar;
+mod change_lane;
 mod clock;
 mod codes;
 mod db;
 mod deletes;
 mod delta;
+pub use delta::bins;
 mod departed;
 mod draft_mirror;
 mod drafts;
@@ -44,26 +46,39 @@ pub use calendar::window as calendar_window;
 pub use drafts::{DiscardedEditor, DraftLocation, EditorDraft};
 mod edits;
 mod files;
+mod finished;
+mod folder_list;
+mod folder_moves;
+mod hidden_changes;
 mod invitations;
 pub use files::{FileOptions, QUIET, private_dir, safe_name};
+pub use folder_moves::{DeleteWay, way as delete_way};
 pub use invitations::{Invitation, Outcome as InvitationOutcome};
 mod jobs;
+mod label_deletes;
 pub use jobs::{FailedJob, MAX_ATTEMPTS};
 mod leftovers;
 mod local;
-pub use local::{Mark, Marked, Moved};
+pub use local::{Change, Mark, Marked, Movable, Moved, filed, movable};
 mod moving;
+mod new_folders;
 pub use moving::gmail::{GmailCopy, GmailIds, GmailName, GmailRow};
 pub use moving::{KeyListing, KeyPage, MessageKey, Switched};
 mod outbox_lane;
 mod outcomes;
 pub use outcomes::{OutboxEnd, OutboxOutcome, SyncedCopy};
 mod pace;
+mod path_renames;
+mod paths;
+pub use paths::{FolderPaths, Pair as IdPair};
 mod previews;
+mod progress;
 pub use previews::OutboxPreview;
+pub use progress::LargeChange;
 mod queue;
 mod scheduled;
 pub use queue::VERSION as QUEUE_SCHEMA_VERSION;
+mod renames;
 mod replies;
 pub use replies::{Reminder, RepliedFirst, Watch};
 mod search;
@@ -72,9 +87,14 @@ mod sending;
 mod sent_bodies;
 mod sent_elsewhere;
 mod syncing;
+mod vanished_drafts;
 mod watching;
+mod whole_folder;
+pub use folder_list::FolderList;
+pub use whole_folder::removing::FolderContents;
+pub use whole_folder::{FolderChange, FolderChangeId, FolderChanged};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -82,10 +102,11 @@ use std::time::Duration;
 
 use hyperbox_core::contract::calendar::Rsvp;
 use hyperbox_core::contract::model::{
-    Account, AccountId, Address, Draft, FlagChanges, FolderId, MessageId, ThreadId, Timestamp,
+    Account, AccountId, Address, Draft, FlagChanges, Folder, FolderId, MessageId, ThreadId,
+    Timestamp,
 };
 use hyperbox_core::contract::session::Session;
-use hyperbox_core::contract::source::SyncCursor;
+use hyperbox_core::contract::source::{MailSource, SyncCursor};
 use hyperbox_core::contract::store::Store;
 use hyperbox_core::contract::{Blocked, Error, Result};
 use hyperbox_core::debug_fetch;
@@ -98,6 +119,7 @@ use bodies::{Fetched, InFlight};
 use clock::Clock;
 use db::Db;
 use queue::{NewOutbox, Queue};
+use whole_folder::removing::check_not_deleted;
 
 /// How often an Account asks its server for changes, unless [`Engine::wake`] asks sooner.
 pub const DEFAULT_POLL: Duration = Duration::from_secs(60);
@@ -231,6 +253,20 @@ pub enum CalendarOutcome {
     },
 }
 
+/// What [`Engine::restore_folder`] needs to undo an [`Engine::delete_folder`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DeletedFolder {
+    pub folder: FolderId,
+    pub name: String,
+    /// Where it was; `None`: at the top level.
+    pub parent: Option<FolderId>,
+    /// Folders that are labels (Gmail): the delete that waits for [`Engine::end_folder_undo`].
+    pub labels: Option<i64>,
+    /// The emails go to Trash in groups ([`DeleteWay::Groups`]): the delete that waits for
+    /// [`Engine::end_folder_undo`].
+    pub groups: Option<i64>,
+}
+
 /// What the app shows. Receive them with [`Engine::events`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -285,6 +321,14 @@ pub enum Event {
         account: AccountId,
         messages: Vec<(MessageId, Option<Timestamp>)>,
     },
+    /// How far a change of a whole folder is: after its start, a few times in a second while it
+    /// goes, and once with [`LargeChange::ended`]. Read the others with [`Engine::large_changes`].
+    LargeChange(LargeChange),
+    /// The engine changed the record of the Account in the store: the Folder that the person chose
+    /// for Archive has a new id. Read it again.
+    AccountChanged {
+        account: AccountId,
+    },
     /// The Account's Threads changed in the store: reload the lists that show them.
     ThreadsChanged {
         account: AccountId,
@@ -333,6 +377,48 @@ pub enum Event {
         account: AccountId,
         error: Error,
     },
+    /// The server refused for good to hide the Folder with this `name` (or to show it, `hidden: false`):
+    /// it is back as before. One event for one [`Engine::set_hidden`].
+    FolderRefused {
+        account: AccountId,
+        folder: FolderId,
+        name: String,
+        hidden: bool,
+    },
+    /// The server refused for good to move the Folder with this `name` into `parent` (`None`: the
+    /// top level): it is back in its old place. One event for one [`Engine::move_folder`].
+    FolderMoveRefused {
+        account: AccountId,
+        folder: FolderId,
+        name: String,
+        parent: Option<FolderId>,
+    },
+    /// The server refused for good to delete the Folder with this `name`: it is back in its old
+    /// place. A label comes back with a new id.
+    FolderDeleteRefused {
+        account: AccountId,
+        folder: FolderId,
+        name: String,
+    },
+    /// The Folder with this `name` is shown again after [`Engine::delete_folder_forever`], with what
+    /// is left in it: the server refused, an email or a Folder came into it, or another device took
+    /// it out of Trash. `refused`: it was the server.
+    FolderStays {
+        account: AccountId,
+        folder: FolderId,
+        name: String,
+        refused: bool,
+    },
+    /// The server refused for good to take the Folder with this `name` out of Trash and into
+    /// `parent` (`None`: the top level), so it stays there. `taken`: a Folder in `parent` has the
+    /// name already.
+    FolderStaysInTrash {
+        account: AccountId,
+        folder: FolderId,
+        name: String,
+        parent: Option<FolderId>,
+        taken: bool,
+    },
     /// A service of the Account is blocked (contract v14d): it waits for
     /// [`Engine::retry_service`]. The other services go on. `help` is the provider's page for
     /// the fix. Sent again when a retry is blocked again.
@@ -367,6 +453,8 @@ pub struct Engine {
     inner: Arc<Inner>,
 }
 
+type PathsOf = Box<dyn Fn(&Arc<dyn MailSource>) -> Option<Arc<dyn FolderPaths>> + Send + Sync>;
+
 struct Inner {
     metered: tokio::sync::watch::Sender<bool>,
     power_saver: tokio::sync::watch::Sender<bool>,
@@ -387,6 +475,8 @@ struct Inner {
     files: std::sync::OnceLock<Arc<files::Files>>,
     /// The Outbox Messages of the newest sends as the reader shows them.
     previews: Arc<previews::Previews>,
+    /// [`Engine::set_folder_paths`].
+    paths: std::sync::OnceLock<PathsOf>,
     /// When each Account last synced, for the reply watches.
     synced: Arc<replies::Synced>,
     /// The task that checks the reply watches ([`replies`]).
@@ -526,6 +616,7 @@ impl Engine {
             preload_slot: tokio::sync::Semaphore::new(1),
             files: std::sync::OnceLock::new(),
             previews: Arc::default(),
+            paths: std::sync::OnceLock::new(),
             synced,
             watcher: Mutex::new(Some(watcher)),
         });
@@ -559,6 +650,25 @@ impl Engine {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// The Folders that did not open in the last sync of their Account.
+    pub fn unopened(&self) -> HashSet<FolderId> {
+        let loops = self.loops();
+        let closed = loops.running.values().flat_map(|r| {
+            let closed = r.worker.unopened.lock();
+            closed.unwrap_or_else(PoisonError::into_inner).clone()
+        });
+        closed.collect()
+    }
+
+    /// Whether [`Engine::set_hidden`] can do something for this Account. Yes also before its
+    /// source answered for the first time: the change waits for it.
+    pub fn hides_folders(&self, account: AccountId) -> bool {
+        self.loops().running.get(&account).is_some_and(|r| {
+            let known = r.worker.capabilities.borrow();
+            known.as_ref().is_none_or(|c| c.hide_folder)
+        })
     }
 
     /// Saves a new Account in the store (`account.id` is ignored) and returns its id. Start
@@ -595,6 +705,16 @@ impl Engine {
         Ok(())
     }
 
+    /// For the sources whose Folder ids are paths (IMAP): `of` gives the one that knows the new ids
+    /// after a rename, `None` for a source with constant ids. Call it once, before the first
+    /// [`Engine::start`].
+    pub fn set_folder_paths(
+        &self,
+        of: impl Fn(&Arc<dyn MailSource>) -> Option<Arc<dyn FolderPaths>> + Send + Sync + 'static,
+    ) {
+        let _ = self.inner.paths.set(Box::new(of));
+    }
+
     /// Starts the Account's loop with its services (contract v14a): it syncs `session.mail`, now
     /// and every `poll`, and sends the queued actions. The Outbox lane beside it sends the due
     /// Messages with `session.submit`. The calendar
@@ -615,6 +735,9 @@ impl Engine {
             return Err(Error::Invalid("The account syncs already.".into()));
         }
         let signals = Arc::new(Signals::default());
+        let paths = self.inner.paths.get().and_then(|of| of(&session.mail));
+        // A stop can have cut a rename off.
+        let paths_unsure = AtomicBool::new(paths.is_some());
         let started = session.clone();
         let Session {
             mail,
@@ -633,6 +756,8 @@ impl Engine {
             signals,
             poll,
             capabilities: Default::default(),
+            change_connection: Default::default(),
+            unknown_ids: Default::default(),
             full_diff_poll: Default::default(),
             streaming: AtomicBool::new(false),
             calendar_streamed: AtomicBool::new(false),
@@ -643,15 +768,26 @@ impl Engine {
             blocked: Default::default(),
             sync_works: std::sync::atomic::AtomicBool::new(true),
             jobs_wait_for_sync: Default::default(),
+            jobs_ask_for_sync: Default::default(),
             jobs_wait_for_keyring: Default::default(),
             pace: Default::default(),
+            told: Default::default(),
             refused: Default::default(),
             unopened: Default::default(),
+            new_folders: Default::default(),
+            done_hides: Default::default(),
+            renames: Default::default(),
+            paths,
+            paths_unsure,
+            rename_turn: Default::default(),
+            done_moves: Default::default(),
+            move_turn: Default::default(),
         });
         let running = Arc::clone(&worker);
         let task = self.inner.runtime.spawn(async move {
             tokio::join!(
                 Arc::clone(&running).run(),
+                running.run_changes(),
                 running.prefetch_during_sync(),
                 running.fetch_arrivals(),
                 running.watch_folders(),
@@ -854,7 +990,9 @@ impl Engine {
             .get(&account)
             .map(|r| r.worker.clone())
             .ok_or_else(|| Error::Invalid("The account does not sync.".into()))?;
-        worker.foreground_page(&folder, from.as_ref()).await
+        worker
+            .foreground_page(&folder, from.as_ref(), syncing::Asks::Person)
+            .await
     }
 
     /// Asks the Account's loop for one page of mail older than its sync window (contract v8),
@@ -952,8 +1090,9 @@ impl Engine {
     pub fn wake(&self, account: AccountId) {
         if let Some(r) = self.loops().running.get(&account) {
             r.worker.source.refresh();
-            r.worker.forget_refused_send();
+            r.worker.forget_refused_sign_in();
             r.worker.signals.wake.notify_one();
+            r.worker.signals.kick_changes.notify_one();
             r.worker.signals.outbox.notify_one();
             r.worker.signals.calendar_wake.notify_one();
         }
@@ -1032,35 +1171,89 @@ impl Engine {
     /// what changed and why the rest did not.
     pub async fn mark(&self, marks: Vec<Mark>) -> Result<Marked> {
         let (accounts, marked) = self.inner.db.call(move |s| local::mark(s, marks)).await?;
-        if let Err(e) = self.inner.db.publish_edits().await {
-            // The journal keeps the rest, and the next call publishes it.
-            log::warn!("the jobs of a large change wait: {e}");
-        }
-        for &account in &accounts {
-            self.changed(account);
-        }
+        self.wrote(&accounts).await;
         match marked.error {
             Some(error) if accounts.is_empty() => Err(error),
             _ => Ok(marked),
         }
     }
 
-    /// Takes the Thread out of the Inbox. `Error::Rejected` for an IMAP Account without an
-    /// Archive folder, before any change.
+    /// Changes the Folders of many Threads at once ([`Change`]; no two for one Thread). The answer
+    /// has one result for each change, in order: what it did, or why it did nothing. One that
+    /// cannot change does not stop the others. The store takes the ones of an Account in one
+    /// write, all or none, and the lists reload once for each Account.
+    /// A "No reply yet" reminder of a Thread that is archived or deleted ends with it.
+    pub async fn change(&self, changes: Vec<Change>) -> Result<Vec<Result<Vec<Moved>>>> {
+        /// A read of a Thread loads its text too, and the engine does nothing else during it.
+        const SLICE: usize = 200;
+        if changes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ends = |c: &Change| match c {
+            Change::Archive(thread) | Change::Trash(thread) => Some(*thread),
+            _ => None,
+        };
+        let ended: Vec<ThreadId> = changes.iter().filter_map(ends).collect();
+        self.dismiss_reminders(ended).await?;
+        if let [change] = changes.as_slice() {
+            let change = change.clone();
+            return Ok(vec![self.change_one(change).await]);
+        }
+
+        let mut plans = Vec::with_capacity(changes.len());
+        for slice in changes.chunks(SLICE) {
+            let slice = slice.to_vec();
+            let read = move |store: &dyn Store| Ok(local::plan_all(store, &slice));
+            plans.extend(self.inner.db.read(read).await?);
+        }
+        let write = move |s: &mut db::State| local::write_all(s, &changes, plans);
+        let (accounts, results) = self.inner.db.call(write).await?;
+        self.wrote(&accounts).await;
+        Ok(results)
+    }
+
+    async fn change_one(&self, change: Change) -> Result<Vec<Moved>> {
+        let run = move |s: &mut db::State| local::change(s, &change);
+        let (changed, moved) = self.inner.db.call(run).await?;
+        self.changed(changed.account);
+        changed.error.map_or(Ok(moved), Err)
+    }
+
+    /// The one result of [`Engine::change`] for one change.
+    async fn change_thread(&self, change: Change) -> Result<Vec<Moved>> {
+        let mut results = self.change(vec![change]).await?;
+        results.pop().unwrap_or_else(|| Ok(Vec::new()))
+    }
+
+    /// The store has a large change of these Accounts: its jobs go in the queue, and the lists
+    /// reload.
+    async fn wrote(&self, accounts: &[AccountId]) {
+        if let Err(e) = self.inner.db.publish_edits().await {
+            // The journal keeps the rest, and the next call publishes it.
+            log::warn!("the jobs of a large change wait: {e}");
+        }
+        for &account in accounts {
+            self.changed(account);
+        }
+    }
+
+    /// Takes the Thread out of the Inbox. `Error::Invalid` for an Account that needs an Archive
+    /// folder and has none, before any change.
     /// A "No reply yet" reminder of the Thread ends with it.
     pub async fn archive(&self, thread: ThreadId) -> Result<()> {
-        self.dismiss_reminder(thread).await?;
-        self.local(move |s| local::archive(s, thread)).await
+        self.change_thread(Change::Archive(thread)).await.map(drop)
     }
 
     /// Undoes [`Engine::archive`]: the Thread's Messages that are not in Sent go back to the
     /// Inbox (from the Archive Folder that archive chose). `Error::Rejected` for an Account
     /// without an Inbox Folder.
     pub async fn unarchive(&self, thread: ThreadId) -> Result<()> {
-        self.local(move |s| local::unarchive(s, thread)).await
+        self.change_thread(Change::Unarchive(thread))
+            .await
+            .map(drop)
     }
 
-    /// Adds Folders to and removes Folders from every Message of the Thread.
+    /// [`Change::Folders`].
     /// `Error::Invalid` for a Folder of another Account; `Error::Rejected` when an IMAP
     /// Message would be left in no Folder.
     pub async fn move_to(
@@ -1069,8 +1262,12 @@ impl Engine {
         add: Vec<FolderId>,
         remove: Vec<FolderId>,
     ) -> Result<()> {
-        self.local(move |s| local::move_to(s, thread, &add, &remove))
-            .await
+        let change = Change::Folders {
+            thread,
+            add,
+            remove,
+        };
+        self.change_thread(change).await.map(drop)
     }
 
     /// Moves the Thread to the Folder `to`. `from` is the Folder that the person looks at; without
@@ -1083,33 +1280,29 @@ impl Engine {
         to: FolderId,
         from: Option<FolderId>,
     ) -> Result<Vec<Moved>> {
-        let (changed, moved) = self
-            .inner
-            .db
-            .call(move |s| local::move_thread(s, thread, to, from))
-            .await?;
-        self.changed(changed.account);
-        changed.error.map_or(Ok(moved), Err)
+        self.change_thread(Change::Move { thread, to, from }).await
     }
 
     /// Undoes [`Engine::move_thread`] to `to`: each Message gets its own Folders back.
     /// `Error::NotFound` when no Message is left; `Error::Rejected` when the Folder that a
     /// Message left is gone and it would be in none.
     pub async fn move_back(&self, to: FolderId, messages: Vec<Moved>) -> Result<()> {
-        self.local(move |s| local::move_back(s, to, &messages))
+        let to = Some(to);
+        self.change_thread(Change::Back { to, messages })
             .await
+            .map(drop)
     }
 
     /// Moves the Thread to the trash. A "No reply yet" reminder of the Thread ends with it.
     pub async fn trash(&self, thread: ThreadId) -> Result<()> {
-        self.dismiss_reminder(thread).await?;
-        self.local(move |s| local::trash(s, thread)).await
+        self.change_thread(Change::Trash(thread)).await.map(drop)
     }
 
-    /// Deletes these Messages for good, with no Undo: the ones that are in the trash or Spam now.
+    /// Deletes these Messages for good, with no Undo: the ones that are in the trash, in a Folder
+    /// inside it or in Spam now.
     /// Returns how many. When it stops part-way with an error, the Messages before are deleted.
     ///
-    /// Each one leaves the server only while it is still in the trash or Spam there. The ones
+    /// Each one leaves the server only while it is still in such a Folder there. The ones
     /// that the server does not delete come back, with one [`Event::DeleteRefused`] for all.
     pub async fn delete_forever(&self, messages: Vec<MessageId>) -> Result<usize> {
         let deleted = self
@@ -1117,13 +1310,168 @@ impl Engine {
             .db
             .call(move |s| {
                 let db::State { store, queue } = s;
-                queue.delete_forever(store.as_mut(), &messages)
+                queue.delete_forever(store.as_mut(), &messages, &[], None)
             })
             .await?;
         for account in deleted.accounts {
             self.changed(account);
         }
         deleted.error.map_or(Ok(deleted.count), Err)
+    }
+
+    /// Changes every email of a Folder, also the ones that are not on this computer; with
+    /// `unread_only`, the unread ones ([`FolderChange`]). The server gives the list, so mail that
+    /// comes later is not in it, and a restart goes on with the same list. A Message changes alone,
+    /// without the rest of its Thread. When the list fails (offline), nothing changes.
+    ///
+    /// The Undo waits until the caller says that nobody can undo any more
+    /// ([`Engine::forget_folder_change`]) or Hyperbox stops.
+    pub async fn change_folder(
+        &self,
+        account: AccountId,
+        folder: FolderId,
+        unread_only: bool,
+        change: FolderChange,
+    ) -> Result<FolderChanged> {
+        let scope = match unread_only {
+            true => folder_list::Scope::Unread,
+            false => folder_list::Scope::All,
+        };
+        self.change_scope(account, folder, scope, change).await
+    }
+
+    async fn change_scope(
+        &self,
+        account: AccountId,
+        folder: FolderId,
+        scope: folder_list::Scope,
+        change: FolderChange,
+    ) -> Result<FolderChanged> {
+        let worker = self.worker(account)?;
+        let (changed, ended) = worker.change_folder(folder, scope, change).await?;
+        self.changed(account);
+        self.dismiss_reminders(ended).await?;
+        Ok(changed)
+    }
+
+    /// Every email that the Folder has now, also the ones that are not on this computer, to change
+    /// them later as one selection. Changes nothing, and mail that comes later is not in it.
+    pub async fn list_folder(&self, account: AccountId, folder: FolderId) -> Result<FolderList> {
+        self.worker(account)?.list_folder(folder).await
+    }
+
+    /// [`Engine::change_folder`] for the emails of `list`, without these Threads. An email that
+    /// left the Folder since the list stays as it is.
+    pub async fn change_listed(
+        &self,
+        list: Arc<FolderList>,
+        without: Vec<ThreadId>,
+        change: FolderChange,
+    ) -> Result<FolderChanged> {
+        let (account, folder) = (list.account(), list.folder());
+        let scope = folder_list::Scope::Listed(list, without);
+        self.change_scope(account, folder, scope, change).await
+    }
+
+    /// [`Engine::count_deletable`] for the emails that [`Engine::change_listed`] takes.
+    pub async fn count_listed(
+        &self,
+        list: Arc<FolderList>,
+        without: Vec<ThreadId>,
+    ) -> Result<usize> {
+        let (account, folder) = (list.account(), list.folder());
+        let scope = folder_list::Scope::Listed(list, without);
+        self.worker(account)?.count_deletable(folder, scope).await
+    }
+
+    /// For each of these Threads the number of its emails that are in `list`: with the mail that
+    /// came to this computer after the list.
+    pub async fn listed(
+        &self,
+        list: Arc<FolderList>,
+        threads: Vec<ThreadId>,
+    ) -> Result<Vec<(ThreadId, usize)>> {
+        let read = move |s: &dyn Store| list.count(s, &threads);
+        self.inner.db.read(read).await
+    }
+
+    /// How many emails [`FolderChange::DeleteForever`] would take from this Folder now: the server
+    /// says it, so the ones that are not on this computer count. Changes nothing.
+    pub async fn count_deletable(&self, account: AccountId, folder: FolderId) -> Result<usize> {
+        let all = folder_list::Scope::All;
+        self.worker(account)?.count_deletable(folder, all).await
+    }
+
+    /// What is in a Folder inside Trash now, on the server, with the Folders inside it. An error
+    /// says that it cannot go for good, or that the server gives no answer (offline). Changes
+    /// nothing.
+    pub async fn folder_contents(
+        &self,
+        account: AccountId,
+        folder: FolderId,
+    ) -> Result<FolderContents> {
+        self.worker(account)?.folder_contents(folder).await
+    }
+
+    /// Deletes a Folder inside Trash for good with these `contents`, with no Undo. It leaves
+    /// [`Self::folders_being_deleted`] when the server has done it, also after a restart. What came
+    /// into it after `contents` stays, and the Folder with it: [`Event::FolderStays`]. After an
+    /// error (offline) nothing changed.
+    pub async fn delete_folder_forever(
+        &self,
+        account: AccountId,
+        contents: &FolderContents,
+    ) -> Result<()> {
+        self.worker(account)?
+            .delete_folder_forever(contents)
+            .await?;
+        self.changed(account);
+        Ok(())
+    }
+
+    /// The Folders that [`Self::delete_folder_forever`] removes now. The store still has them, and
+    /// nothing shows them.
+    pub async fn folders_being_deleted(
+        &self,
+        accounts: Vec<AccountId>,
+    ) -> Result<HashSet<FolderId>> {
+        let read = move |s: &db::State| {
+            let mut folders = HashSet::new();
+            for account in accounts {
+                folders.extend(whole_folder::removing::being_deleted(s, account)?);
+            }
+            Ok(folders)
+        };
+        self.inner.db.read_both(read).await
+    }
+
+    /// Undoes [`Engine::change_folder`]: each email gets back what it had, and one that something
+    /// else changed since stays as it is. Returns how many change. `Error::NotFound` when the Undo
+    /// is gone. After another error (offline) nothing changed, and the Undo is still there.
+    pub async fn undo_folder_change(&self, id: FolderChangeId) -> Result<usize> {
+        let changed = self.worker(id.account)?.undo_folder_change(id).await?;
+        self.changed(id.account);
+        Ok(changed)
+    }
+
+    /// The changes of whole folders that a server has not finished, of every account, the oldest
+    /// first; also the ones of before a restart. [`Event::LargeChange`] says each news, and the
+    /// end. The Undo of a change ends it here, and is none itself.
+    pub async fn large_changes(&self) -> Result<Vec<LargeChange>> {
+        let changes = self.inner.db.call(|s| s.queue.large_changes(None)).await?;
+        Ok(changes.into_iter().filter(|c| !c.ended).collect())
+    }
+
+    /// Nobody can undo the change any more: its list goes. The change itself goes on.
+    pub async fn forget_folder_change(&self, id: FolderChangeId) -> Result<()> {
+        let forget = move |s: &mut db::State| s.queue.forget_folder_change(id);
+        self.inner.db.call(forget).await
+    }
+
+    fn worker(&self, account: AccountId) -> Result<Arc<account::Worker>> {
+        let loops = self.loops();
+        let running = loops.running.get(&account).map(|r| Arc::clone(&r.worker));
+        running.ok_or_else(|| Error::Offline("This account is not connected.".into()))
     }
 
     /// Moves one server draft to the trash, and not the Thread it answers. Gives the Folders it
@@ -1141,7 +1489,9 @@ impl Engine {
     /// Undoes [`Engine::trash`]: each Message in the trash goes back to its own Folders, as they
     /// were before. `Error::NotFound` when no Message is left.
     pub async fn restore(&self, messages: Vec<(MessageId, Vec<FolderId>)>) -> Result<()> {
-        self.local(move |s| local::restore(s, &messages)).await
+        self.change_thread(Change::Restore { messages })
+            .await
+            .map(drop)
     }
 
     /// The reminders that fired ("No reply yet"), with their Threads as the store has them now.
@@ -1151,10 +1501,17 @@ impl Engine {
 
     /// Ends the fired reminders of the Thread; its lists reload.
     pub async fn dismiss_reminder(&self, thread: ThreadId) -> Result<()> {
+        self.dismiss_reminders(vec![thread]).await
+    }
+
+    async fn dismiss_reminders(&self, threads: Vec<ThreadId>) -> Result<()> {
+        if threads.is_empty() {
+            return Ok(());
+        }
         let changed = self
             .inner
             .db
-            .call(move |s| replies::dismiss(s, thread))
+            .call(move |s| replies::dismiss(s, &threads))
             .await?;
         for account in changed {
             self.emit(Event::ThreadsChanged { account });
@@ -1629,7 +1986,8 @@ impl Engine {
             stop(r.task).await;
             stop(r.outbox).await;
             r.calendar.stop().await;
-            drop(r.worker.signals.page_gate.lock().await);
+            drop(r.worker.signals.reads.lock().await);
+            drop(r.worker.changes_too().await);
         }
         self.inner
             .states
@@ -1673,7 +2031,7 @@ impl Engine {
                     s.store.as_mut(),
                     account,
                     &job,
-                    edits::Resolution::Rejected,
+                    edits::Resolution::Rejected { gone: false },
                 )?;
                 Ok((account, reconcile))
             })
@@ -1682,6 +2040,150 @@ impl Engine {
         if reconcile && let Some(r) = self.loops().running.get(&account) {
             r.worker.signals.wake.notify_one();
         }
+        Ok(())
+    }
+
+    /// Hides Folders of an Account from the folder list, or shows them again: at once in the
+    /// store, then on the server. Gives the Folders that changed, for an undo.
+    pub async fn set_hidden(
+        &self,
+        account: AccountId,
+        folders: Vec<FolderId>,
+        hidden: bool,
+    ) -> Result<Vec<FolderId>> {
+        let changed = self
+            .inner
+            .db
+            .call(move |s| hidden_changes::hide(s, account, &folders, hidden))
+            .await?;
+        if !changed.is_empty() {
+            self.changed(account);
+        }
+        Ok(changed)
+    }
+
+    /// Whether [`Engine::create_folder`] can make a Folder at the top level of this Account. In a
+    /// Folder its `rights` decide.
+    pub fn creates_folders(&self, account: AccountId) -> bool {
+        self.worker(account).is_ok_and(|w| w.creates_folders())
+    }
+
+    /// Makes a Folder on the server, at the top level or in `parent`, and saves it. Nothing waits
+    /// in the queue: an error says that there is no new Folder (offline too).
+    pub async fn create_folder(
+        &self,
+        account: AccountId,
+        parent: Option<FolderId>,
+        name: &str,
+    ) -> Result<Folder> {
+        self.worker(account)?.create_folder(parent, name).await
+    }
+
+    /// Gives a Folder a new name on the server and saves it; its [`FolderId`] stays. An error says that it
+    /// has its old name (offline too).
+    pub async fn rename_folder(
+        &self,
+        account: AccountId,
+        folder: FolderId,
+        name: &str,
+    ) -> Result<Folder> {
+        self.worker(account)?.rename_folder(folder, name).await
+    }
+
+    /// Moves a Folder with all that is inside into `parent` (`None`: the top level): at once in
+    /// the store, then on the server. Gives the parent from before, for an undo. An error says
+    /// that this place cannot have it, and nothing changed.
+    pub async fn move_folder(
+        &self,
+        account: AccountId,
+        folder: FolderId,
+        parent: Option<FolderId>,
+    ) -> Result<Option<FolderId>> {
+        let old = self
+            .inner
+            .db
+            .call(move |s| {
+                check_not_deleted(s, account, folder)?;
+                folder_moves::start(s, account, folder, parent)
+            })
+            .await?;
+        if old != parent {
+            self.changed(account);
+        }
+        Ok(old)
+    }
+
+    /// Deletes a Folder with all that is inside: at once in the store, then on the server. A
+    /// provider with real folders moves it into Trash. Labels (Gmail) go for good, and where Trash
+    /// takes no folder the emails go there and the folder goes for good ([`DeleteWay`]): the first
+    /// request of these two waits for [`Self::end_folder_undo`]. An error says that this folder has
+    /// to stay, and nothing changed.
+    pub async fn delete_folder(
+        &self,
+        account: AccountId,
+        folder: FolderId,
+    ) -> Result<DeletedFolder> {
+        let now = self.inner.clock.now_ms();
+        let deleted = self.inner.db.call(move |s| {
+            check_not_deleted(s, account, folder)?;
+            let record = local::account(s.store.as_ref(), account)?;
+            let folders = s.store.folders(account)?;
+            let gone = || Error::NotFound("The folder is not there any more.".into());
+            let found = folders.iter().find(|f| f.id == folder).ok_or_else(gone)?;
+            // The refusals of the server make no label.
+            match folder_moves::way(&record, &folders, found, false) {
+                DeleteWay::Label => label_deletes::delete(s, account, folder, now),
+                DeleteWay::Move | DeleteWay::Groups => {
+                    folder_moves::delete(s, account, folder, now)
+                }
+            }
+        });
+        let deleted = deleted.await?;
+        self.changed(account);
+        Ok(deleted)
+    }
+
+    /// The undo of [`Self::delete_folder`]. Labels come back with new ids: gives `(old, new)` for
+    /// each. An error says why the Folder stays deleted.
+    pub async fn restore_folder(
+        &self,
+        account: AccountId,
+        deleted: &DeletedFolder,
+    ) -> Result<Vec<(FolderId, FolderId)>> {
+        let deleted = deleted.clone();
+        let ids = self.inner.db.call(move |s| {
+            check_not_deleted(s, account, deleted.folder)?;
+            match deleted.labels {
+                Some(id) => label_deletes::restore(s, account, id),
+                None => folder_moves::restore(s, account, &deleted).map(|()| Vec::new()),
+            }
+        });
+        let ids = ids.await?;
+        self.changed(account);
+        Ok(ids)
+    }
+
+    /// The accounts whose server refused a folder in Trash, for [`delete_way`].
+    pub async fn without_folders_in_trash(&self) -> Result<HashSet<AccountId>> {
+        let refused = self.inner.db.call(|s| s.queue.without_folders_in_trash());
+        refused.await
+    }
+
+    /// The person can no longer undo this delete, so it can go out. Nothing for one that went out
+    /// at once.
+    pub async fn end_folder_undo(&self, account: AccountId, deleted: &DeletedFolder) -> Result<()> {
+        let (labels, groups) = (deleted.labels, deleted.groups);
+        let released = self.inner.db.call(move |s| {
+            if let Some(id) = labels {
+                label_deletes::release(s, account, id)?;
+            }
+            if let Some(id) = groups {
+                folder_moves::release(s, account, id)?;
+            }
+            Ok(())
+        });
+        released.await?;
+        self.kick(account);
         Ok(())
     }
 

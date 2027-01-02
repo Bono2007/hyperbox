@@ -38,6 +38,19 @@ impl Namespaces {
         Some(Self { personal, others })
     }
 
+    /// The prefix of the person's own mailboxes, and the delimiter there or at `parent`.
+    pub(crate) fn home(&self, parent: Option<&str>) -> (String, Option<String>) {
+        let own = self.personal.first();
+        let holding = self.personal.iter().chain(&self.others);
+        let holding = holding.filter(|n| parent.is_some_and(|path| n.holds(path)));
+        let here = holding.max_by_key(|n| n.prefix.len()).or(own);
+        (
+            own.map(|n| n.prefix.clone()).unwrap_or_default(),
+            here.and_then(|n| n.delimiter.clone())
+                .filter(|d| !d.is_empty()),
+        )
+    }
+
     /// Whether `folder` is the person's own. One namespace can be inside another (`Shared/` in
     /// the personal ``, or the personal `INBOX.` in the shared ``), so the longest prefix
     /// decides. A mailbox in no namespace is the person's own when it has a role. INBOX always

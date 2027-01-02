@@ -251,6 +251,7 @@ async fn a_destroyed_id_that_the_server_still_has_is_not_deleted() {
 #[tokio::test]
 async fn changes_page_by_max_changes() {
     let fake = FakeJmap::start().await;
+    fake.set_limit("maxObjectsInGet", json!(2));
     seed(&fake, 1);
     let jmap = client(&fake);
     let mut model = Model::default();

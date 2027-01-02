@@ -541,6 +541,8 @@ Item {
     property var undoAction: null
     // What Dismiss (or Esc) on the toast does besides closing it (`options.onDismiss`).
     property var toastDismiss: null
+    // What runs once when the toast is gone, or when another one took its place (`options.onGone`).
+    property var toastGone: null
     // The Outbox Message that the toast is about, or -1.
     property real toastOutbox: -1
     // A confirmation that came while an error showed: it shows when the error closes (Toast README).
@@ -782,6 +784,8 @@ Item {
         if (!state?.signature) return
         const kept = state.signature
         const draftId = state.draftId
+        // The focus of the block that goes is the text's.
+        if (formOf(x).signatureItem?.focusInside) editorOf(x).forceActiveFocus(Qt.OtherFocusReason)
         setState(x, Object.assign({}, fieldsOf(x, false), { signature: null, signatureOff: true }))
         writerOf(x).edit()
         showToast({ message: qsTr("Signature removed"), action: qsTr("Undo"), undo: true }, () => {
@@ -1883,6 +1887,7 @@ Item {
     // "Delete draft" in the Outbox (C12, C15): the Message comes back as its draft, which is
     // discarded at once with the usual "Draft discarded" and Undo.
     function deleteOutbox(outbox) { undo(outbox, flow, "delete") }
+    readonly property bool undoOffered: undoAction !== null && toast.visible || sends.undoable !== null
     // Z: the toast's undo, else the newest send that counts down or is on its way to the Outbox.
     function undoByKey() {
         if (undoAction !== null && toast.visible) {
@@ -1901,12 +1906,15 @@ Item {
     // One toast at a time in each slot: a new one takes the place of the last, except that a
     // confirmation waits while an error shows. `undo`: Z runs `action("shortcut")`; the toast's
     // button runs it with no argument. `tone: "error"`: an action
-    // that did not happen. `slot`: the app's toast (the flow) or a compose window's (slotOf).
+    // that did not happen. `replaces`: a later action worked, so its toast takes the place of an
+    // error and of what waits behind it. `time`: how long a confirmation stays, in ms.
+    // `slot`: the app's toast (the flow) or a compose window's (slotOf).
     // `pill`: the toast is the pill of the send with that key; `quiet`: it opens with no motion of
     // its own (the stage carries it in).
     function showToast(options, action, slot = flow) {
         const toast = slot.toast
-        if (toast.visible && (slot.toastClosing || (options.tone !== "error" && toast.error))) {
+        if (toast.visible && (slot.toastClosing || (options.tone !== "error" && toast.error && !options.replaces))) {
+            dropWaiting(slot)
             slot.waitingToast = { options: options, action: action }
             return
         }
@@ -1915,6 +1923,7 @@ Item {
         const pill = options.pill !== undefined ? sends.recordFor(options.pill) : null
         if (options.pill !== undefined && !(pill && ["pending", "sending", "queued", "failed", "delivered"].includes(sends.target(pill))))
             return
+        if (options.replaces) dropWaiting(slot)
         slot.pillCovered = slot.pillCovered || (toast.visible && slot.pillShown && !pill)
         slot.pillShown = !!pill
         toastLeaves(slot)
@@ -1942,6 +1951,8 @@ Item {
         }
         slot.toastAction = toast.action !== "" ? action : null
         slot.toastDismiss = options.onDismiss ?? null
+        slot.toastGone = options.onGone ?? null
+        toast.messageTime = options.time ?? Theme.timing.durationToastLife
         slot.undoAction = options.undo ? action : null
         slot.toastOutbox = options.outbox ?? -1
         if (options.quiet && !toast.visible) toast.quietOpen()
@@ -1962,6 +1973,15 @@ Item {
         // A Send later's record lives for its toast's Undo only.
         if (r?.mode === "later" && !r.undoing) sends.release(r.key)
         slot.toastOutbox = -1
+        const gone = slot.toastGone
+        slot.toastGone = null
+        if (gone) gone()
+    }
+    // The toast that waits in `slot` never shows.
+    function dropWaiting(slot) {
+        const gone = slot.waitingToast?.options.onGone
+        slot.waitingToast = null
+        if (gone) gone()
     }
     function toastClosedIn(slot) {
         slot.toastClosing = false
@@ -2041,7 +2061,7 @@ Item {
     function closeToastsAbout(outbox) {
         if (outbox < 0) return
         for (const slot of [flow].concat(windowPool)) {
-            if (slot.waitingToast?.options.outbox === outbox) slot.waitingToast = null
+            if (slot.waitingToast?.options.outbox === outbox) dropWaiting(slot)
             if (slot.toastOutbox === outbox && slot.toast.visible) slot.toast.close()
         }
     }
@@ -2257,7 +2277,7 @@ Item {
         action: "app.undo"
         enabled: !sheet.visible && !flow.menusOpen
                  && (flow.Window.activeFocusItem?.cursorPosition === undefined || flow.Window.activeFocusItem?.readOnly === true)
-                 && ((flow.undoAction !== null && flow.toast.visible) || flow.sends.undoable !== null)
+                 && flow.undoOffered
         onActivated: flow.undoByKey()
     }
 
@@ -3005,6 +3025,7 @@ Item {
             property var toastAction: null
             property var undoAction: null
             property var toastDismiss: null
+            property var toastGone: null
             property real toastOutbox: -1
             property var waitingToast: null
             property bool toastClosing: false

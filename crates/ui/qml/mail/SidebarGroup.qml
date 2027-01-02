@@ -1,9 +1,8 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import Hyperbox.Ui
 
-// One account's group in the mail panel (Folders) and the calendar panel (Calendars): a quiet head
+// One account's group in the calendar panel (Calendars): a quiet head
 // and, while open, the account's rows under it (artboard "Account groups" on the Sidebar page,
 // sidebar.md S11). Put the groups one after another in a ColumnLayout and chain them, so a group
 // that opens or closes moves the groups below it:
@@ -12,8 +11,8 @@ import Hyperbox.Ui
 //             previous: index > 0 ? groups.itemAt(index - 1) : null
 //             text: modelData.name; tone: modelData.tone; open: …; sourceComponent: … } }
 //
-// The head: the account's mark, its name, a chevron next to the name; closed, the unread total of
-// its folders (`count`, the name in 600) or its calendars' colors (`swatches`).
+// The head is a SidebarGroupHead. The mail panel's groups are a part of its folder tree
+// (SidebarTree), which moves them itself.
 //
 // Motion (the message stack's fold, Disclosure): one eased value, `progress`, opens the group over
 // duration-slow and closes it over duration-base, both ease-standard. It drives the clip over the
@@ -35,9 +34,9 @@ ColumnLayout {
     property Component mark: null
     property bool open: false
     property bool animate: true
-    // Mail: the unread mail in the folders under the head, shown while closed.
+    // A number shown while closed.
     property int count: 0
-    // Calendar: [{ color, on }], one per calendar, shown while closed: filled when shown.
+    // [{ color, on }], one per calendar, shown while closed: filled when shown.
     property var swatches: []
     property bool onIsland: false
     property string tip
@@ -150,189 +149,22 @@ ColumnLayout {
         onFinished: root.settle()
     }
 
-    T.AbstractButton {
+    SidebarGroupHead {
         id: head
-        // The last toggle came from a key: an open then scrolls the panel.
-        property bool keyboard: false
-        // Alt was down at the press: the click does every group.
-        property bool all: false
-        readonly property bool showHover: hovered
-
-        function toggle(all) {
-            root.toggled(!root.open, all)
-        }
-
         Layout.fillWidth: true
-        implicitHeight: 28
-        leftPadding: 10
-        rightPadding: 10
-        spacing: 10
-        hoverEnabled: true
-        focusPolicy: Qt.TabFocus
-        Accessible.role: Accessible.Button
-        Accessible.name: root.text + (root.count > 0 && !root.open ? ", " + qsTr("%n unread", "", root.count) : "")
-        Accessible.checkable: true
-        Accessible.checked: root.open
-        onPressed: {
-            keyboard = false
-            all = (pointer.point.modifiers & Qt.AltModifier) !== 0
-        }
-        onClicked: toggle(all)
-        // A button's press has no modifiers; this handler sees the press first and keeps them.
-        PointHandler { id: pointer }
-        TapHandler {
-            acceptedButtons: Qt.RightButton
-            onTapped: eventPoint => {
-                menu.active = true
-                menu.item.popup(head, eventPoint.position.x, eventPoint.position.y)
-            }
-        }
-        // Made on the first right click or Menu key.
-        Loader {
-            id: menu
-            active: false
-            sourceComponent: Menu {
-                onClosed: head.forceActiveFocus()
-                MenuItem { text: qsTr("Open all groups"); icon.name: "chevron-down"; onTriggered: root.toggled(true, true) }
-                MenuItem { text: qsTr("Close all groups"); icon.name: "chevron-right"; onTriggered: root.toggled(false, true) }
-            }
-        }
-        Keys.onPressed: event => {
-            const key = event.key
-            if (key === Qt.Key_Menu || key === Qt.Key_F10 && event.modifiers & Qt.ShiftModifier) {
-                menu.active = true
-                menu.item.popupFromKeyboard(head)
-                event.accepted = true
-                return
-            }
-            if (key === Qt.Key_Left && root.open || key === Qt.Key_Right && !root.open
-                    || key === Qt.Key_Return || key === Qt.Key_Enter || key === Qt.Key_Space) {
-                keyboard = true
-                toggle((event.modifiers & Qt.AltModifier) !== 0)
-                event.accepted = true
-            }
-        }
-
-        contentItem: RowLayout {
-            spacing: head.spacing
-            // .gh__mark: 15 px wide, the account's icon or letter centered.
-            Item {
-                implicitWidth: 15
-                implicitHeight: 15
-                Loader { anchors.centerIn: parent; sourceComponent: root.mark }
-                AccountMark {
-                    visible: !root.mark
-                    anchors.centerIn: parent
-                    tone: root.tone
-                    glyph: root.iconPath !== "" || root.letter !== ""
-                    iconPath: root.iconPath
-                    letter: root.letter
-                    avatar: root.avatar
-                }
-            }
-            // The name takes its own width (cut when the row is short); the chevron follows it.
-            Label {
-                id: name
-                onTruncatedChanged: Qt.callLater(colors.fit)
-                Layout.fillWidth: true
-                // Whole pixels: the layout rounds a 32.2 px name down, and the name was cut.
-                Layout.maximumWidth: Math.ceil(implicitWidth)
-                Layout.minimumWidth: 0
-                style: Theme.text.label
-                font.weight: root.count > 0 && !root.open ? 600 : 500
-                color: head.showHover || head.down || root.count > 0 && !root.open ? Theme.fg : Theme.fgMuted
-                elide: Text.ElideRight
-                text: root.text
-            }
-            Icon {
-                Layout.leftMargin: -6
-                name: "chevron-right"
-                size: 12
-                stroke: 2
-                rotation: 90 * root.progress
-                color: head.showHover || head.visualFocus ? Theme.fgMuted : Theme.fgSubtle
-            }
-            Item {
-                id: spare
-                Layout.fillWidth: true
-                onWidthChanged: Qt.callLater(colors.fit)
-            }
-            // .gh__end: the count or the colors, gone while open.
-            RowLayout {
-                // A nested layout fills by default: this one keeps its own width.
-                Layout.fillWidth: false
-                spacing: 5
-                opacity: root.open ? 0 : 1
-                // Out over duration-fast, back over duration-base: from the target, which Qt sets
-                // before the animation starts (a binding on `open` could update after it).
-                Behavior on opacity {
-                    id: endFade
-                    OpacityAnimator {
-                        duration: Theme.fade(endFade.targetValue === 0 ? Theme.duration.fast : Theme.duration.base)
-                        easing.type: Easing.BezierSpline
-                        easing.bezierCurve: endFade.targetValue === 0 ? Theme.easing.exit : Theme.easing.enter
-                    }
-                }
-                RollingNumber {
-                    visible: root.count > 0
-                    style: Theme.text.caption
-                    color: Theme.fgMuted
-                    value: root.count
-                }
-                // Five colors at most (three when the name is cut), then "+N".
-                Row {
-                    id: colors
-                    // Changes in steps, never bound to `truncated`: fewer colors widen the name,
-                    // and a binding then showed five again, cut the name, and looped in the
-                    // layout's polish (the app froze). Five again only when the two colors (2 ×
-                    // 7 px and their 3 px gaps) fit in the free space.
-                    property int most: 5
-                    function fit() {
-                        if (most === 5 && name.truncated) most = 3
-                        else if (most === 3 && !name.truncated && spare.width >= 20) most = 5
-                    }
-                    visible: root.swatches.length > 0
-                    spacing: 3
-                    Repeater {
-                        model: root.swatches.slice(0, colors.most)
-                        Rectangle {
-                            required property var modelData
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 7
-                            height: 7
-                            radius: 2
-                            color: modelData.on ? modelData.color : "transparent"
-                            border.width: modelData.on ? 0 : 1.5
-                            border.color: modelData.color
-                        }
-                    }
-                }
-                Label {
-                    visible: root.swatches.length > colors.most
-                    style: Theme.text.caption
-                    font.features: { "tnum": 1 }
-                    color: Theme.fgSubtle
-                    text: "+" + (root.swatches.length - colors.most)
-                }
-            }
-        }
-
-        background: Rectangle {
-            radius: Theme.radiusMd
-            color: head.down ? (root.onIsland ? Theme.surfacePressed : Theme.navPressed)
-                : head.showHover ? (root.onIsland ? Theme.surfaceHover : Theme.navHover) : "transparent"
-            StateFade on color { instant: () => head.showHover || head.down }
-            FocusRing { visible: head.visualFocus; radius: Theme.radiusMd }
-        }
-
-        Tooltip {
-            // The exact number when the head shows a short one.
-            readonly property string exactCount: root.count < 1000 || root.open ? "" : qsTr("%1 unread").arg(Format.exactCount(root.count))
-            x: head.width + Theme.space2
-            y: Math.round((head.height - height) / 2)
-            visible: head.hovered && (root.tip !== "" || name.truncated || exactCount !== "")
-            text: (root.tip !== "" ? root.tip : root.text) + (exactCount !== "" ? " · " + exactCount : "")
-        }
+        text: root.text
+        tone: root.tone
+        iconPath: root.iconPath
+        letter: root.letter
+        avatar: root.avatar
+        markItem: root.mark
+        open: root.open
+        turn: root.progress
+        count: root.count
+        swatches: root.swatches
+        onIsland: root.onIsland
+        tip: root.tip
+        onSwitched: (open, all) => root.toggled(open, all)
     }
 
     // The rows: the layout holds their height while open or closing; the clip shows the part

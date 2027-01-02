@@ -23,6 +23,9 @@ T.Control {
     property alias readOnly: input.readOnly
     property string hint
     property string error
+    // The line of the hint keeps its room while it is empty: a message that comes and goes moves
+    // nothing (a check while the person types).
+    property bool messageRoom: false
     // The error state with its words elsewhere (a status line beside the field): the danger
     // border and focus ring, no message under the box.
     property bool invalid: false
@@ -167,8 +170,9 @@ T.Control {
         }
 
         Label {
-            visible: root.message !== ""
+            visible: root.message !== "" || root.messageRoom
             Layout.fillWidth: true
+            Layout.minimumHeight: Theme.text.caption.lineHeight
             style: Theme.text.caption
             color: !root.enabled ? Theme.fgDisabled : root.error !== "" ? Theme.danger : Theme.fgMuted
             wrapMode: Text.Wrap

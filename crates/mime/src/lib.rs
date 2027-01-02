@@ -31,9 +31,11 @@ mod snippet;
 
 pub use automated::{automated, automated_header, list_post};
 pub use build::{build, is_address};
+pub use headers::draft_header;
 pub use imip::{Authentication, Invitation, authentication, invitation};
 pub use original::Original;
 pub use parse::{ContentPart, content_parts, parse, parse_draft, part};
+pub use rfc2047::decode_encoded_words;
 pub use snippet::{decode_entities, snippet};
 
 /// The text of an HTML body, with its line breaks: the plain-text part of a reply or forward of

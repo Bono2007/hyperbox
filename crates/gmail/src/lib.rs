@@ -13,7 +13,9 @@
 //! - `older`: `messages.list` with `before:<window edge>` and metadata gets, page by page.
 //! - `sync_total`: Google's estimate for the window's query, or the profile's total.
 //! - `apply`: `messages.modify` for flag changes and moves, `messages.trash` for the trash. A
-//!   permanent delete looks at the labels first, then `messages.delete`.
+//!   permanent delete looks at the labels first, then `messages.delete`. `apply_all` sends many
+//!   equal changes with `messages.batchModify` (module `many`), and many permanent deletes with
+//!   `messages.batchDelete` (module `deletes`).
 //! - `send` ([`MailSubmission`]): `messages.send` with the raw message in base64url and the
 //!   thread id of a reply. Gmail keeps the Sent copy: [`SentCopy::ServerKept`] with its id.
 //! - `append`: `messages.insert` with the Folder label and the flag labels, dated by the Date
@@ -32,19 +34,27 @@
 
 pub mod calendar;
 mod cursor;
+mod deletes;
+#[cfg(test)]
+mod deletes_tests;
 mod drafts;
 mod error;
 mod http;
+mod label_delete;
 mod labels;
+mod many;
+#[cfg(test)]
+mod many_tests;
 mod parts;
 mod quota;
 #[cfg(test)]
 mod quota_fake;
+mod rename;
 mod summary;
 mod sync;
 mod wire;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use base64::engine::DecodePaddingMode;
@@ -56,13 +66,14 @@ use hyperbox_core::contract::source::{
     Priority, Progress, PushKind, RemoteFolder, SearchPage, SentCopy, SyncCursor, TokenSource,
 };
 use hyperbox_core::contract::{BoxFuture, Error, Result};
+use hyperbox_core::folder_path::path_in;
+use hyperbox_core::new_folder;
 use hyperbox_net::Lane;
 
 use crate::cursor::Cursor;
 use crate::http::Api;
-use crate::wire::{
-    Attachment, InsertBody, LabelList, Message, Modify, Profile, SendAsList, SendBody,
-};
+use crate::many::{Change as LabelChange, TrashBatch};
+use crate::wire::{Attachment, InsertBody, Message, Modify, Profile, SendAsList, SendBody};
 
 /// The Gmail API root in production.
 pub const DEFAULT_BASE_URL: &str = "https://gmail.googleapis.com";
@@ -89,8 +100,12 @@ pub struct SendAs {
 /// A Gmail Account as a [`MailSource`].
 pub struct GmailSource {
     api: Api,
+    renames: rename::Renames,
     /// Days a full sync goes back; `None`: all mail.
     window: Option<u32>,
+    trash_batch: Mutex<TrashBatch>,
+    /// Where the deletes start to read the history (module `deletes`).
+    history: Mutex<Option<String>>,
 }
 
 impl GmailSource {
@@ -100,7 +115,10 @@ impl GmailSource {
     pub fn new(token: Arc<dyn TokenSource>, base_url: &str) -> Result<Self> {
         Ok(Self {
             api: Api::new(token, base_url)?,
+            renames: rename::Renames::default(),
             window: None,
+            trash_batch: Mutex::default(),
+            history: Mutex::default(),
         })
     }
 
@@ -138,7 +156,9 @@ impl GmailSource {
             .filter(|e| !e.send_as_email.trim().is_empty())
             .map(|e| SendAs {
                 address: e.send_as_email.trim().to_owned(),
-                name: e.display_name.trim().to_owned(),
+                name: hyperbox_mime::decode_encoded_words(&e.display_name)
+                    .trim()
+                    .to_owned(),
                 primary: e.is_primary,
                 signature: e.signature,
                 own_server: e.smtp_msa.is_some_and(|m| !m.host.trim().is_empty()),
@@ -150,9 +170,39 @@ impl GmailSource {
 
     // The async bodies of the `MailSource` methods; the trait impl boxes them.
 
-    async fn list_folders(&self) -> Result<Vec<RemoteFolder>> {
-        let list: LabelList = self.api.get(&["labels"], &[]).await?;
-        Ok(labels::listed(&list.labels))
+    async fn set_label_hidden(&self, id: &str, hidden: bool) -> Result<()> {
+        if labels::is_system_id(id) {
+            return Err(Error::Rejected("Gmail keeps its own labels".into()));
+        }
+        let visibility = if hidden { "labelHide" } else { "labelShow" };
+        // Only this field: `messageListVisibility` is about the label on each message.
+        let change = serde_json::json!({ "labelListVisibility": visibility });
+        self.api
+            .patch_unread(Lane::Now, &["labels", id], &change)
+            .await
+    }
+
+    async fn create_label(&self, parent: Option<&str>, name: &str) -> Result<RemoteFolder> {
+        if name.contains('/') {
+            return Err(new_folder::separator("/"));
+        }
+        let is_it = |f: &RemoteFolder| {
+            f.parent.as_deref() == parent && f.name == name && !labels::is_system_id(&f.remote_id)
+        };
+        let make = |folders: Vec<RemoteFolder>| async move {
+            let label = serde_json::json!({
+                "name": path_in(&folders, parent, name),
+                "labelListVisibility": "labelShow",
+                "messageListVisibility": "show",
+            });
+            let made = self.api.post(&["labels"], &[], &label).await;
+            let made: wire::Label = made.map_err(new_folder::refused_name)?;
+            Ok(RemoteFolder {
+                parent: parent.map(str::to_owned),
+                ..RemoteFolder::new(made.id, name, None)
+            })
+        };
+        new_folder::create_once(parent, || self.list_folders(), is_it, make).await
     }
 
     async fn sync_changes(&self, since: Option<&SyncCursor>, limit: usize) -> Result<Changes> {
@@ -196,7 +246,10 @@ impl GmailSource {
                     page,
                 }),
                 window,
-            ) if saved == window => sync::history(&self.api, window, history_id, page, limit).await,
+            ) if saved == window => {
+                self.note_history(Some(history_id.clone()));
+                sync::history(&self.api, window, history_id, page, limit).await
+            }
             // Older windowed versions used a plain history cursor and excluded spam and trash.
             // Backfill in place, retaining the start of history so changes during the migration replay.
             (
@@ -285,44 +338,10 @@ impl GmailSource {
     }
 
     async fn apply_action(&self, action: &Action) -> Result<Applied> {
-        let (remote_id, modify) = match action {
-            Action::Trash { remote_id } => {
-                self.api
-                    .post_empty(&["messages", remote_id, "trash"])
-                    .await?;
-                return Ok(Applied::Unchanged);
-            }
-            Action::Delete { remote_id } => {
-                return match self
-                    .api
-                    .delete_message(remote_id, labels::in_trash_or_spam)
-                    .await
-                {
-                    Ok(true) | Err(Error::NotFound(_)) => Ok(Applied::Gone),
-                    Ok(false) => Ok(Applied::Unchanged),
-                    Err(e) => Err(e),
-                };
-            }
-            Action::SetFlags { remote_id, changes } => (remote_id, flags_modify(changes)),
-            Action::Move {
-                remote_id,
-                add,
-                remove,
-            } => (
-                remote_id,
-                Modify {
-                    add_label_ids: add.clone(),
-                    remove_label_ids: remove.clone(),
-                },
-            ),
-        };
-        if !modify.is_empty() {
-            let _: Message = self
-                .api
-                .post(&["messages", remote_id, "modify"], &[], &modify)
-                .await?;
+        match LabelChange::of(action) {
+            Ok((id, change)) => self.change_one(&change, id, Lane::Now).await,
+            Err(id) => self.delete_one(id, Lane::Now).await,
         }
-        Ok(Applied::Unchanged)
     }
 
     async fn insert(&self, folder: &str, raw: &[u8], flags: Flags) -> Result<()> {
@@ -407,6 +426,8 @@ impl MailSource for GmailSource {
             server_search: true,
             draft_mirror: true,
             body_on_demand: true,
+            hide_folder: true,
+            create_folder: true,
         })))
     }
 
@@ -422,6 +443,38 @@ impl MailSource for GmailSource {
 
     fn folders(&self) -> BoxFuture<'_, Result<Vec<RemoteFolder>>> {
         Box::pin(self.list_folders())
+    }
+
+    fn set_hidden<'a>(&'a self, folder: &'a str, hidden: bool) -> BoxFuture<'a, Result<()>> {
+        Box::pin(self.set_label_hidden(folder, hidden))
+    }
+
+    fn create_folder<'a>(
+        &'a self,
+        parent: Option<&'a str>,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<RemoteFolder>> {
+        Box::pin(self.create_label(parent, name))
+    }
+
+    fn rename_folder<'a>(
+        &'a self,
+        folder: &'a str,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<RemoteFolder>> {
+        Box::pin(self.rename_label(folder, name))
+    }
+
+    fn move_folder<'a>(
+        &'a self,
+        folder: &'a str,
+        parent: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<RemoteFolder>> {
+        Box::pin(self.move_label(folder, parent))
+    }
+
+    fn trash_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<Option<RemoteFolder>>> {
+        Box::pin(async move { self.delete_label(folder).await.map(|()| None) })
     }
 
     fn sync<'a>(
@@ -468,6 +521,14 @@ impl MailSource for GmailSource {
         Box::pin(sync::folder_page(&self.api, folder, from, limit))
     }
 
+    fn folder_ids<'a>(
+        &'a self,
+        folder: &'a str,
+        unread_only: bool,
+    ) -> BoxFuture<'a, Result<Vec<String>>> {
+        Box::pin(sync::folder_ids(&self.api, folder, unread_only))
+    }
+
     fn older<'a>(
         &'a self,
         from: Option<&'a SyncCursor>,
@@ -493,7 +554,7 @@ impl MailSource for GmailSource {
     ) -> BoxFuture<'a, Result<Option<Vec<u8>>>> {
         let lane = match priority {
             Priority::Now => Lane::Now,
-            Priority::Bulk => Lane::Sync,
+            Priority::Bulk => Lane::Bulk,
             Priority::Background => Lane::Background,
         };
         Box::pin(async move {
@@ -506,6 +567,18 @@ impl MailSource for GmailSource {
     /// Gmail ids never change.
     fn apply<'a>(&'a self, action: &'a Action) -> BoxFuture<'a, Result<Applied>> {
         Box::pin(self.apply_action(action))
+    }
+
+    fn apply_all<'a>(
+        &'a self,
+        actions: &'a [Action],
+        priority: Priority,
+    ) -> BoxFuture<'a, Vec<Result<Applied>>> {
+        let lane = match priority {
+            Priority::Bulk => Lane::Bulk,
+            _ => Lane::Now,
+        };
+        Box::pin(self.apply_actions(actions, lane))
     }
 
     fn mirror_draft<'a>(

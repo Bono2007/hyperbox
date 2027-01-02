@@ -57,6 +57,8 @@ ColumnLayout {
         Layout.preferredHeight: shown ? item.implicitHeight : 0
         active: root.skeletonMade
         asynchronous: true
+        // The app can quit while the rows are made: Qt went on with them in a list that was gone.
+        Component.onDestruction: active = false
         sourceComponent: ThreadRowSkeleton {
             active: root.loading
             rows: 3

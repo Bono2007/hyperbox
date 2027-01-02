@@ -1,6 +1,7 @@
 //! The HTTP side: one authorized request to `users/me/…`, with errors mapped to
 //! [`contract::Error`](hyperbox_core::contract::Error).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use hyperbox_core::contract::Error;
@@ -16,8 +17,9 @@ use serde::de::DeserializeOwned;
 use tokio::time::Instant;
 
 use crate::error;
+use crate::labels;
 use crate::quota;
-use crate::wire::Message;
+use crate::wire::{BatchDelete, HistoryList, Message};
 
 /// The body limit of normal Gmail API JSON answers (labels, lists, history, metadata).
 const JSON_LIMIT: usize = 32 << 20;
@@ -25,7 +27,30 @@ const JSON_LIMIT: usize = 32 << 20;
 /// messages in base64url JSON).
 const RAW_LIMIT: usize = 80 << 20;
 /// The query of a `messages.get` that answers with the labels and no part of the mail.
-const LABELS_ONLY: &[(&str, &str)] = &[("format", "minimal")];
+pub(crate) const LABELS_ONLY: &[(&str, &str)] = &[("format", "minimal")];
+
+/// What the history says right before a delete.
+#[derive(Default)]
+pub(crate) struct Look {
+    /// The Messages that left the trash and Spam.
+    pub(crate) left: HashSet<String>,
+    /// The history id of this look.
+    pub(crate) now: Option<String>,
+}
+
+fn history_query<'a>(
+    since: &'a str,
+    kind: &'a str,
+    page: Option<&'a str>,
+) -> Vec<(&'a str, &'a str)> {
+    let mut query = vec![
+        ("startHistoryId", since),
+        ("historyTypes", kind),
+        ("maxResults", "500"),
+    ];
+    query.extend(page.map(|page| ("pageToken", page)));
+    query
+}
 
 /// The builder of every client in this crate.
 #[cfg(not(test))]
@@ -167,9 +192,47 @@ impl Api {
     }
 
     /// `POST users/me/<path>` with no body; the answer is not read.
-    pub async fn post_empty(&self, path: &[&str]) -> Result<()> {
+    pub async fn post_empty(&self, lane: Lane, path: &[&str]) -> Result<()> {
         let req = self.request(Method::POST, path).header(CONTENT_LENGTH, 0);
-        let cost = Cost::new(quota::cost(&Method::POST, path, &[]), Lane::Now);
+        self.post_request(lane, path, req).await
+    }
+
+    /// `POST users/me/<path>` with a JSON body; the answer is not read.
+    pub async fn post_unread(
+        &self,
+        lane: Lane,
+        path: &[&str],
+        body: &impl Serialize,
+    ) -> Result<()> {
+        let req = self.request(Method::POST, path).json(body);
+        self.post_request(lane, path, req).await
+    }
+
+    /// `PATCH users/me/<path>` with a JSON body; the answer is not read.
+    pub async fn patch_unread(
+        &self,
+        lane: Lane,
+        path: &[&str],
+        body: &impl Serialize,
+    ) -> Result<()> {
+        let cost = Cost::new(quota::cost(&Method::PATCH, path, &[]), lane);
+        let req = self.request(Method::PATCH, path).json(body);
+        self.send(req, cost, RequestKind::Normal, false, None)
+            .await
+            .map(drop)
+    }
+
+    /// `DELETE users/me/<path>`.
+    pub(crate) async fn delete(&self, path: &[&str]) -> Result<()> {
+        let cost = Cost::new(quota::cost(&Method::DELETE, path, &[]), Lane::Now);
+        let req = self.request(Method::DELETE, path);
+        self.send(req, cost, RequestKind::Normal, false, None)
+            .await
+            .map(drop)
+    }
+
+    async fn post_request(&self, lane: Lane, path: &[&str], req: RequestBuilder) -> Result<()> {
+        let cost = Cost::new(quota::cost(&Method::POST, path, &[]), lane);
         self.send(req, cost, RequestKind::Normal, false, None)
             .await
             .map(drop)
@@ -214,10 +277,11 @@ impl Api {
         &self,
         id: &str,
         may_go: impl Fn(&[String]) -> bool,
+        lane: Lane,
     ) -> Result<bool> {
         let units = quota::cost(&Method::GET, &["messages", id], LABELS_ONLY)
             + quota::cost(&Method::DELETE, &["messages", id], &[]);
-        let cost = Cost::new(units, Lane::Now);
+        let cost = Cost::new(units, lane);
         self.pay(cost).await;
         let pass = self.gate.pass().await;
         let token = self.token.access_token().await?;
@@ -261,6 +325,123 @@ impl Api {
             return Err(error::may_not_delete());
         }
         Ok(Some(answer))
+    }
+
+    /// Deletes for good those of `ids` that did not leave the trash and Spam after the history id
+    /// `since`, from before the list that showed them there. `None`: Gmail does not have this
+    /// history any more, so all stay.
+    ///
+    /// As in [`Self::delete_message`], nothing waits between the last look and the delete.
+    pub(crate) async fn delete_listed(
+        &self,
+        ids: &[&str],
+        since: &str,
+        lane: Lane,
+    ) -> Result<Option<Look>> {
+        let units = quota::cost(&Method::GET, &["history"], &[])
+            + quota::cost(&Method::POST, &["messages", "batchDelete"], &[]);
+        let cost = Cost::new(units, lane);
+        self.pay(cost).await;
+        let pass = self.gate.pass().await;
+        let token = self.token.access_token().await?;
+        let (mut look, mut answer) = self
+            .look_and_delete_listed(ids, since, &token, cost)
+            .await?;
+        if answer.as_ref().is_some_and(|a| a.refresh) {
+            let token = self.new_token(pass, &token).await?;
+            self.pay(cost).await;
+            (look, answer) = self
+                .look_and_delete_listed(ids, since, &token, cost)
+                .await?;
+            if answer.as_ref().is_some_and(|a| a.refresh) {
+                self.token.invalidate(&token);
+            }
+        }
+        match (look, answer) {
+            (None, Some(answer)) if answer.status == StatusCode::NOT_FOUND => Ok(None),
+            (look, None) => Ok(look),
+            (look, Some(answer)) => {
+                self.body(answer, RequestKind::Normal, false).await?;
+                Ok(look)
+            }
+        }
+    }
+
+    /// The look, or `None` when it failed, and the last answer. Without an answer all of them left.
+    async fn look_and_delete_listed(
+        &self,
+        ids: &[&str],
+        since: &str,
+        token: &str,
+        cost: Cost,
+    ) -> Result<(Option<Look>, Option<Answer>)> {
+        let (kind, limit) = (RequestKind::Normal, self.json_limit);
+        let mut seen = Look::default();
+        let mut page: Option<String> = None;
+        loop {
+            // A later page is as new as its request, so a wait before it is no risk.
+            let look = self
+                .request(Method::GET, &["history"])
+                .query(&history_query(since, "labelRemoved", page.as_deref()));
+            let answer = self.attempt(look, token, cost, kind, limit, None).await?;
+            if !answer.is_success() {
+                return Ok((None, Some(answer)));
+            }
+            let list: HistoryList =
+                serde_json::from_slice(&answer.body).map_err(error::bad_json)?;
+            for change in list.history.into_iter().flat_map(|h| h.labels_removed) {
+                let labels = change.message.label_ids.unwrap_or_default();
+                if !labels::in_trash_or_spam(&labels) {
+                    seen.left.insert(change.message.id);
+                }
+            }
+            seen.now = list.history_id.or(seen.now);
+            match list.next_page_token {
+                Some(next) if page.as_ref() != Some(&next) => page = Some(next),
+                Some(_) => {
+                    return Err(Error::Server {
+                        message: "Gmail gave the same page two times".into(),
+                        retry_after: None,
+                    });
+                }
+                None => break,
+            }
+            let more = quota::cost(&Method::GET, &["history"], &[]);
+            self.pay(Cost::new(more, cost.lane)).await;
+        }
+        let ids: Vec<&str> = (ids.iter().copied())
+            .filter(|id| !seen.left.contains(*id))
+            .collect();
+        if ids.is_empty() {
+            return Ok((Some(seen), None));
+        }
+        let delete = self
+            .request(Method::POST, &["messages", "batchDelete"])
+            .json(&BatchDelete { ids });
+        let answer = self.attempt(delete, token, cost, kind, limit, None).await?;
+        if answer.status == StatusCode::FORBIDDEN && answer.busy.is_none() {
+            return Err(error::may_not_delete());
+        }
+        Ok((Some(seen), Some(answer)))
+    }
+
+    /// The Messages that were deleted for good after the history id `since`, as far as Gmail knows.
+    pub(crate) async fn deleted_since(&self, since: &str, lane: Lane) -> Result<HashSet<String>> {
+        let mut deleted = HashSet::new();
+        let mut page: Option<String> = None;
+        loop {
+            let query = history_query(since, "messageDeleted", page.as_deref());
+            let list: HistoryList = match self.get_in(lane, &["history"], &query).await {
+                Err(Error::NotFound(_) | Error::CursorExpired(_)) => return Ok(deleted),
+                list => list?,
+            };
+            let gone = list.history.into_iter().flat_map(|h| h.messages_deleted);
+            deleted.extend(gone.map(|change| change.message.id));
+            match list.next_page_token {
+                Some(next) if page.as_ref() != Some(&next) => page = Some(next),
+                _ => return Ok(deleted),
+            }
+        }
     }
 
     /// The URL of `users/me/<path>`. Each segment is percent-encoded, so ids from the server or
@@ -409,7 +590,7 @@ impl Api {
 }
 
 /// The quota units of a request, and its lane. User actions (modify, trash, send, insert) go
-/// in [`Lane::Now`]: a person waits for them too.
+/// in [`Lane::Now`]: a person waits for them too. A change of many Messages goes in [`Lane::Bulk`].
 #[derive(Clone, Copy)]
 struct Cost {
     units: u32,
@@ -575,7 +756,10 @@ mod tests {
         let api = Api::new(tokens(), &server.uri()).unwrap();
         let limiter = api.http.limiter();
 
-        assert_eq!(api.delete_message("m1", |_| true).await, Ok(true));
+        assert_eq!(
+            api.delete_message("m1", |_| true, Lane::Now).await,
+            Ok(true)
+        );
         // Both requests are paid: 20 and 10 of the 100 units that can go at once.
         assert!(!limiter.try_take(71, Lane::Now).await);
 
@@ -586,7 +770,7 @@ mod tests {
             true
         };
         let start = Instant::now();
-        assert_eq!(api.delete_message("m1", hold).await, Ok(true));
+        assert_eq!(api.delete_message("m1", hold, Lane::Now).await, Ok(true));
         assert_eq!(start.elapsed(), Duration::ZERO);
     }
 

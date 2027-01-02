@@ -41,7 +41,12 @@ fn same(a: &str, b: &str) -> bool {
 }
 
 fn clean_name(name: &str) -> Option<String> {
-    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name = hyperbox_mime::decode_encoded_words(name);
+    let name = name
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     (!name.is_empty()).then_some(name)
 }
 
@@ -447,6 +452,28 @@ mod tests {
             }
         );
         set_sender_name(&mut a, "  ");
+        assert!(a.settings.get(SENDER_NAME).is_none());
+    }
+
+    #[test]
+    fn rfc2047_encoded_sender_and_alias_names_are_decoded_when_saved() {
+        let mut a = account();
+        set_sender_name(&mut a, "=?UTF-8?B?0JjQstCw0L0g0J/QtdGC0YDQvtCy?=");
+        assert_eq!(a.settings[SENDER_NAME], "Иван Петров");
+        assert_eq!(from(&a, None).name.as_deref(), Some("Иван Петров"));
+
+        save_identity(
+            &mut a,
+            "alina@example.com",
+            "=?utf-8?Q?=CE=91=CE?= =?utf-8?Q?=BB=CE=AF=CE=BD=CE=B1?=",
+        )
+        .unwrap();
+        assert_eq!(
+            from(&a, Some("alina@example.com")).name.as_deref(),
+            Some("Αλίνα")
+        );
+
+        set_sender_name(&mut a, "=?UTF-8?Q?___?=");
         assert!(a.settings.get(SENDER_NAME).is_none());
     }
 

@@ -18,16 +18,19 @@
 //! - [`SmtpSubmission`]: SMTP submission without the `Bcc` fields (module `smtp`). It says
 //!   whether the server keeps the Sent copy, as the submit service's `Smtp::saves_sent` says.
 //!
-//! Each account reuses one command connection for sync, actions and prefetch, and up to two
-//! connections for interactive message bodies. `watch` gives the Inbox and the open folder an
+//! Each account reuses one command connection for sync and prefetch, one for the changes of
+//! `apply` (docs/adr/0033), and up to two for interactive message bodies. Each connection has its
+//! own open mailbox. `watch` gives the Inbox and the open folder an
 //! IDLE connection each, as the cap allows (contract v14c).
 //! Cancelling a command drops its socket so the next call starts with a clean protocol stream.
 //!
 //! Limits ([`ImapSource::with_limits`]): the profile's `max_connections` caps the
-//! command connection, the reader connections and the IDLE connections together. One command
-//! connection always; then up to two readers, leaving one connection for IDLE; the rest is for
-//! IDLE. Microsoft's 3 is one command, one reader and one IDLE connection; a second body at
-//! once shares the command connection. Each slot holds one connection at a time, so a server
+//! command connection, the one for the changes, the reader connections and the IDLE connections
+//! together. One command connection always; then up to two readers, leaving one connection for
+//! IDLE; the rest is for IDLE. From 4 on, the changes have one too: a spare one of IDLE, else the
+//! one of the second reader. Microsoft's 3 is one command, one reader and one IDLE connection;
+//! the changes and a second body at once share the command connection, and so they do when the
+//! server refuses one more. Each slot holds one connection at a time, so a server
 //! that drops connections never makes the account open more. Every connection's commands and
 //! answer bytes pass the account's limiter (module `limits`).
 //!
@@ -40,22 +43,29 @@
 
 mod actions;
 mod clock;
+mod create;
 mod cursor;
 mod delete;
+mod delete_folder;
 mod drafts;
 mod folders;
 mod gmail;
 mod limits;
+mod listing;
 mod marks;
 mod members;
+mod moves;
 mod namespace;
 mod net;
 mod pin;
 mod rekey;
+mod rename;
+mod rights;
 mod session;
 mod settings;
 pub mod setup;
 mod smtp;
+mod subscriptions;
 mod sync;
 mod uidset;
 
@@ -75,22 +85,27 @@ use hyperbox_core::contract::source::{
 };
 use hyperbox_core::contract::{BoxFuture, Error, Result};
 use hyperbox_core::groups::stops_account;
+use hyperbox_core::new_folder::Change as FolderChange;
 use hyperbox_net::Lane;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{Mutex, MutexGuard, Semaphore};
 
 pub use clock::{Clock, SystemClock};
 pub use hyperbox_mime::headers::from_address;
 pub use hyperbox_providers::{ImapLimits, Rate};
 pub use pin::{CertPin, Fingerprint, is_loopback};
 pub use rekey::{GmailId, Rekeyed, rekey, unnamed};
+pub use rename::{new_cursor, new_ids};
 pub use rustls;
 pub use settings::{Credentials, ImapSettings, PasswordSource, Sasl, Security, Server};
 pub use smtp::SmtpSubmission;
 
 use actions::Content;
+use delete_folder::keep_from_delete;
 use limits::Limits;
 use marks::CopyMarks;
+use rights::KnownRights;
 use session::Session;
+use subscriptions::Subscriptions;
 use sync::ClosedCopies;
 
 /// A kept connection that was quiet this long is checked with NOOP before use.
@@ -103,8 +118,11 @@ const ALIVE_CHECK: Duration = Duration::from_secs(5);
 /// Reader connections at most, when the cap leaves room for them.
 const READERS: usize = 2;
 
-/// Marks in one hold of the command connection. Between two parts, the others get their turn.
-const MARKS_AT_ONCE: usize = 1000;
+/// So long the changes do not ask again for a connection of their own after a refusal.
+const REFUSED_FOR: Duration = Duration::from_secs(5 * 60);
+
+/// Messages in one hold of the command connection. Between two parts, the others get their turn.
+const MESSAGES_AT_ONCE: usize = 1000;
 
 /// A reader owns its protocol stream for the entire body request. If a connection limit is
 /// reached, this slot can borrow an idle command session before trying another sign-in.
@@ -112,6 +130,30 @@ const MARKS_AT_ONCE: usize = 1000;
 struct ReaderSlot {
     session: Option<Session>,
     share_commands: bool,
+}
+
+/// The connection for the changes: they go on while the command connection syncs.
+#[derive(Default)]
+struct ChangeSlot {
+    session: Option<Session>,
+    /// The server took no more connection then. The changes share the command connection for
+    /// [`REFUSED_FOR`].
+    refused: Option<Instant>,
+}
+
+/// The connection of a change, held until its end.
+enum ChangeGuard<'a> {
+    Own(MutexGuard<'a, ChangeSlot>),
+    Commands(MutexGuard<'a, Option<Session>>),
+}
+
+impl ChangeGuard<'_> {
+    fn slot(&mut self) -> &mut Option<Session> {
+        match self {
+            Self::Own(own) => &mut own.session,
+            Self::Commands(commands) => commands,
+        }
+    }
 }
 
 /// The refreshes a person asked for, and the last one a complete `sync` did.
@@ -130,6 +172,9 @@ pub struct ImapSource {
     readers: [Mutex<ReaderSlot>; READERS],
     /// The reader slots the connection cap allows: the first `reader_slots` of `readers`.
     reader_slots: usize,
+    changes: Mutex<ChangeSlot>,
+    /// The cap has a place for `changes`.
+    change_slot: bool,
     /// One permit per IDLE connection the cap allows.
     idle: Semaphore,
     idle_slots: usize,
@@ -145,10 +190,17 @@ pub struct ImapSource {
     refresh: RefreshCount,
     /// What the last sync knows about Messages in closed mailboxes. Empty until the first sync.
     closed_copies: std::sync::Mutex<ClosedCopies>,
-    /// Locked only by the holder of `connection`.
+    /// Locked only by the holder of `connection` or `changes`: never the other way round.
     copy_marks: Mutex<CopyMarks>,
+    /// Locked only by the holder of `connection`.
+    rights: Mutex<KnownRights>,
+    /// The last ones that the server told. A refusal later on hides and shows nothing.
+    /// Locked only by the holder of `connection`.
+    subscriptions: Mutex<Option<Subscriptions>>,
     window_days: Option<u32>,
     gmail: bool,
+    /// Where the person has their Folders, when the server allows them in no other place.
+    folder_root: Option<&'static str>,
     /// Told when a server of an account without Gmail's ids has them.
     has_gmail_ids: Option<Arc<dyn Fn() + Send + Sync>>,
     clock: Arc<dyn Clock>,
@@ -174,6 +226,8 @@ impl ImapSource {
             connection: Mutex::new(None),
             readers: Default::default(),
             reader_slots: READERS,
+            changes: Default::default(),
+            change_slot: false,
             idle: Semaphore::new(1),
             idle_slots: 1,
             notify: AtomicBool::new(false),
@@ -182,9 +236,12 @@ impl ImapSource {
             readers_share: AtomicBool::new(false),
             refresh: RefreshCount::default(),
             closed_copies: Default::default(),
+            rights: Default::default(),
+            subscriptions: Default::default(),
             copy_marks: Default::default(),
             window_days: None,
             gmail: false,
+            folder_root: None,
             has_gmail_ids: None,
             clock: Arc::new(SystemClock),
         }
@@ -207,6 +264,13 @@ impl ImapSource {
         let others = cap - 1;
         self.reader_slots = others.saturating_sub(1).min(READERS);
         self.idle_slots = others - self.reader_slots;
+        // The changes take a spare IDLE connection, else the second reader.
+        self.change_slot = self.reader_slots == READERS;
+        if self.change_slot && self.idle_slots > 2 {
+            self.idle_slots -= 1;
+        } else if self.change_slot {
+            self.reader_slots -= 1;
+        }
         self.idle = Semaphore::new(self.idle_slots);
         self.limits = Arc::new(Limits::new(traffic));
         self
@@ -223,6 +287,13 @@ impl ImapSource {
     /// does not use them. It asks the server nothing.
     pub fn on_gmail_ids(mut self, found: Arc<dyn Fn() + Send + Sync>) -> Self {
         self.has_gmail_ids = Some(found);
+        self
+    }
+
+    /// The path, with the delimiter at its end, that has all Folders of the person
+    /// (`Folders/` of Proton Bridge). No other place takes a new one.
+    pub fn with_folder_root(mut self, root: &'static str) -> Self {
+        self.folder_root = Some(root);
         self
     }
 
@@ -279,6 +350,60 @@ impl ImapSource {
         session.use_gmail = self.gmail;
         session.handed_out = Some(self.stamp());
         Ok(session)
+    }
+
+    /// The connection of a change: its own one, or the command connection when the cap or the
+    /// server leaves no other, and when that one is open and free while its own is not. A server
+    /// that refuses one more connection gives no error here: the changes and the sync then take
+    /// turns.
+    async fn change_connection(&self, lane: Lane) -> Result<(ChangeGuard<'_>, Session)> {
+        if !self.change_slot {
+            return self.command_connection(lane).await;
+        }
+        let mut own = self.changes.lock().await;
+        let open = (own.session.as_ref()).is_some_and(|s| s.usable() && !self.went_quiet(s));
+        if !open {
+            if own.refused.is_some_and(|at| at.elapsed() < REFUSED_FOR) {
+                return self.command_connection(lane).await;
+            }
+            if let Ok(mut commands) = self.connection.try_lock()
+                && commands.is_some()
+            {
+                let session = self.connection_in(&mut commands, lane).await?;
+                return Ok((ChangeGuard::Commands(commands), session));
+            }
+        }
+        match self.connection_in(&mut own.session, lane).await {
+            Ok(session) => {
+                own.refused = None;
+                Ok((ChangeGuard::Own(own), session))
+            }
+            Err(error) => {
+                log::info!("IMAP: no connection for the changes: {error}");
+                let commands = self.command_connection(lane).await?;
+                // That one works, so the server did not take one more.
+                own.refused = Some(Instant::now());
+                Ok(commands)
+            }
+        }
+    }
+
+    /// Before a mailbox gets another path: the connection for the changes has none open then. One
+    /// that does not answer closes.
+    async fn change_connection_leaves(&self) {
+        let mut own = self.changes.lock().await;
+        if let Some(mut session) = own.session.take().filter(Session::usable)
+            && !self.went_quiet(&session)
+            && session.leave_mailbox().await.is_ok()
+        {
+            own.session = Some(session);
+        }
+    }
+
+    async fn command_connection(&self, lane: Lane) -> Result<(ChangeGuard<'_>, Session)> {
+        let mut commands = self.connection.lock().await;
+        let session = self.connection_in(&mut commands, lane).await?;
+        Ok((ChangeGuard::Commands(commands), session))
     }
 
     /// Whether the server takes the credentials now: a sign-in on a connection of its own, which
@@ -349,8 +474,55 @@ impl ImapSource {
     async fn list_folders(&self) -> Result<Vec<RemoteFolder>> {
         let mut slot = self.connection.lock().await;
         let mut c = self.connection(&mut slot).await?;
-        let result = c.list().await;
-        Self::settle(&mut slot, c, result)
+        let (mut tree, subscribed) = match c.tree_with_subscriptions().await {
+            Ok(answers) => answers,
+            Err(e) => return Self::settle(&mut slot, c, Err(e)),
+        };
+        let mut subscriptions = self.subscriptions.lock().await;
+        if subscribed.is_some() {
+            *subscriptions = subscribed;
+        }
+        if let Some(subscriptions) = &*subscriptions {
+            subscriptions.apply(&mut tree.mailboxes);
+        }
+        let mut known = self.rights.lock().await;
+        let now = self.clock.now();
+        let due = if !c.gmail() && c.tells_rights() {
+            known.due(&tree.mailboxes, now)
+        } else {
+            Vec::new()
+        };
+        let asked = if due.is_empty() {
+            Ok(())
+        } else {
+            // A server that hangs or hangs up here must not stop the sync each time.
+            let (answers, asked) = match c.rights(&due).await {
+                Ok(answers) => (Some(answers), Ok(())),
+                Err(e) => (None, Err(e)),
+            };
+            known.learn(due, answers, &tree.mailboxes, now);
+            asked
+        };
+        known.apply(&mut tree.mailboxes);
+        tree.mailboxes.append(&mut tree.no_mail);
+        let asked = match asked {
+            Ok(()) => keep_from_delete(&mut c, &mut tree.mailboxes).await,
+            failed => failed,
+        };
+        if let Err(e) = Self::settle(&mut slot, c, asked) {
+            log::warn!("IMAP: the rights of the folders are not known: {e}");
+        }
+        if let Some(root) = self.folder_root {
+            for folder in &mut tree.mailboxes {
+                let path = format!("{}/", folders::path_of(&folder.remote_id));
+                folder.rights.add_folder &= path.starts_with(root);
+                // The places themselves ("Folders", "Labels") are of the server.
+                let level = path.trim_end_matches('/').contains('/');
+                folder.rights.rename &= level;
+                folder.rights.delete &= level;
+            }
+        }
+        Ok(tree.mailboxes)
     }
 
     async fn sync_changes(&self, since: Option<&SyncCursor>, limit: usize) -> Result<Changes> {
@@ -361,11 +533,18 @@ impl ImapSource {
         let full = seen != self.refresh.done.load(Ordering::Relaxed);
         let mut c = self.connection(&mut slot).await?;
         let now = self.clock.now();
-        let result = sync::sync(&mut c, since, limit, self.window_days, now, full).await;
+        let landed = {
+            let mut marks = self.copy_marks.lock().await;
+            marks.recent.sync_begins(since);
+            marks.recent.landed()
+        };
+        let window = self.window_days;
+        let result = sync::sync(&mut c, since, limit, window, now, full, &landed).await;
         let mut waiting = Ok(());
         if let Ok((changes, _)) = &result {
             self.learn_copies(&changes.cursor).await;
             let mut marks = self.copy_marks.lock().await;
+            marks.recent.synced(since, changes);
             waiting = marks.send_waiting(&mut c, !changes.more).await;
         }
         let (changes, copies) = match waiting {
@@ -401,7 +580,7 @@ impl ImapSource {
     /// and never while the server allows no reader connection of its own. Then a person's body
     /// uses the command connection too, and a long background FETCH there would make the
     /// person wait.
-    fn free_for_background(&self) -> Option<tokio::sync::MutexGuard<'_, Option<Session>>> {
+    fn free_for_background(&self) -> Option<MutexGuard<'_, Option<Session>>> {
         if self.reader_slots == 0 || self.readers_share.load(Ordering::Relaxed) {
             return None;
         }
@@ -481,40 +660,51 @@ impl ImapSource {
     }
 
     async fn apply_action(&self, action: &Action) -> Result<Applied> {
-        let mut slot = self.connection.lock().await;
-        let mut c = self.connection_in(&mut slot, Lane::Now).await?;
+        let (mut guard, mut c) = self.change_connection(Lane::Now).await?;
         let mut copies = self.copy_marks.lock().await;
         let result = actions::apply(&mut c, &mut copies, action).await;
-        Self::settle(&mut slot, c, result)
+        Self::settle(guard.slot(), c, result)
     }
 
-    /// The flag changes go in groups, the other actions one after the other.
+    /// The flag changes, the moves and the permanent deletes each go in groups.
     async fn apply_actions(&self, actions: &[Action], lane: Lane) -> Vec<Result<Applied>> {
         let mut results = vec![None; actions.len()];
-        let (mut marks, mut others) = (Vec::new(), Vec::new());
+        let (mut marks, mut moves, mut deletes) = (Vec::new(), Vec::new(), Vec::new());
         for (at, action) in actions.iter().enumerate() {
             match action {
                 Action::SetFlags { remote_id, changes } => {
                     marks.push((at, (remote_id.as_str(), *changes)));
                 }
-                _ => others.push(at),
+                Action::Move { .. } | Action::Trash { .. } => moves.push((at, action)),
+                Action::Delete { remote_id } => deletes.push((at, remote_id.as_str())),
             }
         }
         let mut stop = None;
-        for part in marks.chunks(MARKS_AT_ONCE) {
-            if stop.is_none() {
-                let (places, marks): (Vec<usize>, Vec<_>) = part.iter().copied().unzip();
-                for (at, result) in places.into_iter().zip(self.mark(&marks, lane).await) {
-                    stop = stop.or(result.as_ref().err().filter(|e| stops_account(e)).cloned());
-                    results[at] = Some(result);
-                }
+        let mut done = |places: Vec<usize>, part: Vec<Result<Applied>>| {
+            for (at, result) in places.into_iter().zip(part) {
+                stop = (stop.take())
+                    .or_else(|| result.as_ref().err().filter(|e| stops_account(e)).cloned());
+                results[at] = Some(result);
+            }
+            stop.is_some()
+        };
+        let mut stopped = false;
+        for part in marks.chunks(MESSAGES_AT_ONCE) {
+            if !stopped {
+                let (places, marks): (_, Vec<_>) = part.iter().copied().unzip();
+                stopped = done(places, self.mark(&marks, lane).await);
             }
         }
-        for at in others {
-            if stop.is_none() {
-                let result = self.apply_action(&actions[at]).await;
-                stop = result.as_ref().err().filter(|e| stops_account(e)).cloned();
-                results[at] = Some(result);
+        for part in moves.chunks(MESSAGES_AT_ONCE) {
+            if !stopped {
+                let (places, moves): (_, Vec<_>) = part.iter().copied().unzip();
+                stopped = done(places, self.move_messages(&moves, lane).await);
+            }
+        }
+        for part in deletes.chunks(MESSAGES_AT_ONCE) {
+            if !stopped {
+                let (places, ids): (_, Vec<_>) = part.iter().copied().unzip();
+                stopped = done(places, self.delete_messages(&ids, lane).await);
             }
         }
         results
@@ -525,18 +715,43 @@ impl ImapSource {
     }
 
     async fn mark(&self, marks: &[(&str, FlagChanges)], lane: Lane) -> Vec<Result<Applied>> {
-        let mut slot = self.connection.lock().await;
-        let mut c = match self.connection_in(&mut slot, lane).await {
+        let (mut guard, mut c) = match self.change_connection(lane).await {
             Ok(connection) => connection,
             Err(e) => return vec![Err(e); marks.len()],
         };
         let mut copies = self.copy_marks.lock().await;
         let results = marks::mark(&mut c, &mut copies, marks).await;
+        Self::settle_all(guard.slot(), c, &results);
+        results
+    }
+
+    async fn move_messages(&self, actions: &[&Action], lane: Lane) -> Vec<Result<Applied>> {
+        let (mut guard, mut c) = match self.change_connection(lane).await {
+            Ok(connection) => connection,
+            Err(e) => return vec![Err(e); actions.len()],
+        };
+        let mut copies = self.copy_marks.lock().await;
+        let results = moves::move_all(&mut c, &mut copies, actions).await;
+        Self::settle_all(guard.slot(), c, &results);
+        results
+    }
+
+    async fn delete_messages(&self, ids: &[&str], lane: Lane) -> Vec<Result<Applied>> {
+        let (mut guard, mut c) = match self.change_connection(lane).await {
+            Ok(connection) => connection,
+            Err(e) => return vec![Err(e); ids.len()],
+        };
+        let results = delete::delete_all(&mut c, ids).await;
+        Self::settle_all(guard.slot(), c, &results);
+        results
+    }
+
+    /// [`Self::settle`] for the results of a group.
+    fn settle_all(slot: &mut Option<Session>, c: Session, results: &[Result<Applied>]) {
         let mut errors = results.iter().filter_map(|result| result.as_ref().err());
         if c.usable() && errors.all(Self::keeps_connection) {
             *slot = Some(c);
         }
-        results
     }
 }
 
@@ -729,12 +944,69 @@ impl MailSource for ImapSource {
         Box::pin(async move {
             let mut slot = self.connection.lock().await;
             let mut c = self.connection(&mut slot).await?;
-            let result = sync::folder_page(&mut c, folder, from, limit, account, stored).await;
+            let landed = self.copy_marks.lock().await.recent.landed();
+            let result =
+                sync::folder_page(&mut c, folder, from, limit, account, stored, &landed).await;
             if let Ok((_, Some(cursor))) = &result {
                 self.learn_copies(cursor).await;
             }
             Self::settle(&mut slot, c, result)
         })
+    }
+
+    fn folder_ids<'a>(
+        &'a self,
+        folder: &'a str,
+        unread_only: bool,
+    ) -> BoxFuture<'a, Result<Vec<String>>> {
+        Box::pin(async move {
+            let mut slot = self.connection.lock().await;
+            let mut c = self.connection_in(&mut slot, Lane::Bulk).await?;
+            let mut copies = self.copy_marks.lock().await;
+            let result = listing::ids(&mut c, &mut copies, folder, unread_only).await;
+            Self::settle(&mut slot, c, result)
+        })
+    }
+
+    fn set_hidden<'a>(&'a self, folder: &'a str, hidden: bool) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let mut slot = self.connection.lock().await;
+            let mut c = self.connection(&mut slot).await?;
+            let result = subscriptions::set_hidden(&mut c, folder, hidden).await;
+            Self::settle(&mut slot, c, result)
+        })
+    }
+
+    fn create_folder<'a>(
+        &'a self,
+        parent: Option<&'a str>,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<RemoteFolder>> {
+        Box::pin(self.make_folder(parent, name))
+    }
+
+    fn rename_folder<'a>(
+        &'a self,
+        folder: &'a str,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<RemoteFolder>> {
+        Box::pin(self.change_path(folder, FolderChange::Name(name)))
+    }
+
+    fn move_folder<'a>(
+        &'a self,
+        folder: &'a str,
+        parent: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<RemoteFolder>> {
+        Box::pin(self.change_path(folder, FolderChange::Parent(parent)))
+    }
+
+    fn trash_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<Option<RemoteFolder>>> {
+        Box::pin(self.throw_folder(folder))
+    }
+
+    fn delete_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(self.remove_folder(folder))
     }
 
     fn body<'a>(&'a self, remote_id: &'a str) -> BoxFuture<'a, Result<Vec<u8>>> {
@@ -848,7 +1120,7 @@ impl MailSource for ImapSource {
         Box::pin(async move {
             let (mut slot, lane) = match priority {
                 Priority::Now => (self.connection.lock().await, Lane::Now),
-                Priority::Bulk => (self.connection.lock().await, Lane::Sync),
+                Priority::Bulk => (self.connection.lock().await, Lane::Bulk),
                 Priority::Background => match self.free_for_background() {
                     Some(slot) => (slot, Lane::Background),
                     None => return Ok(None),
@@ -873,7 +1145,7 @@ impl MailSource for ImapSource {
         priority: Priority,
     ) -> BoxFuture<'a, Vec<Result<Applied>>> {
         let lane = match priority {
-            Priority::Bulk => Lane::Sync,
+            Priority::Bulk => Lane::Bulk,
             _ => Lane::Now,
         };
         Box::pin(self.apply_actions(actions, lane))

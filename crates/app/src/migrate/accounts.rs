@@ -52,9 +52,12 @@ fn place(profile: &Path, home: Option<&Path>) -> String {
 
 pub(crate) fn account_json(found: &FoundAccount, accounts: &[Account]) -> Value {
     let address = found.address.trim();
+    let name = found.display_name.as_deref().map_or_else(String::new, |n| {
+        hyperbox_mime::decode_encoded_words(n).trim().to_owned()
+    });
     json!({
         "address": address,
-        "name": found.display_name.as_deref().map_or("", str::trim),
+        "name": name,
         "label": found.label,
         "kind": match found.kind {
             AccountKind::Imap { .. } => "imap",
@@ -109,7 +112,8 @@ pub(crate) fn kept_names(
         wanted
     };
     let label = Some(unique).filter(|l| *l != account.name);
-    let sender = clean(name).filter(|_| sender::sender_name(account).is_none());
+    let decoded = hyperbox_mime::decode_encoded_words(name);
+    let sender = clean(&decoded).filter(|_| sender::sender_name(account).is_none());
     (label, sender)
 }
 

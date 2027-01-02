@@ -57,7 +57,7 @@ use hyperbox_core::contract::source::{Change, Changes, RemoteSummary, StoredMess
 use hyperbox_core::contract::{Error, Result};
 
 use crate::cursor::{
-    FolderState, Loc, State, below_for, hash_message_id, is_searchable_message_id,
+    FolderState, Loc, State, below_for, hash_message_id, is_searchable_message_id, parse_remote_id,
 };
 use crate::gmail;
 use crate::limits::SearchForm;
@@ -68,6 +68,9 @@ use hyperbox_mime::headers;
 /// Message-IDs per UID SEARCH. Chaining `n` HEADER terms with `n - 1` ORs sends `2n - 1`
 /// sub-queries; 16 stays at 31, under GoDaddy/Titan IMAP's limit of 32.
 const SEARCH_BATCH: usize = 16;
+/// For many Message-IDs, a mailbox with at most so many messages for each of them is read once in
+/// place of the searches: it is one round trip.
+const READ_PER_ID: usize = 8;
 /// UIDs in one Message-ID header FETCH while filling an older cursor.
 const ID_FETCH_BATCH: usize = 200;
 /// UIDs one `sync` call tries to index, across mailboxes, before it returns.
@@ -97,6 +100,7 @@ const MOST_GIVEN: u32 = 20_000;
 pub(crate) type ClosedCopies = HashMap<String, Option<String>>;
 
 /// `full`: a person asked to refresh, so no mailbox is skipped after STATUS (contract v14c).
+/// `landed`: the new ids of copies that Hyperbox moved, by the id before the move.
 pub(crate) async fn sync(
     session: &mut Session,
     since: Option<&SyncCursor>,
@@ -104,8 +108,9 @@ pub(crate) async fn sync(
     window_days: Option<u32>,
     now: u64,
     full: bool,
+    landed: &HashMap<String, String>,
 ) -> Result<(Changes, ClosedCopies)> {
-    run_sync(session, since, limit, window_days, now, full)
+    run_sync(session, since, limit, window_days, now, full, landed)
         .await
         .map_err(|e| match e {
             Error::Rejected(message) => Error::Server {
@@ -123,6 +128,7 @@ async fn run_sync(
     window_days: Option<u32>,
     now: u64,
     full: bool,
+    landed: &HashMap<String, String>,
 ) -> Result<(Changes, ClosedCopies)> {
     let mut state = account_state(since)?;
     let boundaries = delivery_boundaries(&state);
@@ -250,6 +256,7 @@ async fn run_sync(
     }
 
     let vanished = std::mem::take(&mut run.vanished);
+    let moved = moved_copies(&state, &vanished, landed);
     let mut promoted = resolve_gone(&mut state, &mut run, &vanished, true);
     for id in &gone {
         trusted.remove(id);
@@ -288,7 +295,10 @@ async fn run_sync(
     let mut unread = HashSet::new();
     let mut asked: HashSet<Loc> = headers.keys().copied().collect();
     let (picks, picked_locs) = loop {
-        let picks = pick(&scans, count, &unread);
+        let mut picks = pick(&scans, count, &unread);
+        let taken: HashSet<(usize, usize)> = picks.iter().copied().collect();
+        let beyond = places_of(&scans, &moved, &unread).filter(|place| !taken.contains(place));
+        picks.extend(beyond);
         let locs: Vec<Loc> = picks
             .iter()
             .map(|&(s, i)| Loc {
@@ -305,7 +315,12 @@ async fn run_sync(
         unread.extend(refused.into_keys());
     };
 
-    run.record_arrivals(&state, &boundaries, &picked_locs);
+    let arrived: Vec<Loc> = picked_locs
+        .iter()
+        .copied()
+        .filter(|loc| !moved.contains(loc))
+        .collect();
+    run.record_arrivals(&state, &boundaries, &arrived);
     let picked: Vec<(Loc, Fetched)> = picked_locs
         .iter()
         .filter_map(|loc| headers.remove(loc).map(|f| (*loc, f)))
@@ -373,6 +388,7 @@ pub(crate) async fn folder_page(
     limit: usize,
     account: Option<&SyncCursor>,
     stored: &dyn StoredMessages,
+    landed: &HashMap<String, String>,
 ) -> Result<(Changes, Option<SyncCursor>)> {
     let mut state = account_state(account)?;
     let boundaries = delivery_boundaries(&state);
@@ -394,11 +410,19 @@ pub(crate) async fn folder_page(
             } else {
                 session.uid_present(&known.to_string()).await?
             };
-            let gone = known
+            let mut gone: BTreeSet<_> = known
                 .iter()
                 .filter(|uid| !present.contains(uid))
                 .map(|uid| Loc { folder: id, uid })
                 .collect();
+            // This page reads one mailbox, so it cannot tell the new one of a copy that Hyperbox
+            // moved: the email would be in no list. The next sync reads both together.
+            if !replaced {
+                let moved: Vec<_> = (gone.iter().copied())
+                    .filter(|&loc| new_place(&state, &gone, landed, loc).is_some())
+                    .collect();
+                gone.retain(|loc| moved.binary_search(loc).is_err());
+            }
             let promoted = resolve_gone(&mut state, &mut run, &gone, true);
             if !promoted.is_empty() {
                 save_promoted(session, &mut state, &mut run, promoted).await?;
@@ -1248,6 +1272,68 @@ async fn dated(session: &mut Session, uids: &UidSet) -> Result<Vec<Candidate>> {
     Ok(candidates)
 }
 
+/// More moves of one copy between two syncs are not followed.
+const MOST_HOPS: usize = 8;
+
+/// Where Hyperbox moved the gone copies whose Message has another copy. The page takes them all:
+/// else the other copy names the Message without the new mailbox, and the moved copy comes pages
+/// later as new mail. Until then the email is in no list of that mailbox, and when the gone copy
+/// named the Message, the store could not tell that it is the same one.
+fn moved_copies(
+    state: &State,
+    vanished: &BTreeSet<Loc>,
+    landed: &HashMap<String, String>,
+) -> HashSet<Loc> {
+    let new_place = |&loc: &Loc| new_place(state, vanished, landed, loc);
+    vanished.iter().filter_map(new_place).collect()
+}
+
+/// Where Hyperbox moved one gone copy, when another copy of its Message stays.
+fn new_place(
+    state: &State,
+    vanished: &BTreeSet<Loc>,
+    landed: &HashMap<String, String>,
+    loc: Loc,
+) -> Option<Loc> {
+    if landed.is_empty() {
+        return None;
+    }
+    let first = landed
+        .get(&state.remote_id(loc))
+        .or_else(|| landed.get(&state.place_id(loc)))?;
+    // It can have moved again before this sync.
+    let ids = std::iter::successors(Some(first), |id| landed.get(*id));
+    let (path, uidvalidity, uid) = parse_remote_id(ids.take(MOST_HOPS).last()?)?;
+    let folder = state.by_path(path)?;
+    let mut copies = state.aliases_of(loc);
+    copies.push(state.canonical(loc));
+    let stays = copies.iter().any(|copy| !vanished.contains(copy));
+    (stays && folder.uidvalidity == uidvalidity).then_some(Loc {
+        folder: folder.id,
+        uid,
+    })
+}
+
+/// The candidates among `locs`, as (scan, candidate) pairs, without the mailboxes in `unread`.
+fn places_of(
+    scans: &[Scan],
+    locs: &HashSet<Loc>,
+    unread: &HashSet<u32>,
+) -> impl Iterator<Item = (usize, usize)> {
+    let read = scans.iter().enumerate();
+    read.filter(|(_, scan)| !unread.contains(&scan.id))
+        .flat_map(move |(s, scan)| {
+            let candidates = scan.candidates.iter().enumerate();
+            candidates.filter_map(move |(i, c)| {
+                let loc = Loc {
+                    folder: scan.id,
+                    uid: c.uid,
+                };
+                locs.contains(&loc).then_some((s, i))
+            })
+        })
+}
+
 /// Applies gone copies to the state. A gone alias changes its Message's Folders; a gone
 /// Message is `Deleted` (when `report`) and its first alias that is left names it. Returns those
 /// aliases, to report as `New`.
@@ -1259,6 +1345,11 @@ fn resolve_gone(state: &mut State, run: &mut Run, gone: &BTreeSet<Loc>, report: 
         }
         if state.is_alias(loc) {
             run.moved.insert(state.canonical(loc));
+            // A page that crossed a move saw the email in both mailboxes, and took the new copy for
+            // an alias. The store then has the Message under the id of that copy.
+            if report {
+                run.deleted.push(state.place_id(loc));
+            }
             state.remove(loc);
             continue;
         }
@@ -2163,12 +2254,30 @@ pub(crate) async fn copies_in(session: &mut Session, path: &str, ids: &[&str]) -
     if session.search_refused(SearchForm::Header) {
         return Ok(Copies::Refused);
     }
-    if session.try_examine(path).await?.is_none() {
+    let Some(mailbox) = session.try_examine(path).await? else {
         return Ok(Copies::Unopened);
+    };
+    Ok(match copies_opened(session, &mailbox, ids).await? {
+        Some(copies) => Copies::Found(copies),
+        None => Copies::Refused,
+    })
+}
+
+/// [`copies_in`] for `mailbox`, which was opened a moment ago. `None` when the server refused the
+/// search.
+pub(crate) async fn copies_opened(
+    session: &mut Session,
+    mailbox: &Mailbox,
+    ids: &[&str],
+) -> Result<Option<Vec<Copy>>> {
+    if ids.len() <= SEARCH_BATCH || mailbox.exists as usize > ids.len() * READ_PER_ID {
+        return copies_selected(session, ids).await;
     }
-    match copies_selected(session, ids).await? {
-        Some(copies) => Ok(Copies::Found(copies)),
-        None => Ok(Copies::Refused),
+    match mailbox.exists {
+        0 => Ok(Some(Vec::new())),
+        _ => read_copies(session, "1:*", &searchable(ids))
+            .await
+            .map(Some),
     }
 }
 
@@ -2177,11 +2286,7 @@ pub(crate) async fn copies_selected(
     session: &mut Session,
     ids: &[&str],
 ) -> Result<Option<Vec<Copy>>> {
-    let ids: Vec<&str> = ids
-        .iter()
-        .copied()
-        .filter(|id| is_searchable_message_id(id))
-        .collect();
+    let ids = searchable(ids);
     if ids.is_empty() {
         return Ok(Some(Vec::new()));
     }
@@ -2223,23 +2328,40 @@ pub(crate) async fn copies_selected(
         return Ok(Some(Vec::new()));
     }
     let set: UidSet = hits.into_iter().collect();
+    // The search matches substrings; the header must match exactly.
+    read_copies(session, &set.to_string(), &ids).await.map(Some)
+}
+
+/// The Message-IDs that a search can have, sorted.
+fn searchable<'a>(ids: &[&'a str]) -> Vec<&'a str> {
+    let mut ids: Vec<&str> = ids
+        .iter()
+        .copied()
+        .filter(|id| is_searchable_message_id(id))
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// Those messages of `set` in the open mailbox that have one of the sorted `ids`.
+async fn read_copies(session: &mut Session, set: &str, ids: &[&str]) -> Result<Vec<Copy>> {
     let answer = session
-        .uid_fetch(&set.to_string(), COPY_ITEMS, None, Budget::Listing)
+        .uid_fetch(set, COPY_ITEMS, None, Budget::Listing)
         .await?;
-    let copies = answer
+    Ok(answer
         .messages
         .into_iter()
         .filter_map(|fetched| {
-            // The search matches substrings; the header must match exactly.
             let message_id = fetched.header.as_deref().and_then(headers::message_id)?;
-            ids.contains(&message_id.as_str()).then_some(Copy {
+            ids.binary_search(&message_id.as_str()).ok()?;
+            Some(Copy {
                 uid: fetched.uid,
                 message_id,
                 marked: fetched.marked,
             })
         })
-        .collect();
-    Ok(Some(copies))
+        .collect())
 }
 
 /// `UID SEARCH OR OR HEADER Message-ID "a" HEADER Message-ID "b" HEADER Message-ID "c"`.

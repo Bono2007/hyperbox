@@ -9,7 +9,7 @@
 //!
 //! Every command passes the account's limits first, and every answer line counts its bytes.
 
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
@@ -17,9 +17,9 @@ use std::time::Instant;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use hyperbox_core::contract::model::Flags;
-use hyperbox_core::contract::source::{DeltaKind, MailCapabilities, PushKind};
+use hyperbox_core::contract::source::{DeltaKind, FolderRights, MailCapabilities, PushKind};
 use hyperbox_core::contract::{Error, Result};
-use hyperbox_net::Lane;
+use hyperbox_net::{Lane, Pass};
 use imap_proto::rfc4315::UidSetMember;
 use imap_proto::{
     AttributeValue, BodyStructure, Capability, MailboxDatum, NameAttribute, Outcome, Response,
@@ -27,10 +27,13 @@ use imap_proto::{
 };
 use rustls::ClientConfig;
 
+use crate::folders::{Tree, is_no_mailbox};
 use crate::limits::{Limits, SearchForm, THROTTLE_SECS};
 use crate::namespace::Namespaces;
 use crate::net::Conn;
+use crate::rights::folder_rights;
 use crate::settings::{Secret, Security, Server, bearer_failure, plain};
+use crate::subscriptions::Subscriptions;
 use crate::uidset::{self, UidSet};
 
 /// How many bytes the client reads for one command, its untagged answers included. A server
@@ -44,6 +47,13 @@ pub(crate) enum Budget {
     /// FETCH of whole messages and body parts.
     Bodies = 512 << 20,
 }
+
+/// How many commands go together before their answers are read, so that neither side waits with
+/// a full buffer for the other one to read.
+const TOGETHER: usize = 100;
+/// So many times a mailbox with a count must name no message before it counts as one that hides
+/// its mail.
+const HIDDEN_LOOKS: usize = 3;
 
 /// A command line built from atoms and strings. Strings that cannot be quoted go as literals.
 pub(crate) struct Command {
@@ -97,6 +107,18 @@ impl Command {
         let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
         self.text(" \"").text(&escaped).text("\"");
         self
+    }
+
+    /// Adds the name of a mailbox. Every command that names one takes it from here, so none is
+    /// ever sent for a row without mail.
+    pub(crate) fn mailbox(self, id: &str) -> Result<Self> {
+        if is_no_mailbox(id) {
+            return Err(Error::Rejected(format!(
+                "{}: this folder holds no mail",
+                self.name
+            )));
+        }
+        Ok(self.string(id))
     }
 
     /// Adds bytes as a literal (`{n}`, then the bytes after the server's go-ahead).
@@ -176,10 +198,15 @@ pub(crate) struct Session {
     /// The mailbox of the last successful SELECT or EXAMINE. STATUS is not used on it
     /// (RFC 3501 §6.3.10).
     selected: Option<String>,
+    /// What SELECT said about `selected`. `None` after EXAMINE: that one cannot change mail.
+    writable: Option<Mailbox>,
     /// The last STATUS answer of each mailbox, for a server whose EXAMINE has no UIDNEXT.
     statuses: HashMap<String, Mailbox>,
     /// The last command got a FETCH or VANISHED line that could not be read.
     unreadable: bool,
+    /// The answer to a search with `RETURN (ALL COUNT)`: the tag of the search, the UIDs and their
+    /// number.
+    extended: Option<(String, UidSet, u32)>,
     /// The server refused the last command.
     refusal: Option<Refusal>,
     pub(crate) last_used: Instant,
@@ -256,8 +283,10 @@ impl Session {
             namespaces: None,
             qresync: false,
             selected: None,
+            writable: None,
             statuses: HashMap::new(),
             unreadable: false,
+            extended: None,
             refusal: None,
             last_used: Instant::now(),
             handed_out: None,
@@ -292,8 +321,10 @@ impl Session {
                 gmail_folders: None,
                 namespaces: None,
                 selected: None,
+                writable: None,
                 statuses: HashMap::new(),
                 unreadable: false,
+                extended: None,
                 refusal: None,
                 last_used,
                 handed_out,
@@ -356,6 +387,8 @@ impl Session {
             server_search: true,
             draft_mirror: true,
             body_on_demand: true,
+            hide_folder: true,
+            create_folder: true,
         }
     }
 
@@ -517,36 +550,111 @@ impl Session {
         }
     }
 
+    /// The mailboxes of the account. A row without mail is not one (`folders::Tree`).
     pub(crate) async fn list(
         &mut self,
     ) -> Result<Vec<hyperbox_core::contract::source::RemoteFolder>> {
-        let list = Command::new("LIST")
-            .string("")
-            .string("*")
-            .budget(Budget::Listing);
-        let answer = self
-            .run(list, |r| {
-                matches!(r, Response::MailboxData(MailboxDatum::List(_)))
-            })
-            .await?;
-        let listed: Vec<_> = answer
-            .into_iter()
-            .filter_map(|r| match r {
-                Response::MailboxData(MailboxDatum::List(l)) => Some(Listed {
-                    path: unquote(&l.name),
-                    delimiter: l.delimiter.map(Cow::into_owned),
-                    attributes: l.name_attributes,
-                }),
-                _ => None,
-            })
-            .collect();
-        if self.gmail() {
-            let folders = crate::folders::gmail_folders(listed);
-            self.gmail_folders = Some(folders.clone());
-            Ok(folders)
+        Ok(self.tree().await?.mailboxes)
+    }
+
+    /// The mailboxes of the account, and the rows without mail above them.
+    pub(crate) async fn tree(&mut self) -> Result<Tree> {
+        let answer = self.run(list_all(), is_listed).await?;
+        Ok(self.tree_of(answer))
+    }
+
+    /// [`Self::tree`], and the subscriptions in the same round trip. `None` for them when the
+    /// server refuses to tell them.
+    pub(crate) async fn tree_with_subscriptions(
+        &mut self,
+    ) -> Result<(Tree, Option<Subscriptions>)> {
+        let subscribed = if self.has("LIST-EXTENDED") {
+            Command::new("LIST").raw("(SUBSCRIBED)")
         } else {
-            Ok(crate::folders::folders(listed))
+            Command::new("LSUB")
+        };
+        let subscribed = subscribed.string("").string("*");
+        // With a selection option a server can leave out mailboxes and roles, so the plain LIST
+        // gives the tree.
+        let mut groups = self
+            .grouped(vec![list_all(), subscribed], is_listed)
+            .await?;
+        let subscribed = groups.pop().and_then(Result::ok);
+        let answer = groups.pop().unwrap_or_else(|| Ok(Vec::new()))?;
+        let paths = |lines| listed_lines(lines).into_iter().map(|l| l.path).collect();
+        Ok((self.tree_of(answer), subscribed.map(paths)))
+    }
+
+    fn tree_of(&mut self, answer: Vec<Response<'static>>) -> Tree {
+        let listed = listed_lines(answer);
+        if self.gmail() {
+            let tree = crate::folders::gmail_folders(listed);
+            self.gmail_folders = Some(tree.mailboxes.clone());
+            tree
+        } else {
+            crate::folders::folders(listed)
         }
+    }
+
+    pub(crate) async fn subscribe(&mut self, path: &str, on: bool) -> Result<()> {
+        let command = Command::new(if on { "SUBSCRIBE" } else { "UNSUBSCRIBE" });
+        self.run(command.mailbox(path)?, |_| false).await?;
+        Ok(())
+    }
+
+    /// Subscribes to these mailboxes, and gives the answer for each.
+    pub(crate) async fn subscribe_many(&mut self, paths: &[String]) -> Result<Vec<Result<()>>> {
+        let mut answers = Vec::new();
+        for part in paths.chunks(TOGETHER) {
+            let command = |path: &String| Command::new("SUBSCRIBE").mailbox(path);
+            let commands = part.iter().map(command).collect::<Result<_>>()?;
+            let part = self.grouped(commands, |_| false).await?;
+            answers.extend(part.into_iter().map(|answer| answer.map(drop)));
+        }
+        Ok(answers)
+    }
+
+    /// The server tells what the user may do in a mailbox.
+    pub(crate) fn tells_rights(&self) -> bool {
+        self.has("ACL") || self.has("LIST-MYRIGHTS")
+    }
+
+    /// What the user may do in these mailboxes. One that the server refuses to answer for, or
+    /// answers for in a form that cannot be read, is left out.
+    pub(crate) async fn rights(&mut self, ids: &[String]) -> Result<HashMap<String, FolderRights>> {
+        let mine = |r: &Response<'_>| matches!(r, Response::MyRights(_));
+        let mut answers = Vec::new();
+        let mut ask_each = !self.has("LIST-MYRIGHTS");
+        if !ask_each {
+            // One command for all of them. Its LIST lines are not read: with a RETURN option a
+            // server can leave out the roles (RFC 6154 §2).
+            let list = Command::new("LIST")
+                .string("")
+                .string("*")
+                .raw("RETURN (MYRIGHTS)")
+                .budget(Budget::Listing);
+            match self.run(list, mine).await {
+                Ok(lines) => answers = lines,
+                Err(e) if self.refusal.is_none() || !self.usable() => return Err(e),
+                Err(_) => ask_each = true,
+            }
+        }
+        if ask_each {
+            for part in ids.chunks(TOGETHER) {
+                let ask = |id: &String| Command::new("MYRIGHTS").mailbox(id);
+                let commands = part.iter().map(ask).collect::<Result<_>>()?;
+                answers.extend(self.together(commands, mine).await?);
+            }
+        }
+        let rights = answers.into_iter().filter_map(|r| match r {
+            Response::MyRights(mine) => {
+                let name = unquote(&mine.mailbox);
+                let id = ids.iter().find(|id| same_mailbox(id, &name))?;
+                Some((id.clone(), folder_rights(&mine.rights)?))
+            }
+            _ => None,
+        });
+        Ok(rights.collect())
     }
 
     pub(crate) async fn gmail_folders(
@@ -556,6 +664,56 @@ impl Session {
             self.list().await?;
         }
         Ok(self.gmail_folders.as_deref().unwrap_or_default())
+    }
+
+    /// Makes an empty mailbox (RFC 3501 6.3.3).
+    pub(crate) async fn create(&mut self, path: &str) -> Result<()> {
+        let command = Command::new("CREATE").mailbox(path)?;
+        self.run(command, |_| false).await?;
+        Ok(())
+    }
+
+    /// Before a mailbox gets another path, here or on another connection: some servers refuse it for
+    /// an open mailbox, and an open path names another mailbox after it.
+    pub(crate) async fn leave_mailbox(&mut self) -> Result<()> {
+        if self.selected.is_some() {
+            self.examine("INBOX").await?;
+        }
+        self.statuses.clear();
+        Ok(())
+    }
+
+    /// Gives a mailbox another path (RFC 3501 6.3.5). The mailboxes inside it go with it.
+    pub(crate) async fn rename(&mut self, from: &str, to: &str) -> Result<()> {
+        self.leave_mailbox().await?;
+        let command = Command::new("RENAME").string(from).string(to);
+        self.run(command, |_| false).await?;
+        self.statuses.clear();
+        Ok(())
+    }
+
+    /// Deletes a mailbox with the mail in it (RFC 3501 6.3.4). The mailboxes inside it stay.
+    pub(crate) async fn delete_mailbox(&mut self, path: &str) -> Result<()> {
+        // Some servers refuse it for an open mailbox, or close the connection after it.
+        let open = self.selected.as_deref();
+        if open.is_some_and(|open| !same_mailbox(open, "INBOX")) {
+            self.examine("INBOX").await?;
+        }
+        let command = Command::new("DELETE").mailbox(path)?;
+        self.run(command, |_| false).await?;
+        self.statuses.clear();
+        Ok(())
+    }
+
+    /// The delimiter of the server; `None` when it has one level of mailboxes.
+    pub(crate) async fn delimiter(&mut self) -> Result<Option<String>> {
+        let list = Command::new("LIST").string("").string("");
+        let answer = self.run(list, is_listed).await?;
+        let delimiter = answer.into_iter().find_map(|r| match r {
+            Response::MailboxData(MailboxDatum::List(l)) => l.delimiter.map(Cow::into_owned),
+            _ => None,
+        });
+        Ok(delimiter.filter(|d| !d.is_empty()))
     }
 
     /// The namespaces of the server, asked once for each connection. A server that has none, or
@@ -666,9 +824,35 @@ impl Session {
     }
 
     /// Whether the server counts messages in the open mailbox and names not even the last one.
-    /// Then an answer without messages does not say that they are gone.
+    /// Then an answer without messages does not say that they are gone. `mailbox` is from before
+    /// that answer, and another connection can have emptied it since, so its count comes again.
+    /// That opens the mailbox again, read-only.
     pub(crate) async fn hides_mail(&mut self, mailbox: Mailbox) -> Result<bool> {
-        Ok(mailbox.exists > 0 && self.highest_uid().await?.is_none())
+        if mailbox.exists == 0 {
+            return Ok(false);
+        }
+        let Some(path) = self.selected.clone() else {
+            return Ok(true);
+        };
+        // New mail can come between the two answers.
+        for _ in 0..HIDDEN_LOOKS {
+            match self.highest_uid().await {
+                Ok(Some(_)) => return Ok(false),
+                Ok(None) => {}
+                // The last message left on another connection (RFC 5530).
+                Err(Error::Rejected(text)) if has_code(&text, &["EXPUNGEISSUED"]) => {}
+                Err(e) => return Err(e),
+            }
+            let now = self.examine(&path).await?;
+            // Another mailbox with this name says nothing about the mail of the old one.
+            if now.uidvalidity != mailbox.uidvalidity {
+                return Ok(true);
+            }
+            if now.exists == 0 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Opens a mailbox to change it.
@@ -676,6 +860,14 @@ impl Session {
         self.open_mailbox("SELECT", path)
             .await
             .map_err(ReplyError::into_error)
+    }
+
+    /// [`Self::select`], without a command when that mailbox is open to change it.
+    pub(crate) async fn keep_selected(&mut self, path: &str) -> Result<Mailbox> {
+        match self.writable {
+            Some(mailbox) if self.selected.as_deref() == Some(path) => Ok(mailbox),
+            _ => self.select(path).await,
+        }
     }
 
     /// [`Self::select`], or `None` in the cases of [`Self::try_examine`].
@@ -701,7 +893,7 @@ impl Session {
             return Ok(None);
         }
         let command = Command::new("STATUS")
-            .string(path)
+            .mailbox(path)?
             .raw("(MESSAGES UIDNEXT UIDVALIDITY)");
         let answer = match self
             .run_checked(command, |r| {
@@ -756,7 +948,8 @@ impl Session {
     ) -> std::result::Result<Mailbox, ReplyError> {
         // A failed SELECT or EXAMINE leaves no mailbox selected (RFC 3501 §6.3.1).
         self.selected = None;
-        let mut command = Command::new(verb).string(path);
+        self.writable = None;
+        let mut command = Command::new(verb).mailbox(path)?;
         if self.condstore() {
             command = command.raw("(CONDSTORE)");
         }
@@ -803,6 +996,9 @@ impl Session {
                 "{verb} {path}: the server gave no UIDVALIDITY"
             )));
         }
+        if verb == "SELECT" {
+            self.writable = Some(mailbox);
+        }
         Ok(mailbox)
     }
 
@@ -833,10 +1029,13 @@ impl Session {
         modifiers: Option<&str>,
         budget: Budget,
     ) -> Result<FetchAnswer> {
-        let mut command = Command::new("UID FETCH").raw(set).raw(items).budget(budget);
-        if let Some(m) = modifiers {
-            command = command.raw(m);
-        }
+        let command = || {
+            let command = Command::new("UID FETCH").raw(set).raw(items).budget(budget);
+            match modifiers {
+                Some(m) => command.raw(m),
+                None => command,
+            }
+        };
         let wanted = Wanted::parse(set);
         let keep = |r: &Response<'_>| match r {
             Response::Fetch(_, attributes) => attributes
@@ -845,8 +1044,17 @@ impl Session {
             Response::Vanished { .. } => true,
             _ => false,
         };
+        let lines = match self.run(command(), keep).await {
+            // Another connection, also one of Hyperbox, took some of the messages away. After a
+            // NOOP this connection knows it too (RFC 5530), and the server answers for the rest.
+            Err(Error::Rejected(text)) if has_code(&text, &["EXPUNGEISSUED"]) => {
+                self.noop().await?;
+                self.run(command(), keep).await?
+            }
+            lines => lines?,
+        };
         let mut answer = FetchAnswer::default();
-        for response in self.run(command, keep).await? {
+        for response in lines {
             match response {
                 Response::Fetch(_, attributes) => {
                     if let Some(f) = fetched(attributes).filter(|f| wanted.contains(f.uid)) {
@@ -956,6 +1164,41 @@ impl Session {
         }
     }
 
+    /// All UIDs of the open mailbox that a search with these `keys` finds, sorted. The answer is
+    /// complete or an error. ESEARCH (RFC 4731) names thousands of UIDs in one short line.
+    pub(crate) async fn uid_search_all(
+        &mut self,
+        keys: &'static str,
+        exists: u32,
+    ) -> Result<Vec<u32>> {
+        if self.has("ESEARCH") {
+            let search = Command::search().raw("RETURN (ALL COUNT)").raw(keys);
+            match self.search_lines(search).await {
+                Ok(_) => {
+                    // More mail than this does not come in one round trip, so such a set has UIDs
+                    // that nobody has.
+                    let most = u64::from(exists) + 10_000;
+                    let asked = format!("h{}", self.next_tag - 1);
+                    if let Some((tag, uids, count)) = self.extended.take()
+                        && tag == asked
+                        && uids.count() == u64::from(count)
+                        && u64::from(count) <= most
+                    {
+                        return Ok(uids.iter().collect());
+                    }
+                }
+                Err(ReplyError::Bad(_)) if self.usable() => {}
+                Err(e) => return Err(e.into_error()),
+            }
+        }
+        let uids = self.uid_search(Command::search().raw(keys)).await?;
+        if self.unreadable {
+            return Err(unreadable_answer());
+        }
+        let uids: UidSet = uids.into_iter().collect();
+        Ok(uids.iter().collect())
+    }
+
     /// The UIDs of `set` that still exist. A search without its result line, or a server that
     /// refuses `UID SEARCH UID` with `BAD` while basic search works, falls back to a FETCH,
     /// whose answer names each message, so a lost line never reads as an expunge. A long set
@@ -1022,7 +1265,7 @@ impl Session {
         &mut self,
         set: &UidSet,
         change: &str,
-        flags: &[&str],
+        flags: &[impl Borrow<str>],
     ) -> Result<()> {
         let list = format!("({})", flags.join(" "));
         let command = Command::new("UID STORE")
@@ -1032,45 +1275,26 @@ impl Session {
         self.run(command, |_| false).await.map(drop)
     }
 
-    /// Gmail labels are untrusted modified UTF-7 mailbox names. Quote each name.
-    pub(crate) async fn store_labels(
+    /// UID COPY of messages of the selected mailbox. Returns the new UIDs, when the server names
+    /// them (UIDPLUS).
+    pub(crate) async fn uid_copy(&mut self, set: &UidSet, to: &str) -> Result<Option<Landed>> {
+        self.transfer("UID COPY", set, to).await
+    }
+
+    /// UID MOVE (RFC 6851). Returns what [`Session::uid_copy`] returns.
+    pub(crate) async fn uid_move(&mut self, set: &UidSet, to: &str) -> Result<Option<Landed>> {
+        self.transfer("UID MOVE", set, to).await
+    }
+
+    async fn transfer(
         &mut self,
-        uid: u32,
-        change: &str,
-        names: &[String],
-    ) -> Result<()> {
-        let mut labels = Vec::with_capacity(names.len());
-        for name in names {
-            if !name.bytes().all(|b| (0x20..0x7f).contains(&b)) {
-                return Err(Error::Rejected("Invalid Gmail label name".into()));
-            }
-            let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
-            labels.push(format!(r#""{escaped}""#));
-        }
-        let command = Command::new("UID STORE")
-            .raw(uid.to_string())
-            .raw(change)
-            .raw(format!("({})", labels.join(" ")));
-        self.run(command, |_| false).await.map(drop)
-    }
-
-    /// UID COPY. Returns the copy's UIDVALIDITY and UID from COPYUID (UIDPLUS), when the
-    /// server gives it and `set` is one message.
-    pub(crate) async fn uid_copy(&mut self, set: &UidSet, to: &str) -> Result<Option<(u32, u32)>> {
-        let command = Command::new("UID COPY").raw(set.to_string()).string(to);
-        self.run(command, is_copyuid).await.map(|a| copyuid(&a))
-    }
-
-    /// Moves with MOVE (RFC 6851), or COPY, `\Deleted` and expunge. Returns what
-    /// [`Session::uid_copy`] returns.
-    pub(crate) async fn uid_move(&mut self, set: &UidSet, to: &str) -> Result<Option<(u32, u32)>> {
-        if self.has("MOVE") {
-            let command = Command::new("UID MOVE").raw(set.to_string()).string(to);
-            return self.run(command, is_copyuid).await.map(|a| copyuid(&a));
-        }
-        let copied = self.uid_copy(set, to).await?;
-        self.delete(set).await?;
-        Ok(copied)
+        verb: &'static str,
+        set: &UidSet,
+        to: &str,
+    ) -> Result<Option<Landed>> {
+        let command = Command::new(verb).raw(set.to_string()).mailbox(to)?;
+        let answer = self.run(command, is_copyuid).await?;
+        Ok(copyuid(&answer, set))
     }
 
     /// Removes messages from the selected mailbox: `\Deleted`, then UID EXPUNGE (UIDPLUS).
@@ -1114,7 +1338,7 @@ impl Session {
             .map(|(_, n)| *n)
             .collect();
         let command = Command::new("APPEND")
-            .string(path)
+            .mailbox(path)?
             .raw(format!("({})", list.join(" ")))
             .literal(raw);
         fn location(response: &Response<'_>) -> Option<(u32, u32)> {
@@ -1332,6 +1556,7 @@ impl Session {
         let tag = self.tag();
         let (name, sign_in) = (command.name, command.sign_in);
         self.unreadable = false;
+        self.extended = None;
         self.conn.set_budget(command.budget as usize);
         let pass = self.limits.admit(self.lane).await;
         self.send(&tag, command).await?;
@@ -1371,19 +1596,7 @@ impl Session {
                         outcome,
                     },
                 )) => {
-                    let text = info(&outcome);
-                    if is_throttled(text) {
-                        self.limits.throttled(pass).await;
-                        return Err(Error::Server {
-                            message: format!("{name}: the server closed the connection: {text}"),
-                            retry_after: Some(THROTTLE_SECS),
-                        }
-                        .into());
-                    }
-                    return Err(Error::Offline(format!(
-                        "the server closed the connection: {text}"
-                    ))
-                    .into());
+                    return Err(self.closed(name, info(&outcome), Some(pass)).await.into());
                 }
                 Ok((_, response)) if keep(&response) => answer.push(response.into_owned()),
                 Ok(_) => {}
@@ -1392,6 +1605,8 @@ impl Session {
                 Err(_) if line.starts_with(b"* ") => {
                     if let Some(namespaces) = Namespaces::parse(&line) {
                         self.namespaces = Some(namespaces);
+                    } else if let Some(found) = extended_search(&line) {
+                        self.extended = Some(found);
                     } else if names_messages(&line) {
                         log::warn!("{name}: a line of the IMAP server could not be read");
                         self.unreadable = true;
@@ -1399,6 +1614,109 @@ impl Session {
                 }
                 Err(_) => return Err(unexpected(&line).into()),
             }
+        }
+    }
+
+    /// Sends the commands together and reads all the answers. A command that the server refuses
+    /// has no lines in them.
+    async fn together(
+        &mut self,
+        commands: Vec<Command>,
+        keep: impl Fn(&Response<'_>) -> bool,
+    ) -> Result<Vec<Response<'static>>> {
+        let groups = self.grouped(commands, keep).await?;
+        Ok(groups
+            .into_iter()
+            .filter_map(Result::ok)
+            .flatten()
+            .collect())
+    }
+
+    /// Sends the commands together and gives the answer of each, or its refusal. A server answers
+    /// in the order of the commands when a line does not tell which one it belongs to (RFC 3501
+    /// 5.5), so a line is of the first command without its tagged end.
+    async fn grouped(
+        &mut self,
+        commands: Vec<Command>,
+        keep: impl Fn(&Response<'_>) -> bool,
+    ) -> Result<Vec<Result<Vec<Response<'static>>>>> {
+        let mut groups: Vec<_> = commands.iter().map(|_| Ok(Vec::new())).collect();
+        let mut open = Vec::new();
+        let mut text = Vec::new();
+        let mut last_pass = None;
+        self.conn.set_budget(Budget::Listing as usize);
+        for (i, command) in commands.into_iter().enumerate() {
+            let [Part::Text(line)] = command.parts.as_slice() else {
+                // A literal waits for the go-ahead of the server, so it goes alone.
+                match self.run(command, &keep).await {
+                    Ok(lines) => groups[i] = Ok(lines),
+                    Err(e) if self.refusal.is_some() && self.usable() => groups[i] = Err(e),
+                    Err(e) => return Err(e),
+                }
+                continue;
+            };
+            last_pass = Some(self.limits.admit(self.lane).await);
+            let tag = self.tag();
+            text.extend_from_slice(format!("{tag} {line}\r\n").as_bytes());
+            open.push((tag, command.name, i));
+        }
+        self.conn.write(&text).await?;
+        while !open.is_empty() {
+            let line = self.read().await?;
+            match Response::parse(&line) {
+                Ok((
+                    _,
+                    Response::Done {
+                        tag,
+                        status,
+                        outcome,
+                    },
+                )) if open.iter().any(|(open, ..)| *open == tag.0) => {
+                    let at = open.iter().position(|(open, ..)| *open == tag.0);
+                    let (_, name, i) = open.remove(at.expect("the guard found it"));
+                    if let Err(e) = check(name, status, &outcome, false) {
+                        groups[i] = Err(e.into_error());
+                    }
+                    if is_throttled(info(&outcome))
+                        && let Some(pass) = last_pass.take()
+                    {
+                        self.limits.throttled(pass).await;
+                    }
+                }
+                Ok((
+                    _,
+                    Response::Data {
+                        status: Status::Bye,
+                        outcome,
+                    },
+                )) => {
+                    return Err(self.closed(open[0].1, info(&outcome), last_pass).await);
+                }
+                Ok((_, response)) if keep(&response) => {
+                    if let Ok(lines) = &mut groups[open[0].2] {
+                        lines.push(response.into_owned());
+                    }
+                }
+                Ok(_) => {}
+                Err(_) if line.starts_with(b"* ") => {}
+                Err(_) => return Err(unexpected(&line)),
+            }
+        }
+        self.last_used = Instant::now();
+        Ok(groups)
+    }
+
+    /// The error of an untagged BYE. A throttled one holds the account.
+    async fn closed(&self, name: &str, text: &str, pass: Option<Pass>) -> Error {
+        if !is_throttled(text) {
+            return Error::Offline(format!("the server closed the connection: {text}"));
+        }
+        if let Some(pass) = pass {
+            self.limits.throttled(pass).await;
+        }
+        Error::Server {
+            message: format!("{name}: the server closed the connection: {text}"),
+            retry_after: Some(THROTTLE_SECS),
         }
     }
 
@@ -1462,11 +1780,45 @@ impl Session {
     }
 }
 
-/// True for a `* <number> FETCH` or `* VANISHED` line.
+/// The error of an answer that names messages in a form that the client cannot read.
+pub(crate) fn unreadable_answer() -> Error {
+    Error::Server {
+        message: "The mail server named its messages only in part.".into(),
+        retry_after: None,
+    }
+}
+
+/// Reads `* ESEARCH (TAG "h7") UID COUNT 3 ALL 1:2,9` (RFC 4731). An empty result has no `ALL`.
+fn extended_search(line: &[u8]) -> Option<(String, UidSet, u32)> {
+    let line = std::str::from_utf8(line).ok()?.trim_end();
+    let head = line.get(..10)?;
+    if !head.eq_ignore_ascii_case("* ESEARCH ") {
+        return None;
+    }
+    let (tag, rest) = line[10..].trim_start().strip_prefix('(')?.split_once(')')?;
+    let (word, tag) = tag.split_once(' ')?;
+    let mut words = rest.split_ascii_whitespace();
+    if !word.eq_ignore_ascii_case("TAG") || !words.next()?.eq_ignore_ascii_case("UID") {
+        return None;
+    }
+    let (mut uids, mut count) = (UidSet::default(), None);
+    while let Some(key) = words.next() {
+        let value = words.next()?;
+        if key.eq_ignore_ascii_case("ALL") {
+            uids = UidSet::parse(value)?;
+        } else if key.eq_ignore_ascii_case("COUNT") {
+            count = value.parse().ok();
+        }
+    }
+    Some((tag.trim().trim_matches('"').to_owned(), uids, count?))
+}
+
+/// True for a `* <number> FETCH`, `* VANISHED` or `* SEARCH` line.
 fn names_messages(line: &[u8]) -> bool {
     let mut words = line[2..].split(u8::is_ascii_whitespace);
     match words.next() {
         Some(word) if word.eq_ignore_ascii_case(b"VANISHED") => true,
+        Some(word) if word.eq_ignore_ascii_case(b"SEARCH") => true,
         Some(word) if word.iter().all(u8::is_ascii_digit) => words
             .next()
             .is_some_and(|kind| kind.eq_ignore_ascii_case(b"FETCH")),
@@ -1720,33 +2072,93 @@ fn is_copyuid(response: &Response<'_>) -> bool {
     )
 }
 
-/// The destination UIDVALIDITY and the first destination UID of a COPYUID.
-fn copyuid(answer: &[Response<'_>]) -> Option<(u32, u32)> {
-    answer.iter().find_map(|r| match r {
+/// Where COPYUID says that messages are now (RFC 4315).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Landed {
+    pub(crate) uidvalidity: u32,
+    /// Each old UID with its new one.
+    pub(crate) uids: Vec<(u32, u32)>,
+}
+
+/// The COPYUID of an answer to a command for the `asked` messages. `None` when it is missing or
+/// when it does not name each message once: a wrong pair would name another message.
+fn copyuid(answer: &[Response<'_>], asked: &UidSet) -> Option<Landed> {
+    let mut codes = answer.iter().filter_map(|r| match r {
         Response::Data {
             outcome:
                 Outcome {
-                    code: Some(ResponseCode::CopyUid(uidvalidity, _, destination)),
+                    code: Some(ResponseCode::CopyUid(uidvalidity, source, destination)),
                     ..
                 },
             ..
-        } => {
-            let uid = match destination.first()? {
-                UidSetMember::Uid(uid) => *uid,
-                UidSetMember::UidRange(range) => *range.start(),
-            };
-            Some((*uidvalidity, uid))
-        }
+        } => Some((*uidvalidity, source, destination)),
         _ => None,
+    });
+    let (uidvalidity, source, destination) = codes.next()?;
+    if uidvalidity == 0 || codes.next().is_some() {
+        return None;
+    }
+    let most = asked.iter().count();
+    let (source, destination) = (listed(source, most)?, listed(destination, most)?);
+    let distinct = |uids: &[u32]| uids.iter().collect::<BTreeSet<_>>().len() == uids.len();
+    let valid = source.len() == destination.len()
+        && source.iter().all(|&uid| asked.contains(uid))
+        && distinct(&source)
+        && distinct(&destination);
+    valid.then(|| Landed {
+        uidvalidity,
+        uids: source.into_iter().zip(destination).collect(),
     })
+}
+
+/// The UIDs of a COPYUID set in its order, or `None` when there are more than `most`: a range of
+/// a broken server can name four billion. A range always counts up.
+fn listed(set: &[UidSetMember], most: usize) -> Option<Vec<u32>> {
+    let mut uids = Vec::new();
+    for member in set {
+        let (a, b) = match member {
+            UidSetMember::Uid(uid) => (*uid, *uid),
+            UidSetMember::UidRange(range) => (*range.start(), *range.end()),
+        };
+        let (first, last) = (a.min(b), a.max(b));
+        if first == 0 || (last - first) as usize >= most - uids.len() {
+            return None;
+        }
+        uids.extend(first..=last);
+    }
+    Some(uids)
 }
 
 fn is_capabilities(response: &Response<'_>) -> bool {
     matches!(response, Response::Capabilities(_))
 }
 
+fn list_all() -> Command {
+    Command::new("LIST")
+        .string("")
+        .string("*")
+        .budget(Budget::Listing)
+}
+
+/// A line of LIST or of LSUB: the parser gives both as the same.
+fn is_listed(r: &Response<'_>) -> bool {
+    matches!(r, Response::MailboxData(MailboxDatum::List(_)))
+}
+
+fn listed_lines(answer: Vec<Response<'static>>) -> Vec<Listed> {
+    let lines = answer.into_iter().filter_map(|r| match r {
+        Response::MailboxData(MailboxDatum::List(l)) => Some(Listed {
+            path: unquote(&l.name),
+            delimiter: l.delimiter.map(Cow::into_owned),
+            attributes: l.name_attributes,
+        }),
+        _ => None,
+    });
+    lines.collect()
+}
+
 /// INBOX is case-insensitive; other names are compared as they are.
-fn same_mailbox(a: &str, b: &str) -> bool {
+pub(crate) fn same_mailbox(a: &str, b: &str) -> bool {
     a == b || (a.eq_ignore_ascii_case("INBOX") && b.eq_ignore_ascii_case("INBOX"))
 }
 
@@ -1788,10 +2200,13 @@ fn is_throttled(text: &str) -> bool {
 
 /// `error`, the text of a refused command (see [`check`]), says that the mailbox does not exist.
 pub(crate) fn says_nonexistent(error: &str) -> bool {
-    error
-        .split_once(": ")
-        .and_then(|(_, text)| code(text))
-        .is_some_and(|code| code.eq_ignore_ascii_case("NONEXISTENT"))
+    has_code(error, &["NONEXISTENT"])
+}
+
+/// `error`, the text of a refused command (see [`check`]), has one of the response `codes`.
+pub(crate) fn has_code(error: &str, codes: &[&str]) -> bool {
+    let code = error.split_once(": ").and_then(|(_, text)| code(text));
+    code.is_some_and(|code| codes.iter().any(|c| code.eq_ignore_ascii_case(c)))
 }
 
 fn unexpected(line: &[u8]) -> Error {
@@ -1805,6 +2220,65 @@ fn unexpected(line: &[u8]) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pairs of a COPYUID in the answer to a command for the `asked` UIDs.
+    fn pairs(code: &str, asked: std::ops::RangeInclusive<u32>) -> Option<Vec<(u32, u32)>> {
+        let line = format!("* OK [COPYUID {code}] done\r\n");
+        let (_, answer) = Response::parse(line.as_bytes()).ok()?;
+        copyuid(&[answer], &asked.collect()).map(|landed| landed.uids)
+    }
+
+    #[test]
+    fn copyuid_pairs_the_uids_in_their_order() {
+        let all = Some(vec![(1, 10), (2, 11), (3, 12)]);
+        assert_eq!(pairs("9 1:3 10:12", 1..=3), all);
+        assert_eq!(pairs("9 1,2:3 10:11,12", 1..=3), all);
+        // A range has no direction (RFC 3501), but the order of a list counts.
+        assert_eq!(pairs("9 3:1 12:10", 1..=3), all);
+        assert_eq!(
+            pairs("9 3,1 10,12", 1..=3),
+            Some(vec![(3, 10), (1, 12)]),
+            "fewer than asked"
+        );
+    }
+
+    #[test]
+    fn a_copyuid_that_does_not_fit_gives_no_pair() {
+        for code in [
+            "0 1:3 10:12",
+            "9 1:3 10:11",
+            "9 1:2 10:12",
+            "9 1:3 10:13",
+            "9 1:3 10,10,11",
+            "9 1,1,2 10:12",
+            "9 2:4 10:12",
+            "9 0:2 10:12",
+            "9 1:4294967295 1:4294967295",
+            "9 1:3 1:4294967295",
+            "9 1:3 4294967295:1",
+            "9 1:3 1:2,4294967290:4294967295",
+        ] {
+            assert_eq!(pairs(code, 1..=3), None, "{code}");
+        }
+        let two = "* OK [COPYUID 9 1:2 10:11] done\r\n";
+        let answers = [two; 2].map(|line| Response::parse(line.as_bytes()).unwrap().1);
+        assert_eq!(copyuid(&answers, &(1..=2).collect()), None);
+    }
+
+    #[test]
+    fn copyuid_survives_garbage() {
+        for input in crate::fuzz::inputs(b"* OK [COPYUID 0123456789:,*] \r\n", 5000) {
+            let mut line = b"* OK [COPYUID ".to_vec();
+            line.extend(&input);
+            line.extend(b"] done\r\n");
+            if let Ok((_, answer)) = Response::parse(&line)
+                && let Some(landed) = copyuid(&[answer], &(1..=9).collect())
+            {
+                assert!(landed.uids.len() <= 9);
+                assert!(landed.uids.iter().all(|(old, _)| (1..=9).contains(old)));
+            }
+        }
+    }
 
     #[test]
     fn survives_garbage_from_the_server() {
@@ -1826,6 +2300,35 @@ mod tests {
             literal_len(b"* 1 FETCH (BODY[] {99999999999999999999999}\r\n"),
             None
         );
+    }
+
+    #[test]
+    fn reads_an_extended_search() {
+        let read = |line: &str| {
+            extended_search(line.as_bytes()).map(|(tag, uids, n)| (tag, uids.to_string(), n))
+        };
+        let found = |uids: &str, n| Some(("h7".to_owned(), uids.to_owned(), n));
+        assert_eq!(
+            read("* ESEARCH (TAG \"h7\") UID COUNT 3 ALL 1:2,9\r\n"),
+            found("1:2,9", 3)
+        );
+        assert_eq!(
+            read("* esearch (tag \"h7\") uid all 4 count 1\r\n"),
+            found("4", 1)
+        );
+        assert_eq!(read("* ESEARCH (TAG \"h7\") UID COUNT 0\r\n"), found("", 0));
+        for bad in [
+            "* ESEARCH (TAG \"h7\") COUNT 1 ALL 4\r\n",
+            "* ESEARCH (TAG \"h7\") UID ALL 4\r\n",
+            "* ESEARCH (TAG \"h7\") UID COUNT 1 ALL 4:*\r\n",
+            "* ESEARCH UID COUNT 1 ALL 4\r\n",
+            "* SEARCH 4\r\n",
+        ] {
+            assert_eq!(read(bad), None, "{bad}");
+        }
+        for input in crate::fuzz::inputs(b"* ESEARCH (TAG \"h7\") UID COUNT ALL 19:,", 5000) {
+            let _ = extended_search(&input);
+        }
     }
 
     #[test]

@@ -16,6 +16,7 @@ mod alias_relay;
 mod consent;
 mod fallback;
 mod fastmail;
+mod folder_paths;
 mod gmail_ids;
 mod google;
 mod google_calendar;
@@ -43,7 +44,7 @@ use hyperbox_graph::{ConsentPage, Graph, GraphMail, MailboxLimit};
 use hyperbox_imap::setup::gmail_settings;
 use hyperbox_imap::{Credentials, ImapSettings, ImapSource, Sasl, SmtpSubmission};
 use hyperbox_jmap::Jmap;
-use hyperbox_sync::GmailIds;
+use hyperbox_sync::{FolderPaths, GmailIds};
 use url::Url;
 
 use alias_relay::AliasRelaySubmission;
@@ -87,6 +88,7 @@ pub struct Backends {
     graph_limits: Mutex<HashMap<AccountId, MailboxLimit>>,
     /// The password Accounts whose server has Gmail's ids (`gmail_ids.rs`).
     gmail_found: Arc<gmail_ids::Found>,
+    imap_sources: folder_paths::ImapSources,
     /// Where Graph requests go instead of Graph: a test fake's origin.
     #[cfg(any(test, feature = "fake"))]
     graph_origin: Option<String>,
@@ -112,6 +114,7 @@ impl Backends {
             pins: Mutex::default(),
             graph_limits: Mutex::default(),
             gmail_found: Arc::default(),
+            imap_sources: Default::default(),
             #[cfg(any(test, feature = "fake"))]
             graph_origin: None,
             #[cfg(any(test, feature = "fake"))]
@@ -150,6 +153,15 @@ impl Backends {
     pub fn with_fastmail(mut self, fastmail: Fastmail) -> Self {
         self.fastmail = fastmail;
         self
+    }
+
+    /// For [`Engine::set_folder_paths`](hyperbox_sync::Engine::set_folder_paths): the sources that
+    /// [`Self::build`] makes and whose Folder ids are paths.
+    pub fn folder_paths(
+        &self,
+    ) -> impl Fn(&Arc<dyn MailSource>) -> Option<Arc<dyn FolderPaths>> + Send + Sync + use<> {
+        let sources = self.imap_sources.clone();
+        move |mail| sources.paths_of(mail)
     }
 
     /// The network CalDAV goes through: the system's, or a fake one in tests.
@@ -245,6 +257,9 @@ impl Backends {
                 if let Some(pins) = &pins {
                     source = source.with_pin(Arc::clone(pins.get(Pinned::Mail)));
                 }
+                if let Some(root) = hyperbox_providers::folder_root(account) {
+                    source = source.with_folder_root(root);
+                }
                 if gmail {
                     source = source.with_gmail_extensions();
                 } else if can_use_gmail_ids(account) {
@@ -256,6 +271,7 @@ impl Backends {
                     SyncWindow::All => source,
                 };
                 let source = Arc::new(source);
+                self.imap_sources.add(&source);
                 // Microsoft's IMAP and SMTP take the same token: a fresh one is proof enough.
                 let smtp = Arc::new(match sign_in {
                     SignIn::Microsoft => smtp,

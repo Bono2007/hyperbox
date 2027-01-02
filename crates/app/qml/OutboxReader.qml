@@ -109,7 +109,7 @@ ReaderPane {
         tone: root.account?.tone ?? 1
         account: root.account?.name ?? ""
         address: root.account?.address ?? ""
-        folders: [root.scheduled ? qsTr("Scheduled") : qsTr("Outbox")]
+        folders: [{ id: 0, path: [root.scheduled ? qsTr("Scheduled") : qsTr("Outbox")], removal: "none" }]
         onReadingKey: event => root.flickable.readingKey(event)
     }
     // Send later runs in Hyperbox: say when, and what happens if it is closed then.

@@ -127,6 +127,7 @@ impl World {
             let target = Target {
                 remote_id: remote_id.clone(),
                 header: meta.message_id.clone(),
+                change: None,
             };
             let conn = &self.s.queue.conn;
             let action = match rng.u8(0..8) {
@@ -274,7 +275,8 @@ fn an_open_row_of_the_old_journal_survives_the_update() {
         "after_send":false}"#;
     let conn = &w.s.queue.conn;
     conn.execute_batch(
-        "DROP TABLE action_edits;
+        "DROP TABLE no_folder_in_trash; DROP TABLE folder_removals; DROP TABLE label_deletes; DROP TABLE label_delete_emails; DROP TABLE folder_moves; DROP TABLE folder_renames; DROP INDEX actions_by_change; ALTER TABLE actions DROP COLUMN change; DROP TABLE hidden_changes; DROP TABLE folder_changes; DROP TABLE folder_change_items; DROP TABLE finished;
+         DROP TABLE action_edits;
          CREATE TABLE action_edits (
              id INTEGER PRIMARY KEY CHECK (id = 1),
              account INTEGER NOT NULL, remote_id TEXT NOT NULL, edit TEXT NOT NULL
@@ -322,4 +324,49 @@ fn the_recovery_leaves_out_a_message_that_is_gone() {
     assert!(w.flags(&w.messages[0]).seen && w.flags(&w.messages[2]).seen);
     assert_eq!(w.table("actions").len(), 3);
     assert_eq!(w.table("action_edits"), Vec::<String>::new());
+}
+
+/// Between the plan of a large change and its write another client reads one Message, moves one
+/// and deletes one. Each keeps that, and the rest changes.
+#[test]
+fn a_change_since_the_plan_counts() {
+    let mut w = world(4);
+    let store = &mut w.s.store;
+    let threads: Vec<_> = (w.messages.iter())
+        .map(|m| store.message(m.id).unwrap().0)
+        .collect();
+    let changes: Vec<_> = threads.into_iter().map(local::Change::Archive).collect();
+    let plans = local::plan_all(store.as_ref(), &changes);
+
+    let folders = store.folders(w.account).unwrap();
+    let named = |name: &str| folders.iter().find(|f| f.remote_id == name).unwrap().id;
+    let read = Flags {
+        seen: true,
+        ..Flags::default()
+    };
+    store.set_flags(w.account, "m1", read).unwrap();
+    let travel = [named("Travel")];
+    store.set_message_folders(w.account, "m2", &travel).unwrap();
+    store.delete_message(w.account, "m3").unwrap();
+
+    let (_, done) = local::write_all(&mut w.s, &changes, plans).unwrap();
+    let moved = |i: usize| local::Moved {
+        message: w.messages[i].id,
+        left: vec![named("INBOX")],
+        got: vec![named("Archive")],
+    };
+    assert_eq!(done[0], Ok(vec![moved(0)]));
+    assert_eq!(done[1], Ok(Vec::new()));
+    assert!(matches!(done[2], Err(Error::NotFound(_))));
+    assert_eq!(done[3], Ok(vec![moved(3)]));
+    let state = |id| w.s.store.message_state(w.account, id).unwrap();
+    assert_eq!(state("m1"), Some((read, vec![named("Archive")])));
+    assert_eq!(state("m2"), Some((Flags::default(), travel.to_vec())));
+    assert_eq!(state("m3"), None);
+
+    // What a refusal by the server gives back: the flags of now, not of the plan.
+    w.s.queue.recover_edit(w.s.store.as_mut()).unwrap();
+    assert_eq!(w.table("actions").len(), 2);
+    let base = w.table("action_bases").remove(0);
+    assert!(base.contains(r#"\"seen\":true"#), "{base}");
 }

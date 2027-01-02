@@ -1,12 +1,87 @@
 //! The typed Account record (contract v13): its services in JSON columns, and the OAuth grants
 //! they use in `oauth_grants`.
 
+use std::borrow::Cow;
+
 use hyperbox_core::contract::model::{Account, AccountId, CredentialRef, GrantId};
 use hyperbox_core::contract::{Error, Result};
 use rusqlite::{Connection, params};
+use serde_json::Value;
 
 use crate::Db;
 use crate::codec::{self, Json, Word};
+
+const SENDER_NAME: &str = "sender_name";
+
+/// Decodes RFC 2047 encoded-words in an Account's sender name (`settings["sender_name"]`) and
+/// alias display names (`identities[*].address.name`), collapsing whitespace and control
+/// characters on any value that contained `=?`. Plain names without `=?` stay untouched. Returns
+/// whether anything changed.
+pub fn normalize_sender_names(account: &mut Account) -> bool {
+    let mut changed = false;
+    if let Some(settings) = account.settings.as_object_mut()
+        && let Some(raw) = settings
+            .get(SENDER_NAME)
+            .and_then(Value::as_str)
+            .filter(|s| s.contains("=?"))
+    {
+        match decode_display_name(raw) {
+            Some(decoded) if decoded != raw => {
+                settings.insert(SENDER_NAME.into(), Value::String(decoded));
+                changed = true;
+            }
+            None => {
+                settings.remove(SENDER_NAME);
+                changed = true;
+            }
+            Some(_) => {}
+        }
+    }
+    for identity in &mut account.identities {
+        if let Some(raw) = identity.address.name.as_deref()
+            && raw.contains("=?")
+        {
+            let next = decode_display_name(raw);
+            if next.as_deref() != Some(raw) {
+                identity.address.name = next;
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// Borrows `account` when no sender or alias name contains `=?`, else returns a normalized copy.
+pub(crate) fn normalized(account: &Account) -> Cow<'_, Account> {
+    let has_encoded_sender = account
+        .settings
+        .get(SENDER_NAME)
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.contains("=?"));
+    let has_encoded_alias = account
+        .identities
+        .iter()
+        .any(|i| i.address.name.as_deref().is_some_and(|s| s.contains("=?")));
+    if !has_encoded_sender && !has_encoded_alias {
+        return Cow::Borrowed(account);
+    }
+    let mut owned = account.clone();
+    if normalize_sender_names(&mut owned) {
+        Cow::Owned(owned)
+    } else {
+        Cow::Borrowed(account)
+    }
+}
+
+fn decode_display_name(raw: &str) -> Option<String> {
+    let decoded = hyperbox_mime::decode_encoded_words(raw);
+    let cleaned = decoded
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!cleaned.is_empty()).then_some(cleaned)
+}
 
 pub fn all(conn: &Connection) -> Result<Vec<Account>> {
     let mut stmt = conn

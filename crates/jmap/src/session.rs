@@ -7,7 +7,8 @@
 //!   site would send the credential there; it is refused before any request goes to it.
 //! - The limits (`maxCallsInRequest`, `maxObjectsInGet`, `maxSizeRequest`,
 //!   `maxConcurrentRequests`) are clamped between 1 and this crate's own maximum: a server
-//!   that says "unlimited" does not make a request without a bound.
+//!   that says "unlimited" does not make a request without a bound. `maxObjectsInSet` too, but
+//!   without a usable value it is [`SAFE_SET`]: only the changes of many Emails need it.
 //! - The mail account id is a JMAP `Id` (RFC 8620 §1.2: 1 to 255 of `A-Za-z0-9-_`), so it can
 //!   go into a URL template and a request unescaped.
 
@@ -28,6 +29,10 @@ pub const SUBMISSION: &str = "urn:ietf:params:jmap:submission";
 const MAX_CALLS: usize = 16;
 /// The most ids in one `/get`.
 const MAX_OBJECTS: usize = 500;
+/// The most objects in one `/set`: the queue gives no more changes at once.
+const MAX_SET: usize = 1000;
+/// The objects in one `/set` when the server names no usable limit.
+const SAFE_SET: usize = 100;
 /// The largest request body this crate sends.
 const MAX_REQUEST: usize = 10 << 20;
 /// The most requests in flight for one account.
@@ -70,6 +75,11 @@ impl Hosts {
             site: session.domain().and_then(site),
             port: session.port(),
         })
+    }
+
+    /// The server is one of a provider that the app knows, and not one that a person set up.
+    pub(crate) fn of_known_provider(&self) -> bool {
+        matches!(self.0, Allowed::Pinned(_))
     }
 
     /// `url` is HTTPS on one of the hosts and its port, without a user name. A template's
@@ -122,6 +132,8 @@ pub struct Limits {
     pub calls: usize,
     /// Ids in one `/get` (`maxObjectsInGet`).
     pub objects: usize,
+    /// Objects in one `/set` (`maxObjectsInSet`).
+    pub set_objects: usize,
     /// Bytes of one request body (`maxSizeRequest`).
     pub request_bytes: usize,
     /// Requests in flight (`maxConcurrentRequests`).
@@ -208,6 +220,7 @@ impl Session {
         let limits = Limits {
             calls: limit(core, "maxCallsInRequest", MAX_CALLS)?,
             objects: limit(core, "maxObjectsInGet", MAX_OBJECTS)?,
+            set_objects: number(core, "maxObjectsInSet").map_or(SAFE_SET, |n| n.min(MAX_SET)),
             request_bytes: limit(core, "maxSizeRequest", MAX_REQUEST)?,
             concurrent: limit(core, "maxConcurrentRequests", MAX_CONCURRENT)?,
         };
@@ -224,20 +237,25 @@ impl Session {
     }
 }
 
-/// A limit of the core capability, between 1 and `max`. A number past `u64` (also a float)
-/// is clamped; a missing one, a string, zero or less is not a session this crate reads.
+/// A limit of the core capability, between 1 and `max`. Without a usable one ([`number`]) it is
+/// not a session this crate reads.
 fn limit(core: &Value, name: &str, max: usize) -> Result<usize> {
-    let unreadable = || {
+    let n = number(core, name).ok_or_else(|| {
         log::warn!("the JMAP session has no usable {name}");
         error::unreadable()
-    };
-    let value = core.get(name).ok_or_else(unreadable)?;
+    })?;
+    Ok(n.min(max))
+}
+
+/// A number of the core capability, 1 or more. One past `u64` (also a float) is clamped; a
+/// missing one, a string, zero or less is `None`.
+fn number(core: &Value, name: &str) -> Option<usize> {
+    let value = core.get(name)?;
     let n = value
         .as_u64()
         .or_else(|| value.as_f64().filter(|f| *f >= 1.0).map(|f| f as u64))
-        .filter(|n| *n >= 1)
-        .ok_or_else(unreadable)?;
-    Ok(usize::try_from(n).unwrap_or(usize::MAX).min(max))
+        .filter(|n| *n >= 1)?;
+    Some(usize::try_from(n).unwrap_or(usize::MAX))
 }
 
 /// A JMAP `Id` (RFC 8620 §1.2).

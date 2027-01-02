@@ -12,6 +12,33 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use mail_parser::{HeaderValue, MessageParser};
+
+/// Decodes RFC 2047 encoded-words in a header text value (such as a sender display name), using
+/// the same adjacent-word merge and charset decoding as [`crate::parse`]. Plain text without `=?`
+/// is returned borrowed without allocation, and malformed encoded-words stay safe without
+/// panicking.
+pub fn decode_encoded_words(text: &str) -> Cow<'_, str> {
+    if !text.contains("=?") {
+        return Cow::Borrowed(text);
+    }
+    let mut raw = Vec::with_capacity("Subject: ".len() + text.len() + 4);
+    raw.extend_from_slice(b"Subject: ");
+    for b in text.bytes() {
+        raw.push(if matches!(b, b'\r' | b'\n') { b' ' } else { b });
+    }
+    raw.extend_from_slice(b"\r\n\r\n");
+    let normalized = merge_encoded_words(&raw);
+    let Some(message) = MessageParser::default().parse(&normalized) else {
+        return Cow::Borrowed(text);
+    };
+    match message.header("Subject") {
+        Some(HeaderValue::Text(decoded)) => Cow::Owned(decoded.as_ref().to_owned()),
+        Some(HeaderValue::Empty) => Cow::Owned(String::new()),
+        _ => Cow::Borrowed(text),
+    }
+}
+
 /// Maximum MIME container nesting depth walked when collecting part and attached-message headers.
 const MAX_MIME_DEPTH: usize = 32;
 
@@ -777,6 +804,130 @@ mod tests {
                 .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
                 .collect();
             let _ = merge_encoded_words(&input);
+        }
+    }
+
+    #[test]
+    fn decode_encoded_words_borrows_plain_text_and_is_idempotent() {
+        for plain in [
+            "",
+            "Lina Haddad",
+            "Иван Петров",
+            "Ελένη",
+            "山田太郎",
+            "Hossam Aḥmad",
+            "Jean-Luc, Jr. (Work)",
+        ] {
+            let decoded = decode_encoded_words(plain);
+            assert!(matches!(decoded, Cow::Borrowed(_)), "{plain}");
+            assert_eq!(decoded, plain);
+            assert_eq!(decode_encoded_words(&decoded), plain);
+        }
+    }
+
+    #[test]
+    fn decode_encoded_words_handles_charsets_encodings_and_split_utf8() {
+        // UTF-8 Base64 (Cyrillic)
+        assert_eq!(
+            decode_encoded_words("=?UTF-8?B?0JjQstCw0L0g0J/QtdGC0YDQvtCy?="),
+            "Иван Петров"
+        );
+        // UTF-8 Q-encoding and mixed plain + encoded words
+        assert_eq!(
+            decode_encoded_words("Dr. =?UTF-8?Q?Ren=C3=A9?= =?UTF-8?Q?_M=C3=BCller?= Jr."),
+            "Dr. René Müller Jr."
+        );
+        // Split multi-byte UTF-8 character across adjacent words (PR #895)
+        assert_eq!(
+            decode_encoded_words("=?utf-8?Q?=CE=91=CE?= =?utf-8?Q?=BB=CE=AF=CE=BD=CE=B1?="),
+            "Αλίνα"
+        );
+        // Folded lines inside a stored display name
+        assert_eq!(
+            decode_encoded_words("=?utf-8?Q?=CE=91=CE?=\r\n =?utf-8?Q?=BB=CE=AF=CE=BD=CE=B1?="),
+            "Αλίνα"
+        );
+        // KOI8-R ("Иван")
+        assert_eq!(decode_encoded_words("=?KOI8-R?B?6dfBzg==?="), "Иван");
+        // Windows-1251 ("Иван")
+        assert_eq!(decode_encoded_words("=?Windows-1251?B?yOLg7Q==?="), "Иван");
+        // ISO-8859-1 ("René")
+        assert_eq!(decode_encoded_words("=?ISO-8859-1?Q?Ren=E9?="), "René");
+        // Stateful ISO-2022-JP words stay separate
+        assert_eq!(
+            decode_encoded_words(
+                "=?ISO-2022-JP?B?GyRCTEBGfBsoQg==?= =?ISO-2022-JP?B?GyRCMnE1RBsoQg==?="
+            ),
+            "明日会議"
+        );
+        // Mixed encoded word and plain UTF-8 text
+        assert_eq!(
+            decode_encoded_words("=?UTF-8?B?0JjQstCw0L0=?= Петров"),
+            "Иван Петров"
+        );
+        // Encoded word inside quotes still decodes without leaving raw RFC 2047 text
+        let quoted = decode_encoded_words("\"=?UTF-8?B?0JjQstCw0L0=?=\"");
+        assert!(
+            quoted.contains("Иван") && !quoted.contains("=?"),
+            "{quoted:?}"
+        );
+        // RFC 2231 language tag
+        assert_eq!(decode_encoded_words("=?UTF-8*en?Q?Caf=C3=A9?="), "Café");
+        // Idempotent on decoded output
+        let once = decode_encoded_words("=?UTF-8?B?0JjQstCw0L0=?=");
+        assert_eq!(once, "Иван");
+        assert!(matches!(decode_encoded_words(&once), Cow::Borrowed("Иван")));
+    }
+
+    #[test]
+    fn decode_encoded_words_survives_malformed_and_edge_inputs() {
+        for tricky in [
+            "=?UTF-8?Q?unclosed",
+            "=?UTF-8?X?abc?=",
+            "=?UTF-8?B?!!!?=",
+            "=?UTF-8?Q?a=ZZb?=",
+            "=?UNKNOWN-CHARSET-999?B?YWJj?=",
+            "=?UTF-8?B??=",
+            "=?UTF-8?Q?___?=",
+            "a =? b",
+            "=?UTF-8?Q?foo?=\r\n\r\nInjected: yes",
+            "=?UTF-8?Q?foo=0D=0Abar?=",
+            "=?UTF-8?Q?foo=00bar?=",
+        ] {
+            let decoded = decode_encoded_words(tricky);
+            // Must never panic, and must not drop text after injected blank lines.
+            if tricky.contains("Injected: yes") {
+                assert!(decoded.contains("Injected: yes"), "{decoded:?}");
+            }
+            // Decoding an already-processed malformed string must not panic either.
+            let _ = decode_encoded_words(&decoded);
+        }
+        assert_eq!(decode_encoded_words("=?UTF-8?B??="), "");
+        assert_eq!(decode_encoded_words("=?UTF-8?Q?___?="), "   ");
+        assert_eq!(
+            decode_encoded_words("=?UTF-8?Q?unclosed"),
+            "=?UTF-8?Q?unclosed"
+        );
+        assert_eq!(decode_encoded_words("a =? b"), "a =? b");
+
+        // Fuzz-style sweep over arbitrary combinations of RFC 2047 tokens and control chars.
+        let alphabet = [
+            '=', '?', 'u', 't', 'f', '-', '8', 'Q', 'B', '0', '9', 'A', 'F', '+', '/', ' ', '\t',
+            '\r', '\n', '*', ':', '_', 'x', '"', '(', ')', '\0', 'é',
+        ];
+        let mut state: u64 = 0x243F_6A88_85A3_08D3;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..2_000 {
+            let len = (next() % 120) as usize;
+            let input: String = (0..len)
+                .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                .collect();
+            let _ = decode_encoded_words(&input);
         }
     }
 }

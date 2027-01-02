@@ -328,6 +328,8 @@ T.Control {
             Label {
                 style: Theme.text.caption
                 color: Theme.fgSubtle
+                Layout.maximumWidth: 160
+                elide: Text.ElideMiddle
                 text: root.completionHint
             }
             Kbd { keys: "Tab" }

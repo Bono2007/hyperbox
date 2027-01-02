@@ -128,14 +128,14 @@ async fn a_trashed_message_that_another_client_deletes_before_the_next_sync_goes
 }
 
 #[tokio::test]
-async fn without_uidplus_the_new_remote_id_is_unknown() {
+async fn without_uidplus_the_target_is_searched_for_the_new_remote_id() {
     let world = World::new(&["MOVE"]).await;
     let uid = world
         .imap
         .lock()
         .append("INBOX", &message("1@example.com", "one"), DAY1, &[]);
     let (new_id, named) = apply_then_sync(&world, to_archive(uid)).await;
-    assert_eq!(new_id, Applied::Unknown);
+    assert_eq!(new_id, Applied::Renamed("Archive/102:1".into()));
     assert_eq!(named, ["Archive/102:1"]);
 }
 

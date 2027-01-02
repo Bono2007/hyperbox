@@ -58,10 +58,10 @@ mod graph_move;
 mod microsoft;
 mod opening;
 mod private;
+mod records;
 mod senders;
 mod sign_in;
 pub mod staged;
-mod trashed;
 mod undo_log;
 pub use fastmail::{FASTMAIL_BROWSER_TEXT, FASTMAIL_WAITING_TEXT, FastmailSummary};
 pub(crate) use file::Joined;
@@ -75,6 +75,7 @@ pub(crate) use microsoft::microsoft_account;
 pub use microsoft::{MICROSOFT_BROWSER_TEXT, MICROSOFT_WAITING_TEXT, SignedInSummary};
 pub use opening::{OpenFailure, Problem, schemas};
 pub use sign_in::{SIGN_IN_TIMEOUT, SignInError, browser_issuer, done_text};
+pub use undo_log::Refused;
 
 use crate::keyring::Keyring;
 
@@ -121,8 +122,6 @@ pub struct Service {
     pub engine: Engine,
     /// The person's changes on their way to the store.
     changes: Arc<changes::Changes>,
-    /// The undo of each delete, by its Thread, for the toast.
-    pub trashed: trashed::Trashed,
     /// The undo of the last actions, by number, for the toast.
     pub undo_log: undo_log::UndoLog,
     /// The app's read connections (real mode); `None` in the demo, whose store is in memory.
@@ -219,6 +218,7 @@ fn start_once() -> std::result::Result<&'static Service, OpenFailure> {
     let service = SERVICE.get_or_init(|| started);
     // These need the service's final place.
     service.save_first_certificates();
+    service.follow_records();
     if moves_run() {
         service.start_moves();
         service.watch_for_gmail();
@@ -313,7 +313,6 @@ impl Service {
             runtime,
             engine: parts.engine,
             changes: Default::default(),
-            trashed: Default::default(),
             undo_log: Default::default(),
             reads: parts.reads,
             accounts: tokio::sync::watch::Sender::new(parts.accounts),
@@ -405,6 +404,7 @@ impl Service {
         }
         let store = SqliteStore::open(&path)?;
         let engine = Engine::open(Box::new(store), queue, DEFAULT_UNDO_WINDOW).await?;
+        engine.set_folder_paths(backends.folder_paths());
         let saved = engine.read(|store| store.accounts()).await?;
         let mut accounts = HashMap::new();
         for account in saved {
@@ -608,9 +608,12 @@ impl Service {
             return Err(Error::Invalid("This account is already removed.".into()));
         };
         let grants = self.google_grants(&account).await;
-        self.revoke_fastmail_grant(&account).await;
+        let fastmail = self.saved_fastmail_grant(&account).await;
         self.engine.remove_account(id).await?;
         self.revoke_google_grants(grants);
+        if let Some((oauth, token)) = fastmail {
+            self.revoke_fastmail_grant(oauth, token);
+        }
         self.accounts.send_modify(|map| {
             map.remove(&id);
         });
@@ -905,7 +908,10 @@ impl Service {
         }
     }
 
-    async fn save_accounts(&self, accounts: Vec<Account>) -> Result<()> {
+    async fn save_accounts(&self, mut accounts: Vec<Account>) -> Result<()> {
+        for account in &mut accounts {
+            hyperbox_store::normalize_sender_names(account);
+        }
         self.engine.update_accounts(accounts.clone()).await?;
         self.accounts
             .send_modify(|map| map.extend(accounts.into_iter().map(|a| (a.id, a))));
@@ -1647,7 +1653,6 @@ pub(crate) mod tests {
             runtime,
             engine: parts.engine,
             changes: Default::default(),
-            trashed: Default::default(),
             undo_log: Default::default(),
             reads: parts.reads,
             accounts: tokio::sync::watch::Sender::new(parts.accounts),

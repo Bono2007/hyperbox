@@ -14,7 +14,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::delta::{self, Places};
-use crate::jobs::{self, Job, Queued, Target};
+use crate::finished;
+use crate::jobs::{self, Job, Marker, Queued, Target};
+use crate::local::Mailbox;
+use crate::progress::Ended;
 use crate::queue::{Db, Queue, json, parse};
 
 pub const SCHEMA: &str = "
@@ -51,6 +54,8 @@ pub enum Projection {
     Flags(Flags),
     Folders(Vec<FolderId>),
     Moved(AfterMove),
+    /// The store does not have the Message.
+    Absent,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -69,7 +74,21 @@ pub enum AfterMove {
 
 pub enum Resolution {
     Accepted(Option<AfterMove>),
-    Rejected,
+    /// The local change goes back. `gone`: the server refused it because it has no such Message any
+    /// more.
+    Rejected {
+        gone: bool,
+    },
+}
+
+impl Resolution {
+    /// What the large change of the job counts.
+    pub(crate) fn ended(&self) -> Ended {
+        match self {
+            Self::Accepted(_) | Self::Rejected { gone: true } => Ended::Done,
+            Self::Rejected { gone: false } => Ended::Refused,
+        }
+    }
 }
 
 /// A server answer that gave the Message a new identity, in the store.
@@ -114,24 +133,64 @@ pub struct Intent {
 struct Submit {
     header: Option<String>,
     action: Action,
-    flags: Flags,
+    /// The large change that it belongs to ([`crate::progress`], which reads this name).
+    #[serde(default)]
+    change: Option<i64>,
+    /// What the server has now. `None`: the store does not have the Message, and `folders` are the
+    /// ones that Hyperbox knows of.
+    flags: Option<Flags>,
     folders: Vec<FolderId>,
 }
 
 impl Submit {
+    /// The known Folders of a Message that the store does not have, with the ones that an earlier
+    /// change of it knew.
+    fn known_folders(&self, conn: &Connection, account: AccountId, remote: &str) -> Result<String> {
+        let base: Option<Option<String>> = conn
+            .prepare_cached("SELECT folders FROM action_bases WHERE account = ? AND remote_id = ?")
+            .db()?
+            .query_row(params![account.0, remote], |r| r.get(0))
+            .optional()
+            .db()?;
+        let mut folders: Vec<FolderId> = base
+            .flatten()
+            .map(|text| parse(&text))
+            .transpose()?
+            .unwrap_or_default();
+        folders.retain(|f| !self.folders.contains(f));
+        folders.extend(&self.folders);
+        json(&folders)
+    }
+
     fn add(self, conn: &Connection, account: AccountId, remote_id: String) -> Result<()> {
+        if self.flags.is_none() {
+            // Flags in the base: a page brought the Message since, with all its Folders.
+            conn.prepare_cached(
+                "INSERT INTO action_bases VALUES (?, ?, NULL, ?)
+                 ON CONFLICT (account, remote_id) DO UPDATE SET folders = excluded.folders
+                 WHERE flags IS NULL",
+            )
+            .db()?
+            .execute(params![
+                account.0,
+                remote_id,
+                self.known_folders(conn, account, &remote_id)?
+            ])
+            .db()?;
+        }
         conn.prepare_cached("INSERT OR IGNORE INTO action_bases VALUES (?, ?, ?, ?)")
             .db()?
             .execute(params![
                 account.0,
                 remote_id,
-                json(&self.flags)?,
+                self.flags.map(|flags| json(&flags)).transpose()?,
                 json(&self.folders)?
             ])
             .db()?;
         let target = Target {
             remote_id,
             header: self.header,
+            change: self.change,
         };
         jobs::add_action(conn, account, &target, self.action)?;
         prune(conn, account, &target.remote_id)
@@ -168,7 +227,8 @@ impl Intent {
             submit: Some(Submit {
                 header: meta.message_id.clone(),
                 action,
-                flags: meta.flags,
+                change: None,
+                flags: Some(meta.flags),
                 folders: meta.folders.clone(),
             }),
         }
@@ -187,10 +247,45 @@ impl Intent {
             submit: Some(Submit {
                 header,
                 action,
-                flags: state.0,
+                change: None,
+                flags: Some(state.0),
                 folders: state.1,
             }),
         }
+    }
+
+    /// The same change of a Message that the store does not have. `on_server`: its Folders there,
+    /// as far as Hyperbox knows, without the changes that wait.
+    pub fn absent(mut self, on_server: Vec<FolderId>) -> Self {
+        self.projection = Projection::Absent;
+        if let Some(submit) = &mut self.submit {
+            submit.flags = None;
+            submit.folders = on_server;
+        }
+        self
+    }
+
+    /// A change that only the server makes, of a Message that the store does not have.
+    pub fn of_server(action: Action, folders: Vec<FolderId>) -> Self {
+        Self {
+            projection: Projection::Absent,
+            after_send: false,
+            submit: Some(Submit {
+                header: None,
+                action,
+                change: None,
+                flags: None,
+                folders,
+            }),
+        }
+    }
+
+    /// It is a part of this large change.
+    pub fn of_change(mut self, change: i64) -> Self {
+        if let Some(submit) = &mut self.submit {
+            submit.change = Some(change);
+        }
+        self
     }
 
     pub fn after_send(mut self) -> Self {
@@ -207,12 +302,13 @@ impl Intent {
             .map(drop)
     }
 
-    /// Its change of the Message in the store. `None` when it gives the Message a new identity.
+    /// Its change of the Message in the store. `None` when it gives the Message a new identity, and
+    /// when the store does not have it.
     fn edit(&self, remote: &str) -> Option<Edit> {
         let (flags, folders) = match &self.projection {
             Projection::Flags(flags) => (Some(*flags), None),
             Projection::Folders(folders) => (None, Some(folders.clone())),
-            Projection::Moved(_) => return None,
+            Projection::Moved(_) | Projection::Absent => return None,
         };
         Some(Edit {
             remote_id: remote.to_owned(),
@@ -269,8 +365,19 @@ impl Queue {
         projection: Projection,
     ) -> Result<()> {
         let intent = Intent::new(meta, action, projection);
-        let edits = vec![(meta.remote_id.clone(), intent)];
-        let (_, refused) = self.write_edits(store, BTreeMap::from([(meta.account, edits)]))?;
+        self.edit_one(store, meta.account, meta.remote_id.clone(), intent)
+    }
+
+    /// [`Self::edit`] with its intent.
+    pub fn edit_one(
+        &mut self,
+        store: &mut dyn Store,
+        account: AccountId,
+        remote_id: String,
+        intent: Intent,
+    ) -> Result<()> {
+        let edits = BTreeMap::from([(account, vec![(remote_id, intent)])]);
+        let (_, refused) = self.write_edits(store, edits)?;
         self.publish_edits(usize::MAX)?;
         refused.map_or(Ok(()), Err)
     }
@@ -335,7 +442,7 @@ impl Queue {
 
     /// Whether the store has every local change: only jobs can wait in the journal.
     pub fn store_is_whole(&self) -> bool {
-        self.journal != Journal::Unwritten && !self.deletes_pending
+        self.journal != Journal::Unwritten && !self.deletes_pending && !self.renames_pending
     }
 
     /// Writes the whole journal into the store again, and finishes the moves of it.
@@ -400,6 +507,34 @@ impl Queue {
         tx.commit().db()?;
         self.deletes_pending |= deletes;
         Ok(())
+    }
+
+    /// A page shows each held Message of these markers under a new id, before the end of a sync
+    /// decides. The store and the held jobs take the new ids, with the same steps as for a move
+    /// whose new id the server gave. The jobs stay held.
+    pub fn found_held(
+        &mut self,
+        store: &mut dyn Store,
+        account: AccountId,
+        found: Vec<(Marker, String)>,
+    ) -> Result<()> {
+        if found.is_empty() {
+            return Ok(());
+        }
+        self.recover_edit(store)?;
+        let tx = self.conn.transaction().db()?;
+        for (marker, new) in found {
+            jobs::mark_found(&tx, &marker)?;
+            Intent {
+                projection: Projection::Moved(AfterMove::Rename { new, target: None }),
+                submit: None,
+                after_send: false,
+            }
+            .prepare(&tx, account, &marker.remote_id)?;
+        }
+        tx.commit().db()?;
+        self.journal = Journal::Unwritten;
+        self.recover_edit(store).map(drop)
     }
 
     /// Adds the jobs of at most `limit` rows of the journal and clears these rows, in one
@@ -504,6 +639,22 @@ impl Queue {
         Ok(())
     }
 
+    /// The whole state of a Message that a page brought, also when the store did not have it.
+    pub fn observe(
+        &self,
+        account: AccountId,
+        remote: &str,
+        flags: Flags,
+        folders: &[FolderId],
+    ) -> Result<()> {
+        self.conn
+            .prepare_cached("INSERT OR REPLACE INTO action_bases VALUES (?, ?, ?, ?)")
+            .db()?
+            .execute(params![account.0, remote, json(&flags)?, json(&folders)?])
+            .db()
+            .map(drop)
+    }
+
     pub fn observe_folders(
         &self,
         account: AccountId,
@@ -517,6 +668,20 @@ impl Queue {
             )
             .db()?;
         Ok(())
+    }
+
+    /// The server's flags under the waiting changes of a Message, as [`Self::base_folders`].
+    pub fn base_flags(&self, account: AccountId, remote: &str) -> Result<Option<Flags>> {
+        let flags: Option<Option<String>> = self
+            .conn
+            .query_row(
+                "SELECT flags FROM action_bases WHERE account = ? AND remote_id = ?",
+                params![account.0, remote],
+                |r| r.get(0),
+            )
+            .optional()
+            .db()?;
+        flags.flatten().map(|f| parse(&f)).transpose()
     }
 
     /// The server's Folders under the waiting changes of a Message. `None`: no change waits,
@@ -544,15 +709,15 @@ impl Queue {
         job: &Queued,
         resolution: Resolution,
     ) -> Result<bool> {
-        if let Job::Apply(Action::Delete { remote_id }) = &job.job {
-            let (ask, _) = self.settle_delete(store, account, job, remote_id, resolution)?;
-            return Ok(ask);
+        let ended = vec![(job, resolution)];
+        if let Job::Apply(Action::Delete { .. }) = &job.job {
+            return Ok(self.settle_deletes(store, account, ended)?.0);
         }
-        self.settle_actions(store, account, vec![(job, resolution)])
+        self.settle_actions(store, account, ended)
     }
 
-    /// [`Self::settle_action`] for jobs of different Messages, in one transaction. A permanent
-    /// delete ends alone.
+    /// [`Self::settle_action`] for jobs of different Messages, in one transaction. Permanent
+    /// deletes end in [`Self::settle_deletes`].
     pub fn settle_actions(
         &mut self,
         store: &mut dyn Store,
@@ -598,10 +763,7 @@ impl Settling<'_> {
     /// a change for the store.
     fn settle(&mut self, job: &Queued, resolution: Resolution) -> Result<(bool, bool)> {
         let (tx, account) = (self.conn, self.account);
-        tx.prepare_cached("DELETE FROM actions WHERE id = ?")
-            .db()?
-            .execute([job.id])
-            .db()?;
+        jobs::end(tx, job.id, resolution.ended())?;
         let Job::Apply(action) = &job.job else {
             return Ok((false, false));
         };
@@ -610,7 +772,7 @@ impl Settling<'_> {
             | Action::Move { remote_id, .. }
             | Action::Trash { remote_id } => remote_id,
             Action::Delete { .. } => {
-                return Err(Error::Storage("a permanent delete ends alone".into()));
+                return Err(Error::Storage("a permanent delete has its own end".into()));
             }
         };
         let accepted = matches!(resolution, Resolution::Accepted(_));
@@ -632,6 +794,10 @@ impl Settling<'_> {
             .optional()
             .db()?;
         let (flags, folders) = base.unwrap_or_default();
+        if accepted {
+            let gone = matches!(resolution, Resolution::Accepted(Some(_)));
+            self.note_finished(remote, action, gone, folders.as_deref())?;
+        }
         let projection = match action {
             Action::SetFlags { .. } => flags
                 .map(|v| Result::Ok(Projection::Flags(delta::flags_after(parse(&v)?, &others))))
@@ -647,7 +813,11 @@ impl Settling<'_> {
                 }
             },
         };
-        let mut reconcile = !accepted && projection.is_none();
+        // Folders without flags in the base: the store did not have the Message. While it does not,
+        // nothing shows it, and no sync has to ask for it.
+        let mut reconcile = !accepted
+            && projection.is_none()
+            && (folders.is_none() || self.store.message_state(account, remote)?.is_some());
         if accepted {
             match projection {
                 Some(Projection::Flags(flags)) => {
@@ -681,7 +851,9 @@ impl Settling<'_> {
                     )
                     .db()?;
                 }
-                Some(Projection::Moved(_)) => unreachable!("only message state was projected"),
+                Some(Projection::Moved(_) | Projection::Absent) => {
+                    unreachable!("only message state was projected")
+                }
                 None => {}
             }
         } else if let Some(projection) = projection {
@@ -691,7 +863,7 @@ impl Settling<'_> {
                 after_send: false,
             }
             .prepare(tx, account, remote)?;
-        } else {
+        } else if reconcile {
             let kind = if matches!(action, Action::SetFlags { .. }) {
                 "flags"
             } else {
@@ -753,10 +925,37 @@ impl Settling<'_> {
         Ok((reconcile, !accepted || remaps))
     }
 
+    /// Keeps the change for the answers that were asked for before now (`crate::finished`).
+    /// `before`: the Folders of the Message without it.
+    fn note_finished(
+        &mut self,
+        remote: &str,
+        action: &Action,
+        gone: bool,
+        before: Option<&str>,
+    ) -> Result<()> {
+        let mut touched: Vec<FolderId> = match before {
+            Some(folders) => parse(folders)?,
+            None => {
+                let state = self.store.message_state(self.account, remote)?;
+                state.map(|(_, folders)| folders).unwrap_or_default()
+            }
+        };
+        if !matches!(action, Action::SetFlags { .. }) {
+            let after = delta::folders_after(
+                touched.clone(),
+                std::slice::from_ref(action),
+                self.places()?,
+            );
+            touched.extend(after);
+        }
+        finished::note(self.conn, self.account, remote, action, gone, &touched)
+    }
+
     fn places(&mut self) -> Result<&Places> {
         let places = match self.places.take() {
             Some(places) => places,
-            None => Places::new(&self.store.folders(self.account)?),
+            None => Mailbox::of(self.store, self.account)?.places(),
         };
         Ok(self.places.insert(places))
     }
@@ -805,6 +1004,7 @@ pub fn rename_base(conn: &Connection, account: AccountId, old: &str, new: &str) 
     if old == new {
         return Ok(());
     }
+    crate::whole_folder::rename(conn, account, old, new)?;
     conn.execute(
         "INSERT OR IGNORE INTO action_reconcile SELECT account, ?3, kind, scanned FROM
         action_reconcile WHERE account=?1 AND remote_id=?2",

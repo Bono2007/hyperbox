@@ -33,6 +33,7 @@ hyperbox-graph = { path = "../graph", features = ["fake"] }
 hyperbox-jmap = { path = "../jmap", features = ["fake"] }
 hyperbox-store = { path = "../store" }
 jiff = { version = "0.2", default-features = false, features = ["std"] }
+rusqlite = { version = "0.40", features = ["bundled"] }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
 wiremock = "0.6"

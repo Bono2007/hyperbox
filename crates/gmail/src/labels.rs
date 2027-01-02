@@ -19,6 +19,8 @@ pub const INBOX: &str = "INBOX";
 pub const UNREAD: &str = "UNREAD";
 pub const STARRED: &str = "STARRED";
 pub const DRAFT: &str = "DRAFT";
+pub const TRASH: &str = "TRASH";
+pub const SPAM: &str = "SPAM";
 
 /// Gmail makes its own labels: nobody can change them.
 const SYSTEM_RIGHTS: FolderRights = FolderRights {
@@ -58,7 +60,7 @@ fn category(id: &str) -> Option<&'static str> {
 
 /// System label ids are upper case (`INBOX`, `CATEGORY_SOCIAL`); user label ids are not
 /// (`Label_12`).
-fn is_system_id(id: &str) -> bool {
+pub fn is_system_id(id: &str) -> bool {
     id.bytes()
         .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }

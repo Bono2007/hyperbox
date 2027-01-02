@@ -8,11 +8,13 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+fastrand = "2"
 hyperbox-core.workspace = true
 hyperbox-caldav = { path = "../caldav" }
 hyperbox-gmail = { path = "../gmail" }
 hyperbox-graph = { path = "../graph", features = ["fake"] }
 hyperbox-imap = { path = "../imap" }
+hyperbox-net = { path = "../net" }
 hyperbox-store = { path = "../store" }
 hyperbox-sync = { path = "../sync" }
 base64 = "0.22"

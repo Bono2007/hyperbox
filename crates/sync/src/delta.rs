@@ -3,8 +3,11 @@
 
 use std::collections::HashMap;
 
+use hyperbox_core::bins::Bins;
 use hyperbox_core::contract::model::{FlagChanges, Flags, Folder, FolderId, FolderRole};
 use hyperbox_core::contract::source::Action;
+
+use crate::new_folders::as_remote;
 
 /// `flags` with `changes` done.
 pub fn with_changes(mut flags: Flags, changes: FlagChanges) -> Flags {
@@ -65,12 +68,21 @@ pub struct Places {
     /// By remote id.
     pub ids: HashMap<String, FolderId>,
     trash: Option<FolderId>,
-    /// The trash, then Spam: a permanent delete works only there.
-    bins: Vec<FolderId>,
+    /// The Folders are labels (Gmail), and the trash takes only these from a Message.
+    labels: Option<Vec<FolderId>>,
+    /// A permanent delete works only there.
+    bins: Bins,
+}
+
+/// The Folders of an Account that [`crate::Engine::delete_forever`] takes Messages out of, by remote
+/// id.
+pub fn bins(folders: &[Folder]) -> Bins {
+    Bins::of(&as_remote(folders))
 }
 
 impl Places {
-    pub fn new(folders: &[Folder]) -> Self {
+    /// `labels`: the Account has labels (`MailSemantics::no_folder`).
+    pub fn new(folders: &[Folder], labels: bool) -> Self {
         let with = |role| {
             let folders = folders.iter().filter(move |f| f.role == Some(role));
             folders.map(|f| f.id)
@@ -81,9 +93,8 @@ impl Places {
                 .map(|f| (f.remote_id.clone(), f.id))
                 .collect(),
             trash: with(FolderRole::Trash).next(),
-            bins: with(FolderRole::Trash)
-                .chain(with(FolderRole::Spam))
-                .collect(),
+            labels: labels.then(|| with(FolderRole::Inbox).collect()),
+            bins: bins(folders),
         }
     }
 
@@ -100,21 +111,41 @@ impl Places {
         folders
     }
 
-    /// The remote id of the trash when `folders` has it, else of Spam.
-    pub fn bin_of(&self, folders: &[FolderId]) -> Option<&str> {
-        let bin = self.bins.iter().find(|bin| folders.contains(bin))?;
-        self.name(*bin)
+    /// Whether a permanent delete works in this Folder.
+    pub fn is_bin(&self, folder: &Folder) -> bool {
+        self.bins.is_special(&folder.remote_id) || self.bins.is_in_trash(&folder.remote_id)
     }
 
-    /// `folders` without the trash and Spam.
+    /// The Folders of `folders` that a permanent delete takes the Message out of, the trash first.
+    fn leaves(&self, folders: &[FolderId]) -> Vec<&str> {
+        let bins = self.bins.special.iter().chain(&self.bins.in_trash);
+        let there = bins.filter(|bin| self.ids.get(*bin).is_some_and(|id| folders.contains(id)));
+        self.bins.leaves(there.map(String::as_str))
+    }
+
+    /// Whether a permanent delete takes a Message in `folders` out of this one.
+    pub fn deletes_from(&self, folders: &[FolderId], from: &Folder) -> bool {
+        self.leaves(folders).contains(&&*from.remote_id)
+    }
+
+    /// The remote id of the Folder where a permanent delete finds the Message.
+    pub fn bin_of(&self, folders: &[FolderId]) -> Option<&str> {
+        self.leaves(folders).first().copied()
+    }
+
+    /// `folders` after a permanent delete.
     pub fn outside_bins(&self, mut folders: Vec<FolderId>) -> Vec<FolderId> {
-        folders.retain(|f| !self.bins.contains(f));
+        let leaves: Vec<FolderId> = (self.leaves(&folders).iter())
+            .filter_map(|bin| self.ids.get(*bin).copied())
+            .collect();
+        folders.retain(|f| !leaves.contains(f));
         folders
     }
 }
 
 /// The Folders after the actions, in order. Trash puts the Message in the Trash Folder only (in
-/// none when there is none).
+/// none when there is none). Where Folders are labels, it keeps the others, as the server does: an
+/// Undo of the trash then finds them.
 pub fn folders_after(folders: Vec<FolderId>, actions: &[Action], places: &Places) -> Vec<FolderId> {
     actions
         .iter()
@@ -135,7 +166,14 @@ pub fn folders_after(folders: Vec<FolderId>, actions: &[Action], places: &Places
                 }
                 folders
             }
-            Action::Trash { .. } => places.trash.into_iter().collect(),
+            Action::Trash { .. } => {
+                match &places.labels {
+                    Some(inbox) => folders.retain(|f| !inbox.contains(f)),
+                    None => folders.clear(),
+                }
+                folders.extend(places.trash.filter(|trash| !folders.contains(trash)));
+                folders
+            }
             Action::Delete { .. } => places.outside_bins(folders),
             Action::SetFlags { .. } => folders,
         })

@@ -44,7 +44,10 @@
 //!   `send`, `permanentDelete`): see `write.rs`. A folder list shows a hidden folder only with
 //!   `includeHiddenFolders=true`, and takes `$filter=displayName eq '…'`;
 //!   `GET /me/mailFolders/{id}/messages` takes `$filter=internetMessageId eq '…'`, and
-//!   without it lists the folder's messages in pages (`$top`, `$skip`).
+//!   without it lists the folder's messages in pages (`$top`, `$skip`), or its unread ones with
+//!   `$filter=receivedDateTime ge {time} and isRead eq false` and `$orderby=receivedDateTime`.
+//! - `POST /$batch`: at most 20 parts, each with its own headers and answer, in any order
+//!   ([`MailState::part_faults`], [`MailState::batches`], [`MailState::lost_batches`]).
 //! - A `POST` without `Content-Length` (and not chunked) is a 411 `LengthRequired`, as Graph
 //!   answers it before it reads the token (checked on graph.microsoft.com, 2026-12-14).
 //! - Faults: queued answers (a 429 with `Retry-After`, a 503) for the next requests, whatever
@@ -55,7 +58,7 @@
 //! Links are written on `graph.microsoft.com`, as Graph writes them; the client sends them to
 //! this server. Every address is example.com and the token is a test value.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{Value, json};
@@ -64,6 +67,8 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 mod write;
 
 pub use crate::graph::{Expiry, Fault, ROOT, Seen, TOKEN};
+use crate::jmap::cut;
+use crate::listing::{ListPages, Refusal};
 
 /// A token the fake takes for mail, but without `Mail.Send`.
 pub const NO_SEND_TOKEN: &str = "fake-graph-token-no-send";
@@ -199,6 +204,10 @@ pub struct MailState {
     pub faults: VecDeque<Fault>,
     /// Messages per delta page at most, whatever the client asks for.
     pub max_page: Option<usize>,
+    /// This folder says nothing of its messages in a later round.
+    pub silent: Option<&'static str>,
+    /// Every answer needs this long.
+    pub delay: std::time::Duration,
     /// The next this many GETs of one message fail.
     pub failed_message_reads: usize,
     /// The status and Graph code of a failed message read; `None`: 503.
@@ -225,6 +234,11 @@ pub struct MailState {
     pub refused_folder_delta: Option<(u16, &'static str)>,
     /// The folder delta gives a row for a folder with new mail.
     pub counts_in_delta: bool,
+    /// A moved folder gets a new id. Microsoft says that it keeps its id, so only a test of the
+    /// worst case sets this (`write.rs`).
+    pub new_ids_for_moves: bool,
+    /// The status of the next folder moves, which change nothing (`write.rs`).
+    pub move_answers: VecDeque<u16>,
     /// The next this many writes are made, and then answered 504 (`write.rs`).
     pub lost_writes: usize,
     /// The writes answered normally before [`MailState::lost_writes`] starts to cut answers.
@@ -253,6 +267,14 @@ pub struct MailState {
     /// The next this many drafts from MIME are refused: 400 `ErrorInvalidRequest` (`write.rs`).
     pub refused_creates: usize,
     pub seen: Vec<Seen>,
+    /// The requests for a page of a folder's message list.
+    pub lists: ListPages<MailState>,
+    /// The `$batch` requests: each one counts as a page.
+    pub batches: ListPages<MailState>,
+    /// The next this many `$batch` requests do their parts, and then the connection ends.
+    pub lost_batches: usize,
+    /// The answer to every part of a `$batch` about the message with this id.
+    pub part_faults: BTreeMap<String, Fault>,
     rounds: Vec<Round>,
     /// Delta tokens: the folder, the version and the round's received edge.
     deltas: HashMap<String, (String, u64, Option<String>)>,
@@ -281,6 +303,25 @@ pub struct Upload {
 }
 
 impl MailState {
+    /// The folder `old` has the id `new` from now on, for its messages and its folders too.
+    fn give_id(&mut self, old: &str, new: &str) {
+        for folder in &mut self.folders {
+            if folder.id == old {
+                folder.id = new.into();
+            }
+            if folder.parent.as_deref() == Some(old) {
+                folder.parent = Some(new.into());
+            }
+        }
+        let inside: Vec<String> = (self.messages.iter())
+            .filter(|(_, m)| m.folder == old && !m.deleted)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in inside {
+            self.move_to(&id, new);
+        }
+    }
+
     /// Moves a message to `folder` (another device); its id stays.
     pub fn move_to(&mut self, id: &str, folder: &str) {
         self.version += 1;
@@ -300,6 +341,27 @@ impl MailState {
         message.deleted = true;
         message.left.push((message.folder.clone(), version));
         message.version = version;
+    }
+
+    /// Deletes a folder with everything in it for good.
+    pub fn remove_folder(&mut self, folder: &str) {
+        self.version += 1;
+        let version = self.version;
+        self.folders.retain(|f| f.id != folder);
+        for message in self.messages.values_mut() {
+            if message.folder == folder && !message.deleted {
+                message.deleted = true;
+                message.left.push((folder.into(), version));
+                message.version = version;
+            }
+        }
+        let inside = |f: &&FakeFolder| f.parent.as_deref() == Some(folder);
+        let inside: Vec<String> = (self.folders.iter().filter(inside))
+            .map(|f| f.id.clone())
+            .collect();
+        for folder in inside {
+            self.remove_folder(&folder);
+        }
     }
 }
 
@@ -350,6 +412,33 @@ impl FakeGraphMail {
 
     pub fn state(&self) -> MutexGuard<'_, MailState> {
         self.state.lock().unwrap()
+    }
+
+    /// The most requests at the server at once, of `others` (when each one came) too, when it has
+    /// [`MailState::delay`]. A `$batch` counts for the four that Graph takes of its parts. One that
+    /// comes again before its answer was given up.
+    pub fn peak_in_flight(&self, others: &[std::time::Instant]) -> usize {
+        let state = self.state();
+        // A timer can be a little early.
+        let delay = state
+            .delay
+            .saturating_sub(std::time::Duration::from_millis(5));
+        let of_mail = state.seen.iter().enumerate().map(|(i, seen)| {
+            let end = seen.arrived + delay;
+            let again = (state.seen[i + 1..].iter()).find(|s| {
+                (&s.method, &s.path, &s.query) == (&seen.method, &seen.path, &seen.query)
+            });
+            let end = again.map_or(end, |again| end.min(again.arrived));
+            let batch = seen.path.ends_with("$batch");
+            (seen.arrived, end, if batch { 4 } else { 1 })
+        });
+        let others = others.iter().map(|at| (*at, *at + delay, 1));
+        let all: Vec<_> = of_mail.chain(others).collect();
+        let at = |now: std::time::Instant| {
+            let there = all.iter().filter(|(at, end, _)| *at <= now && now < *end);
+            there.map(|(.., weight)| weight).sum()
+        };
+        all.iter().map(|(now, ..)| at(*now)).max().unwrap_or(0)
     }
 
     /// The state, for a hook that outlives this borrow (a fault set from inside a test source).
@@ -410,17 +499,7 @@ impl FakeGraphMail {
 
     /// Deletes a folder and its messages for good (as when Deleted Items is emptied).
     pub fn delete_folder(&self, folder: &str) {
-        let mut state = self.state();
-        state.version += 1;
-        let version = state.version;
-        state.folders.retain(|f| f.id != folder);
-        for message in state.messages.values_mut() {
-            if message.folder == folder && !message.deleted {
-                message.deleted = true;
-                message.left.push((folder.into(), version));
-                message.version = version;
-            }
-        }
+        self.state().remove_folder(folder);
     }
 
     /// Another client (Outlook) edits the draft `id` in place: same id and headers, a new
@@ -504,6 +583,13 @@ struct Responder(Arc<Mutex<MailState>>);
 
 impl Respond for Responder {
     fn respond(&self, request: &Request) -> ResponseTemplate {
+        let answer = self.answer(request);
+        answer.set_delay(self.0.lock().unwrap().delay)
+    }
+}
+
+impl Responder {
+    fn answer(&self, request: &Request) -> ResponseTemplate {
         let mut state = self.0.lock().unwrap();
         let header = |name: &str| {
             request
@@ -539,8 +625,25 @@ impl Respond for Responder {
             }
             return template;
         }
-        let (status, headers, mut body) =
-            answer(&mut state, request, &prefer, header("authorization"));
+        let path = request.url.path();
+        if path == "/v1.0/$batch" {
+            return batch(&mut state, request, header("authorization"));
+        }
+        let lists = request.method.as_str() == "GET"
+            && path.contains("/mailFolders/")
+            && path.ends_with("/messages");
+        let refusal = if lists { state.lists.ask() } else { None };
+        let (status, headers, mut body) = match refusal.map(Refusal::status) {
+            Some(Some((status, wait))) => {
+                let wait = wait.map(|seconds| ("Retry-After", seconds.to_string()));
+                (status, wait.into_iter().collect(), json!({}))
+            }
+            Some(None) => return cut(ResponseTemplate::new(200)),
+            None => answer(&mut state, request, &prefer, header("authorization")),
+        };
+        if lists && let Some(change) = state.lists.change() {
+            change(&mut state);
+        }
         if !prefer.contains(r#"IdType="ImmutableId""#) {
             mutable_ids(&mut body);
         }
@@ -553,6 +656,82 @@ impl Respond for Responder {
 }
 
 type Reply = (u16, Vec<(&'static str, String)>, Value);
+
+/// `POST /$batch`: the parts one after the other, and their answers from the last to the first.
+fn batch(
+    state: &mut MailState,
+    request: &Request,
+    authorization: Option<String>,
+) -> ResponseTemplate {
+    let refused = state.batches.ask().map(Refusal::status);
+    match refused {
+        Some(Some((status, wait))) => {
+            let answer = ResponseTemplate::new(status).set_body_json(json!({}));
+            return match wait {
+                Some(seconds) => answer.insert_header("Retry-After", seconds.to_string().as_str()),
+                None => answer,
+            };
+        }
+        Some(None) => return cut(ResponseTemplate::new(200)),
+        None => {}
+    }
+    if let Some((status, headers, body)) = fault_or_no_token(state, authorization) {
+        let answer = ResponseTemplate::new(status).set_body_json(body);
+        return (headers.into_iter()).fold(answer, |answer, (name, value)| {
+            answer.insert_header(name, value.as_str())
+        });
+    }
+    let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+    let parts = body["requests"].as_array().cloned().unwrap_or_default();
+    let ids: HashSet<&str> = parts.iter().filter_map(|p| p["id"].as_str()).collect();
+    if parts.is_empty() || parts.len() > 20 || ids.len() != parts.len() {
+        return ResponseTemplate::new(400).set_body_json(error(400, "BadRequest").2);
+    }
+    let mut responses: Vec<Value> = (parts.iter())
+        .map(|part| {
+            let (status, headers, body) = batch_part(state, request, part);
+            let headers: HashMap<_, _> = headers.into_iter().collect();
+            json!({ "id": part["id"], "status": status, "headers": headers, "body": body })
+        })
+        .collect();
+    responses.reverse();
+    let answer = ResponseTemplate::new(200).set_body_json(json!({ "responses": responses }));
+    let lost = state.lost_batches > 0;
+    state.lost_batches = state.lost_batches.saturating_sub(1);
+    if let Some(change) = state.batches.change() {
+        change(state);
+    }
+    if lost { cut(answer) } else { answer }
+}
+
+fn batch_part(state: &mut MailState, batch: &Request, part: &Value) -> Reply {
+    let mut request = batch.clone();
+    let path = part["url"].as_str().filter(|url| url.starts_with("/me/"));
+    let method = part["method"].as_str().and_then(|m| m.parse().ok());
+    let (Some(path), Some(method)) = (path, method) else {
+        return error(400, "BadRequest");
+    };
+    request.url.set_path(&format!("/v1.0{path}"));
+    request.method = method;
+    request.body = part
+        .get("body")
+        .map_or_else(Vec::new, |b| b.to_string().into_bytes());
+    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    if let Some(fault) = segments.get(4).and_then(|id| state.part_faults.get(*id)) {
+        let (status, _, body) = error(fault.status, fault.code.unwrap_or("Fault"));
+        let wait = fault
+            .retry_after
+            .map(|seconds| ("Retry-After", seconds.into()));
+        return (status, wait.into_iter().collect(), body);
+    }
+    // Outlook gives and takes the ids that stay only with this header, which the batch does not
+    // pass on.
+    if part["headers"]["Prefer"] != r#"IdType="ImmutableId""# {
+        return error(404, "ErrorItemNotFound");
+    }
+    let segments: Vec<&str> = std::iter::once("v1.0").chain(segments).collect();
+    write::answer(state, &request, &segments).unwrap_or_else(|| error(405, "ErrorInvalidRequest"))
+}
 
 fn ok(body: Value) -> Reply {
     (200, Vec::new(), body)
@@ -613,7 +792,12 @@ fn answer(
                 f.id == *name || f.well_known.is_some_and(|w| w.eq_ignore_ascii_case(name))
             });
             match folder {
-                Some(f) => ok(json!({ "id": f.id })),
+                Some(f) => {
+                    let inside = |m: &&FakeMessage| !m.deleted && m.folder == f.id;
+                    let mut row = folder_row(state, f);
+                    row["totalItemCount"] = state.messages.values().filter(inside).count().into();
+                    ok(selected(row, &query))
+                }
                 None => error(404, "ErrorItemNotFound"),
             }
         }
@@ -742,8 +926,19 @@ fn messages_with_id(state: &MailState, folder: &str, query: &HashMap<String, Str
         return error(404, "ErrorItemNotFound");
     };
     let folder = resolved.id.as_str();
-    if !query.contains_key("$filter") {
-        return message_list(state, folder, query);
+    match query.get("$filter") {
+        None => return message_list(state, folder, query, false),
+        Some(filter) if filter.starts_with("receivedDateTime ge ") => {
+            // Graph refuses an order whose property is not the first one of the filter.
+            let ordered = query
+                .get("$orderby")
+                .is_some_and(|o| o == "receivedDateTime");
+            return match filter.ends_with(" and isRead eq false") && ordered {
+                true => message_list(state, folder, query, true),
+                false => error(400, "InefficientFilter"),
+            };
+        }
+        Some(_) => {}
     }
     let Some(wanted) = query
         .get("$filter")
@@ -804,9 +999,14 @@ fn messages_with_id(state: &MailState, folder: &str, query: &HashMap<String, Str
 }
 
 /// A page of a folder's message list: live messages in `folder`, newest
-/// first when `$orderby=receivedDateTime desc`, from `$skip`, at most `$top` (10 when it is
+/// first when `$orderby=receivedDateTime desc` (oldest first without `desc`), from `$skip`, at most `$top` (10 when it is
 /// missing, capped by `max_page`); the next link carries the query with the next `$skip`.
-fn message_list(state: &MailState, folder: &str, query: &HashMap<String, String>) -> Reply {
+fn message_list(
+    state: &MailState,
+    folder: &str,
+    query: &HashMap<String, String>,
+    unread_only: bool,
+) -> Reply {
     let selects = |field: &str| {
         query
             .get("$select")
@@ -829,11 +1029,13 @@ fn message_list(state: &MailState, folder: &str, query: &HashMap<String, String>
         .messages
         .values()
         .filter(|m| m.folder == folder && !m.deleted)
+        .filter(|m| !unread_only || m.json["isRead"] == false)
         .collect();
-    if query.get("$orderby").map(String::as_str) == Some("receivedDateTime desc") {
-        all.sort_by_key(|m| {
-            std::cmp::Reverse(m.json["receivedDateTime"].as_str().unwrap_or("").to_owned())
-        });
+    let received = |m: &FakeMessage| m.json["receivedDateTime"].as_str().unwrap_or("").to_owned();
+    match query.get("$orderby").map(String::as_str) {
+        Some("receivedDateTime desc") => all.sort_by_key(|m| std::cmp::Reverse(received(m))),
+        Some("receivedDateTime") => all.sort_by_key(|m| received(m)),
+        _ => {}
     }
     let keep_headers = selects("internetMessageHeaders");
     let value: Vec<Value> = all
@@ -1155,6 +1357,9 @@ fn delta(
         let newest_first =
             query.get("$orderby").map(String::as_str) == Some("receivedDateTime desc");
         let mut entries = entries(state, folder, since, newest_first);
+        if since.is_some() && state.silent == Some(folder) {
+            entries.clear();
+        }
         if let Some(from) = &from {
             entries.retain(|e| {
                 e.get("@removed").is_some()

@@ -189,14 +189,14 @@ Item {
                 motion.stop()
                 settle()
             }
-            swipe.top = currentItem
+            swipe.front = currentItem
             swipe.under = depth > 1 ? pages[depth - 2] : null
         }
         swipe.base = start
         swipe.active = true
         swipe.holding = true
-        if (reduced || !swipe.top) return
-        swipe.top.z = 2
+        if (reduced || !swipe.front) return
+        swipe.front.z = 2
         if (swipe.under) {
             swipe.under.z = 0
             swipe.under.enabled = false
@@ -208,10 +208,10 @@ Item {
     }
     function moveSwipe(offset) {
         swipe.offset = swipe.base + offset
-        if (reduced || !swipe.top) return
+        if (reduced || !swipe.front) return
         const x = swipe.offset
-        swipe.top.x = !swipe.under || x < 0 ? GestureMotion.rubberBand(x, width) : Math.min(x, width)
-        place(Math.max(0, swipe.top.x / width))
+        swipe.front.x = !swipe.under || x < 0 ? GestureMotion.rubberBand(x, width) : Math.min(x, width)
+        place(Math.max(0, swipe.front.x / width))
     }
     // The page under the top one and the scrim at `progress` 0..1 of the way back.
     function place(progress) {
@@ -222,7 +222,7 @@ Item {
     function endSwipe(velocity) {
         if (!swipe.active) return
         swipe.active = false
-        const top = swipe.top
+        const top = swipe.front
         const progress = top ? Math.max(0, Math.min(1, swipe.offset / width)) : 0
         const commit = !!swipe.under && GestureMotion.commits(progress, velocity)
         if (reduced || !top) {
@@ -264,9 +264,9 @@ Item {
         halt()
         swipe.active = false
         swipe.commit = false
-        if (swipe.top) {
-            swipe.top.x = 0
-            swipe.top.z = 0
+        if (swipe.front) {
+            swipe.front.x = 0
+            swipe.front.z = 0
         }
         if (swipe.under) {
             swipe.under.x = 0
@@ -274,7 +274,7 @@ Item {
             swipe.under.visible = swipe.under === currentItem
         }
         scrim.visible = false
-        swipe.top = swipe.under = null
+        swipe.front = swipe.under = null
     }
     // Stops the settle where it is. A stopped animation also says it finished: that is no end.
     function halt() {
@@ -299,10 +299,12 @@ Item {
         swipedBack()
     }
 
-    QtObject {
+    // An item: the collector of Qt 6.12 can drop the values of a live QtObject (QTBUG-152364).
+    Item {
         id: swipe
+        visible: false
         property bool active: false
-        // From beginSwipe to stopSwipe: the swipe holds its pages (`top`, `under`), also while
+        // From beginSwipe to stopSwipe: the swipe holds its pages (`front`, `under`), also while
         // they settle after the fingers lift.
         property bool holding: false
         property bool commit: false
@@ -310,7 +312,7 @@ Item {
         property real base: 0
         property real offset: 0
         property real settleStart: 0
-        property Item top: null
+        property Item front: null
         property Item under: null
     }
     // Over the page under the top one while a swipe moves it.

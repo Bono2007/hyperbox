@@ -6,9 +6,9 @@ import Hyperbox.Ui
 // Every shortcut on one sheet, opened with ? from anywhere and from the command palette's footer:
 //     ShortcutSheet { id: shortcuts }
 //     shortcuts.open()
-// Grouped Navigate, Act, Write, Format (the composer's text keys), as the Shortcuts artboard. The
-// keys are the keymap's (built in and the person's own), so the sheet shows what the keys do. Esc
-// closes it and gives the focus back.
+// Grouped Navigate, Act, Write, Format (the composer's text keys) and Folders, as the Shortcuts and
+// Folders artboards. The keys are the keymap's (built in and the person's own), so the sheet shows
+// what the keys do. Esc closes it and gives the focus back.
 T.Popup {
     id: control
 
@@ -25,7 +25,7 @@ T.Popup {
             [qsTr("Go to Starred"), Keymap.hint("mail.goStarred")], [qsTr("Go to Sent"), Keymap.hint("mail.goSent")], [qsTr("Go to Drafts"), Keymap.hint("mail.goDrafts")],
             [qsTr("Go to Archive"), Keymap.hint("mail.goArchive")]] },
         { title: qsTr("Act"), rows: [
-            [qsTr("Archive"), Keymap.hint("mail.archive")], [qsTr("Move to folder"), Keymap.hint("mail.move")], [qsTr("Star"), Keymap.hint("mail.star")],
+            [qsTr("Archive"), Keymap.hint("mail.archive")], [qsTr("Move to folder…"), Keymap.hint("mail.move")], [qsTr("Star"), Keymap.hint("mail.star")],
             [qsTr("Mark as read or unread"), Keymap.hint("mail.toggleRead")], [qsTr("Delete"), Keymap.hints("mail.delete").join(" ")],
             [qsTr("Select"), Keymap.hint("mail.select")], [qsTr("Undo"), Keymap.hint("app.undo")],
             [qsTr("Show message details"), Keymap.hint("mail.details")], [qsTr("View original"), Keymap.hint("mail.viewOriginal")],
@@ -42,7 +42,11 @@ T.Popup {
             [qsTr("Numbered list"), Keymap.hint("editor.numberedList")], [qsTr("Bulleted list"), Keymap.hint("editor.bulletedList")],
             [qsTr("Quote"), Keymap.hint("editor.quote")], [qsTr("Increase indent"), Keymap.hint("editor.indent")],
             [qsTr("Decrease indent"), Keymap.hint("editor.outdent")], [qsTr("Remove formatting"), Keymap.hint("editor.clearFormatting")],
-            [qsTr("Paste as text"), Keymap.hint("editor.pasteAsText")]] }
+            [qsTr("Paste as text"), Keymap.hint("editor.pasteAsText")]] },
+        // The arrow keys belong to the panel while it has the focus, as in every tree.
+        { title: qsTr("Folders"), rows: [
+            [qsTr("Go to folders"), Keymap.hint("mail.goFolders")], [qsTr("Open / close a folder"), "→ ←"],
+            [qsTr("Open / close all"), "Shift → ←"]] }
     ]
 
     // Two actions' first keys side by side ("J K").

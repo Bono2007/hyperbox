@@ -581,16 +581,16 @@ pub(crate) fn reminders(s: &mut State) -> Result<Vec<Reminder>> {
     Ok(out)
 }
 
-/// Ends the fired reminders of `thread` (archived, trashed, moved, or answered by the person).
+/// Ends the fired reminders of the Threads (archived, trashed, moved, or answered by the person).
 /// Returns the Accounts whose lists change.
-pub(crate) fn dismiss(s: &mut State, thread: ThreadId) -> Result<HashSet<AccountId>> {
+pub(crate) fn dismiss(s: &mut State, threads: &[ThreadId]) -> Result<HashSet<AccountId>> {
     let mut changed = HashSet::new();
     for mut row in rows(
         &s.queue.conn,
         "WHERE kind = 'remind' AND fired IS NOT NULL",
         [],
     )? {
-        if thread_of(s, &mut row)? == Some(thread) {
+        if thread_of(s, &mut row)?.is_some_and(|thread| threads.contains(&thread)) {
             delete(&s.queue, row.id)?;
             changed.insert(row.account);
         }

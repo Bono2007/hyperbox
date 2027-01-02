@@ -14,7 +14,7 @@ import Hyperbox.Ui
 //         onAccepted: …
 //     }
 // It opens 8 px from its anchor, under it when there is room, else above it, aligned to the
-// anchor's left edge (`alignRight`: its right edge); it never covers the anchor. No scrim. Tab stays inside. Esc, Close or a click
+// anchor's left edge (`alignRight`: its right edge; `gap`: another distance); it never covers the anchor. No scrim. Tab stays inside. Esc, Close or a click
 // outside closes with no change (`rejected()`); Enter, when the focus is not on a button, accepts
 // (`accepted(value)`). Either way the focus goes back to the anchor.
 T.Popup {
@@ -38,6 +38,7 @@ T.Popup {
     property bool footLine: true
     // Aligned to the anchor's right edge in place of its left (View options at a pane's right).
     property bool alignRight: false
+    property real gap: Theme.space2
 
     // `value`: what a chooser applies (the DateTimePicker's date); a plain form passes none.
     signal accepted(var value)
@@ -62,10 +63,10 @@ T.Popup {
     function place() {
         if (!anchor || !parent) return
         const at = anchor.mapToItem(parent, 0, 0)
-        below = at.y + anchor.height + Theme.space2 + height <= parent.height - Theme.space2
+        below = at.y + anchor.height + gap + height <= parent.height - Theme.space2
         const left = alignRight ? at.x + anchor.width - width : at.x
         x = Math.max(Theme.space2, Math.min(left, parent.width - width - Theme.space2))
-        y = below ? at.y + anchor.height + Theme.space2 : at.y - height - Theme.space2
+        y = below ? at.y + anchor.height + gap : at.y - height - gap
     }
     onHeightChanged: place()
     onWidthChanged: place()

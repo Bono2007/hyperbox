@@ -8,7 +8,7 @@ import Hyperbox.Ui
 //         id: menu
 //         MenuText { text: qsTr("3 selected") }
 //         MenuItem { text: qsTr("Archive"); icon.name: "archive"; kbd: "E"; onTriggered: … }
-//         MenuItem { text: qsTr("Move to folder"); kbd: "V"; enabled: false; reason: qsTr("…") }
+//         MenuItem { text: qsTr("Move to folder…"); kbd: "V"; enabled: false; reason: qsTr("…") }
 //         MenuSeparator {}
 //         MenuItem { text: qsTr("Delete"); icon.name: "trash"; kbd: "#"; danger: true }
 //     }
@@ -67,7 +67,11 @@ T.Menu {
 
     // .hb-menu: width 232px at the default text size, padding 4px. The width follows the text size.
     property int cardWidth: 232
-    implicitWidth: Theme.px(cardWidth)
+    // A wider limit lets the card grow to show all the words of its items.
+    property int widest: cardWidth
+    readonly property real words: widest === cardWidth ? 0
+        : Array.from({ length: count }, (_, i) => itemAt(i)?.implicitWidth ?? 0).reduce((a, b) => Math.max(a, b), 0) + leftPadding + rightPadding
+    implicitWidth: Math.min(Theme.px(widest), Math.max(Theme.px(cardWidth), words))
     implicitHeight: Math.round(Math.max(implicitBackgroundHeight + topInset + bottomInset, implicitContentHeight + topPadding + bottomPadding))
     padding: 4
     margins: Theme.space1

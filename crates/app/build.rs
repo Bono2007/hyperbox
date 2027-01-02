@@ -93,6 +93,25 @@ fn main() {
                     "qml/UsageDataDialog.qml",
                     "qml/UsageSettings.qml",
                     "qml/ReaderActions.qml",
+                    "qml/KeptThread.qml",
+                    "qml/FolderToasts.qml",
+                    "qml/FolderCreation.qml",
+                    "qml/LargeChanges.qml",
+                    "qml/FolderEmptying.qml",
+                    "qml/EmptyFolderBar.qml",
+                    "qml/FolderReading.qml",
+                    "qml/WholeSelection.qml",
+                    "qml/SelectAllOffer.qml",
+                    "qml/FolderRenaming.qml",
+                    "qml/FolderDeleting.qml",
+                    "qml/FolderRemoving.qml",
+                    "qml/FolderMoving.qml",
+                    "qml/FolderPlaces.qml",
+                    "qml/NewFolderDialog.qml",
+                    "qml/NewFolderPlace.qml",
+                    "qml/SlowAnswer.qml",
+                    "qml/MovePicker.qml",
+                    "qml/RecentFolders.qml",
                     "qml/ReaderState.qml",
                     "qml/ReaderWindow.qml",
                     "qml/OriginalWindow.qml",
@@ -198,7 +217,8 @@ fn main() {
                     "qml/ComposeSignature.qml",
                 ])
                 // One copy of the booking state for every screen (made on first use).
-                .qml_file(QmlFile::from("qml/BookingKit.qml").singleton(true)),
+                .qml_file(QmlFile::from("qml/BookingKit.qml").singleton(true))
+                .qml_file(QmlFile::from("qml/FolderFind.qml").singleton(true)),
         );
         let builder = if wayland {
             builder.qt_module("WaylandClient")

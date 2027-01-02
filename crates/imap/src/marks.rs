@@ -6,7 +6,8 @@
 //! have (the first marks after a start go out before the first sync) keeps its mark for the
 //! copies here until the next sync. The copies of a team or of another person stay as they are.
 
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 use hyperbox_core::contract::model::FlagChanges;
 use hyperbox_core::contract::source::{Applied, SyncCursor};
@@ -15,19 +16,25 @@ use hyperbox_core::groups::split;
 use tokio::sync::Mutex;
 
 use crate::actions::{not_found, open_mailbox};
-use crate::cursor::{Loc, State, parse_remote_id};
+use crate::cursor::{Loc, State, moved_id, parse_remote_id, remote_id_of};
 use crate::gmail;
+use crate::moves::Recent;
+use crate::rename::by_path;
 use crate::session::{Mailbox, Session};
 use crate::uidset::{UidSet, chunks};
 
 /// UIDs of one mailbox, each with the place of its Message in the list of the marks.
-type Members = Vec<(u32, usize)>;
+pub(crate) type Members = Vec<(u32, usize)>;
 
 /// What `marks` needs of the state of the last sync, which is much larger.
 struct KnownCopies {
     mailboxes: Vec<KnownMailbox>,
     /// The copy that names a Message, and another copy of it. Sorted.
     copies: Vec<(Loc, Loc)>,
+    /// Messages that the store has under another id than their place.
+    names: HashMap<Loc, String>,
+    /// The state has the Message-ID of each email, so it joined all the copies that it has.
+    indexed: bool,
 }
 
 struct KnownMailbox {
@@ -52,17 +59,41 @@ impl KnownCopies {
             });
         }
         copies.sort_unstable();
-        Self { mailboxes, copies }
+        let indexed = (state.folders.iter()).all(|f| state.unindexed_uids(f.id).is_empty());
+        Self {
+            mailboxes,
+            copies,
+            names: (state.stored_names())
+                .map(|(loc, name)| (loc, name.to_owned()))
+                .collect(),
+            indexed,
+        }
     }
 
-    /// The other copies of a Message. `None` when the state does not have it.
-    fn others(&self, remote_id: &str) -> Option<impl Iterator<Item = (&KnownMailbox, u32)>> {
-        let (path, uidvalidity, uid) = parse_remote_id(remote_id)?;
+    /// The copy with this id, when the state has it.
+    fn place(&self, id: &str) -> Option<Loc> {
+        let (path, uidvalidity, uid) = parse_remote_id(id)?;
         let mailbox = (self.mailboxes.iter())
             .find(|m| m.path == path && m.uidvalidity == uidvalidity)
             .filter(|m| m.uids.contains(uid))?;
         let folder = mailbox.id;
-        let own = Loc { folder, uid };
+        Some(Loc { folder, uid })
+    }
+
+    /// The id of the Message that `copy` belongs to. `messages`: the copy that names the Message,
+    /// by another copy.
+    fn name(&self, copy: Loc, messages: &HashMap<Loc, Loc>) -> Option<String> {
+        let own = messages.get(&copy).copied().unwrap_or(copy);
+        if let Some(name) = self.names.get(&own) {
+            return Some(name.clone());
+        }
+        let mailbox = self.mailboxes.iter().find(|m| m.id == own.folder)?;
+        Some(remote_id_of(&mailbox.path, mailbox.uidvalidity, own.uid))
+    }
+
+    /// The other copies of a Message. `None` when the state does not have it.
+    fn others(&self, remote_id: &str) -> Option<impl Iterator<Item = (&KnownMailbox, u32)>> {
+        let own = self.place(remote_id)?;
         let first = self.copies.partition_point(|(named, _)| *named < own);
         let copies = self.copies[first..].iter();
         let copies = copies.take_while(move |(named, _)| *named == own);
@@ -80,6 +111,8 @@ pub(crate) struct CopyMarks {
     unread: Option<SyncCursor>,
     known: Option<KnownCopies>,
     waiting: HashMap<String, FlagChanges>,
+    /// What the moves know better than `known`.
+    pub(crate) recent: Recent,
 }
 
 impl CopyMarks {
@@ -87,10 +120,92 @@ impl CopyMarks {
         self.unread = Some(cursor.clone());
     }
 
-    fn read(&mut self) {
+    /// The mailboxes have other paths.
+    pub(crate) fn repath(&mut self, folders: &[(String, String)]) {
+        self.read();
+        let moved = by_path(folders);
+        if let Some(known) = &mut self.known {
+            for mailbox in &mut known.mailboxes {
+                if let Some(new) = moved.get(mailbox.path.as_str()) {
+                    mailbox.path = (*new).to_owned();
+                }
+            }
+            for name in known.names.values_mut() {
+                if let Some(new) = moved_id(name, &moved) {
+                    *name = new;
+                }
+            }
+        }
+        let waiting = std::mem::take(&mut self.waiting).into_iter();
+        self.waiting = waiting
+            .map(|(id, flags)| (moved_id(&id, &moved).unwrap_or(id), flags))
+            .collect();
+        self.recent.repath(&moved);
+    }
+
+    pub(crate) fn read(&mut self) {
         if let Some(state) = self.unread.take().as_ref().and_then(State::decode) {
             self.known = Some(KnownCopies::new(&state));
         }
+    }
+
+    /// The ids of the Messages with these UIDs in a mailbox, each once. A copy that the source knows
+    /// has the id of its Message, which can be the one of another copy.
+    pub(crate) fn names_in(
+        &mut self,
+        path: &str,
+        uidvalidity: u32,
+        uids: impl Iterator<Item = u32>,
+    ) -> Vec<String> {
+        self.read();
+        let known = self.known.as_ref();
+        let messages: HashMap<Loc, Loc> = known
+            .map(|known| {
+                known
+                    .copies
+                    .iter()
+                    .map(|&(own, copy)| (copy, own))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let origins = self.recent.origins();
+        let name = |id: &str| {
+            let known = known?;
+            known.name(known.place(id)?, &messages)
+        };
+        let mut listed = HashSet::new();
+        uids.map(|uid| {
+            let id = remote_id_of(path, uidvalidity, uid);
+            // A copy that Hyperbox moved since the last sync: the sync knows its place before.
+            let mut before = id.as_str();
+            for _ in 0..32 {
+                if let Some(name) = name(before) {
+                    return name;
+                }
+                match origins.get(before) {
+                    Some(origin) => before = origin,
+                    None => break,
+                }
+            }
+            id
+        })
+        .filter(|name| listed.insert(name.clone()))
+        .collect()
+    }
+
+    /// The other copies of a Message, each with its mailbox, UIDVALIDITY and UID, when the last
+    /// complete sync and the moves since then know them all.
+    pub(crate) fn complete(&self, remote_id: &str) -> Option<Vec<(String, u32, u32)>> {
+        if self.recent.is_alone(remote_id) {
+            return Some(Vec::new());
+        }
+        let known = self
+            .known
+            .as_ref()
+            .filter(|known| known.indexed && self.recent.trusts(remote_id));
+        let copies = known?.others(remote_id)?;
+        let copies = copies.map(|(m, uid)| (m.path.clone(), m.uidvalidity, uid));
+        Some(copies.collect())
     }
 
     /// The other copies of a Message for its mark, or none when the mark waits.
@@ -150,7 +265,7 @@ impl CopyMarks {
 }
 
 /// The value of `key`, in the order of the first use.
-fn entry<K: PartialEq, V: Default>(list: &mut Vec<(K, V)>, key: K) -> &mut V {
+pub(crate) fn entry<K: PartialEq, V: Default>(list: &mut Vec<(K, V)>, key: K) -> &mut V {
     let at = list.iter().position(|(k, _)| *k == key);
     let at = at.unwrap_or_else(|| {
         list.push((key, V::default()));
@@ -184,8 +299,9 @@ impl Places {
     }
 }
 
-/// The commands of a flag change. Only the flags that changed, so a change made elsewhere stays.
-pub(crate) struct Stores(Vec<(&'static str, Vec<&'static str>)>);
+/// The commands of a flag change or of a Gmail label change. Only what changed, so a change made
+/// elsewhere stays.
+pub(crate) struct Stores(Vec<(&'static str, Vec<Cow<'static, str>>)>);
 
 impl Stores {
     fn new(changes: FlagChanges) -> Self {
@@ -196,9 +312,25 @@ impl Stores {
         ];
         let stores = [("+FLAGS.SILENT", true), ("-FLAGS.SILENT", false)].map(|(verb, on)| {
             let flags = flags.iter().filter(|(change, _)| *change == Some(on));
-            (verb, flags.map(|(_, flag)| *flag).collect::<Vec<_>>())
+            (
+                verb,
+                flags
+                    .map(|(_, flag)| Cow::Borrowed(*flag))
+                    .collect::<Vec<_>>(),
+            )
         });
         Self(stores.into_iter().filter(|(_, f)| !f.is_empty()).collect())
+    }
+
+    /// Adds (`+X-GM-LABELS`) or removes (`-X-GM-LABELS`) Gmail labels. `None` when IMAP cannot
+    /// name one of them: labels are untrusted modified UTF-7 mailbox names.
+    pub(crate) fn of_labels(change: &'static str, names: &[String]) -> Option<Self> {
+        let quoted = names.iter().map(|name| {
+            let printable = name.bytes().all(|b| (0x20..0x7f).contains(&b));
+            let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
+            printable.then(|| format!(r#""{escaped}""#).into())
+        });
+        Some(Self(vec![(change, quoted.collect::<Option<_>>()?)]))
     }
 
     /// Changes the `members` of the open `mailbox` and puts one result for each in `results`. A
@@ -227,14 +359,7 @@ impl Stores {
                     return Err(match session.refused(error).await {
                         Ok(refusal) => refusal,
                         Err(error) => {
-                            // Not `Rejected`: the message is not what the server refuses.
-                            let error = match error {
-                                Error::Rejected(message) => Error::Server {
-                                    message,
-                                    retry_after: None,
-                                },
-                                error => error,
-                            };
+                            let error = of_server(error);
                             *stop = Some(error.clone());
                             error
                         }
@@ -420,6 +545,18 @@ async fn mark_copies(
         }
     }
     marked
+}
+
+/// An error that ends more than one Message is never `Rejected`: the Message is not what the
+/// server refuses.
+pub(crate) fn of_server(error: Error) -> Error {
+    match error {
+        Error::Rejected(message) => Error::Server {
+            message,
+            retry_after: None,
+        },
+        error => error,
+    }
 }
 
 fn fail(members: &Members, error: &Error, results: &mut [Option<Result<Applied>>]) {

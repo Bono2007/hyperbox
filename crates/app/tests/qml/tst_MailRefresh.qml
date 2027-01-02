@@ -40,7 +40,8 @@ Item {
     }
     StepDriver {
         id: driver
-        timeout: 5000
+        // Two rounds: the next one starts at once, so the window can miss the end of the first.
+        timeout: 8000
         steps: [
             { what: "demo accounts are synced", until: () => shell.thread !== null
                     && test.find(shell, "refreshMailButton")?.enabled,

@@ -102,7 +102,8 @@ T.Button {
         // hides does not run it on every button.
         enabled: !control.enabled && control.tooltip !== "" && control.visible
     }
-    readonly property bool pointerOver: hovered
+    // A button that stops working under the pointer keeps its `hovered`.
+    readonly property bool pointerOver: (hovered && enabled)
         || (parentHover.hovered && control.visible && control.contains(control.mapFromItem(control.parent, parentHover.point.position)))
 
     // Focus that the app moved here (a fold hands its place to the row under it): the ring, and
@@ -110,9 +111,15 @@ T.Button {
     property bool quietFocus: false
     onActiveFocusChanged: if (!activeFocus) quietFocus = false
 
+    // A click closes the tooltip until the pointer leaves: it would cover what the click brings,
+    // such as the toast over the ActionBar.
+    property bool tooltipSpent: false
+    onClicked: tooltipSpent = hovered
+    onHoveredChanged: if (!hovered) tooltipSpent = false
+
     // The tooltip is made on the first hover or focus and then kept, so it can fade out: a view
     // makes many buttons at once (a thread's cards), and a popup each cost the reader 0.2 ms.
-    readonly property bool tooltipWanted: tooltipShown || pointerOver || (visualFocus && !quietFocus)
+    readonly property bool tooltipWanted: tooltipShown || (pointerOver && !tooltipSpent) || (visualFocus && !quietFocus)
     property bool tooltipMade: false
     onTooltipWantedChanged: if (tooltipWanted) tooltipMade = true
     Loader {

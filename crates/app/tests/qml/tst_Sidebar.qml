@@ -93,6 +93,9 @@ Item {
         if (item) events.mouseClick(item, item.width / 2, item.height / 2, Qt.LeftButton, Qt.NoModifier, -1)
     }
 
+    function workHead() { return findBy(shell, c => c.clicked !== undefined && c.Accessible.name === "Work" && c.Accessible.checked) }
+    function arrow(row) { return findBy(row, c => c.objectName === "sidebarArrow") }
+
     Sidebar {
         id: single
         visible: false
@@ -160,11 +163,11 @@ Item {
               then: () => test.keys(Qt.Key_L) },
             { what: "L: the panel again", until: () => shell.sidebarExpanded && test.control(workspace, "Collapse sidebar") !== null,
               then: () => {
-                  check(shell.openAccounts[test.work.id] === true, "Work's folder group stays open")
-                  const group = test.findBy(shell, c => c.clicked !== undefined && c.Accessible.name === "Work" && c.Accessible.checked)
-                  check(group !== null, "Work's group has an open head")
-                  test.press(group)
+                  check(!shell.openAccounts[test.work.id], "a folder of the one-account panel leaves Work's group closed")
+                  shell.setOpen(test.work.id, true)
               } },
+            { what: "Work's group has an open head", until: () => test.workHead() !== null,
+              then: () => test.press(test.workHead()) },
             { what: "the head hides Work's folders", until: () => shell.openAccounts[test.work.id] === false && test.control(shell, "Clients") === null,
               then: () => {
                   check(shell.scope === -1, "the head does not change the mailbox")
@@ -175,22 +178,33 @@ Item {
                   check(shell.nav.accounts.every(a => shell.openAccounts[a.id] === true), "Open all groups opens every group")
                   items[1].run()
                   check(shell.nav.accounts.every(a => shell.openAccounts[a.id] === false), "Close all groups closes every group")
+                  check(Object.keys(shell.openFolders[test.work.id]).length > 0, "the click on Clients opened it")
+                  shell.setBranches(test.work.id, Object.keys(shell.openFolders[test.work.id]), false)
                   viewport.width = 950
                   shell.setOpen(test.work.id, true)
               } },
             { what: "medium: the rail alone", until: () => !shell.docked && test.control(workspace, "Expand sidebar"),
               then: () => test.click("Expand sidebar") },
-            { what: "the panel floats over the list", until: () => shell.sidebarOverlay.opened && test.control(overlay, "North"),
+            { what: "the panel floats over the list", until: () => shell.sidebarOverlay.opened && test.control(overlay, "Clients"),
+              then: () => {
+                  check(!test.control(overlay, "North"), "Clients is closed")
+                  test.press(test.arrow(test.control(overlay, "Clients")))
+              } },
+            { what: "its arrow opens Clients, and the panel stays", until: () => shell.sidebarOverlay.opened && test.control(overlay, "North"),
               then: () => {
                   check(shell.sidebarOverlay.x === 0, "the panel is beside the rail")
                   const item = test.control(overlay, "North")
-                  events.mouseClick(item, item.width / 2, item.height / 2, Qt.LeftButton, Qt.NoModifier, -1)
+                  // On the icon: the arrow after the name is wide here.
+                  events.mouseClick(item, 18, item.height / 2, Qt.LeftButton, Qt.NoModifier, -1)
               } },
             { what: "the panel's choice opens the folder", until: () => shell.folder === "Clients/North" && !shell.sidebarOverlay.visible,
               then: () => {
                   check(shell.scope === test.work.id, "the choice keeps its account")
                   shell.visible = false
                   single.visible = true
+              } },
+            { what: "one account", until: () => test.control(single, "Sent"),
+              then: () => {
                   check(!!test.control(single, "Sent") && !!test.control(single, "Social") && !!test.control(single, "Planning"), "one account shows its mailboxes and folders")
                   check(test.findBy(single, c => c.text === "2026" && c.unread === true) !== null, "a folder with unread mail is 600")
                   check(test.control(single, "Social").unread === false, "a folder without unread mail is 400")
@@ -199,11 +213,17 @@ Item {
                   check(row.count === 0, "a folder with unread mail shows no number by default")
                   // Every unread thread: the numbers come at once, the names keep their weight.
                   single.countUnread = true
+              } },
+            { what: "a folder shows its unread threads", until: () => test.findBy(single, c => c.text === "2026" && c.count === 4),
+              then: () => {
+                  const row = test.findBy(single, c => c.modelData?.id === 2)
                   check(row.count === 4 && row.unread, "the folder shows its unread threads, got " + row.count)
                   check(test.control(single, "Social").count === 0, "a folder without unread mail shows no number")
                   check(test.control(single, "Not counted").count === 0 && !test.control(single, "Not counted").unread, "a folder that is not counted shows no number")
                   single.countUnread = false
-                  check(row.count === 0, "new mail again: no number on a folder")
+              } },
+            { what: "new mail again: no number on a folder", until: () => test.findBy(single, c => c.modelData?.id === 2).count === 0,
+              then: () => {
                   test.press(test.control(single, "Planning"))
               } },
             { what: "a nested folder opens", until: () => single.selectedFolder === 4,
@@ -221,10 +241,15 @@ Item {
               then: () => {
                   check(!!test.control(single, "Sent"), "a built-in mailbox stays visible")
                   // An account problem hides the new mail, which waits for a sync, not the unread threads.
-                  const inboxCounts = () => [false, true].map(on => { single.countUnread = on; return test.control(single, "Inbox").count }).join()
-                  check(inboxCounts() === "5,7", "new mail, then unread threads, got " + inboxCounts())
-                  single.problem = "offline"
-                  check(inboxCounts() === "0,7", "with a problem: the unread threads only, got " + inboxCounts())
+                  check(test.control(single, "Inbox").count === 5, "the new mail")
+                  single.countUnread = true
+              } },
+            { what: "the unread threads", until: () => test.control(single, "Inbox").count === 7,
+              then: () => { single.problem = "offline"; single.countUnread = false } },
+            { what: "with a problem: no new mail", until: () => test.control(single, "Inbox").count === 0,
+              then: () => single.countUnread = true },
+            { what: "with a problem: the unread threads", until: () => test.control(single, "Inbox").count === 7,
+              then: () => {
                   single.visible = false
                   shell.visible = true
                   shell.go(test.work.id, "spam", "")

@@ -13,11 +13,14 @@
 use std::sync::Arc;
 
 use hyperbox_core::contract::source::TokenSource;
-use hyperbox_net::{Answer, Budget, ErrorStatusHook, Gate, Http, Lane, Limiter, Transport};
+use hyperbox_net::{
+    Answer, Budget, ErrorStatusHook, Gate, Http, Lane, Limiter, MAX_RETRY_AFTER, Transport,
+};
 use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, HeaderMap, IF_MATCH};
 use reqwest::{Method, StatusCode, Url};
 use serde_json::Value;
 use tokio::sync::Semaphore;
+use tokio::time::{Duration, Instant};
 
 use crate::error::{self, Asked, Error, Result};
 
@@ -32,6 +35,10 @@ const BUDGET: Budget = Budget {
     min_rate: 1.0,
     burst: 24.0,
 };
+/// The `Prefer` value that gives a message or an event an id that stays when it moves.
+pub(crate) const IMMUTABLE_ID: &str = r#"IdType="ImmutableId""#;
+/// The most requests that Graph takes in one `$batch`.
+pub(crate) const BATCH: usize = 20;
 /// The body limit of a calendar list, a master, a write answer.
 pub(crate) const SMALL: usize = 4 << 20;
 /// The body limit of a delta page: 50 events with their HTML bodies.
@@ -41,6 +48,15 @@ const LARGE: usize = 32 << 20;
 pub(crate) const PAGE_SIZE: u32 = 50;
 /// The smallest page a run asks for after a page over the limit.
 pub(crate) const MIN_PAGE_SIZE: u32 = 10;
+
+/// What requests that go together take of the mailbox's limits.
+#[derive(Clone, Copy)]
+struct Cost {
+    units: u32,
+    slots: u32,
+}
+
+const ONE: Cost = Cost { units: 1, slots: 1 };
 
 /// What a request carries.
 pub(crate) enum Body {
@@ -163,7 +179,7 @@ impl Api {
     /// One request, and once more with a new token after a 401. Every whole answer is `Ok`
     /// whatever its status, except a 401 after the refresh and a busy answer.
     pub(crate) async fn send(&self, request: &Request) -> Result<Answer> {
-        Ok(self.send_row(request, 1, |_| Ok(None)).await?.0)
+        Ok(self.send_row(request, ONE, |_| Ok(None)).await?.0)
     }
 
     /// A look and, right after it, the change that `next` makes of its body: the answers to
@@ -176,21 +192,45 @@ impl Api {
         look: &Request,
         next: impl Fn(&[u8]) -> Result<Option<Request>>,
     ) -> Result<(Answer, Option<Answer>)> {
-        self.send_row(look, 2, next).await
+        let cost = Cost { units: 2, slots: 1 };
+        self.send_row(look, cost, next).await
     }
 
-    /// `first` and then what `next` makes of it, `units` requests in all. After a 401 they
-    /// start again with a new token.
+    /// As [`Self::look_then`], for a change that is a `$batch` of at most [`BATCH`] requests.
+    /// Graph counts each of them, and runs as many of them at once as a mailbox may have, so the
+    /// batch takes all slots (<https://learn.microsoft.com/en-us/graph/throttling-limits>).
+    pub(crate) async fn look_then_batch(
+        &self,
+        look: &Request,
+        next: impl Fn(&[u8]) -> Result<Option<Request>>,
+    ) -> Result<(Answer, Option<Answer>)> {
+        let cost = Cost {
+            units: 1 + BATCH as u32,
+            slots: IN_FLIGHT as u32,
+        };
+        self.send_row(look, cost, next).await
+    }
+
+    /// A request inside a batch got the answer "too much, slow down", which the transport does
+    /// not see: every request of the mailbox waits.
+    pub(crate) async fn hold(&self, seconds: u64) {
+        let limiter = self.http.limiter();
+        limiter.slow_down().await;
+        let wait = Duration::from_secs(seconds.min(MAX_RETRY_AFTER));
+        limiter.throttle(Instant::now() + wait).await;
+    }
+
+    /// `first` and then what `next` makes of it. After a 401 they start again with a new token.
     async fn send_row(
         &self,
         first: &Request,
-        units: u32,
+        cost: Cost,
         next: impl Fn(&[u8]) -> Result<Option<Request>>,
     ) -> Result<(Answer, Option<Answer>)> {
         let pass = self.gate.pass().await;
         let mut token = self.token.access_token().await?;
         for attempt in 0..2 {
-            let answers = self.attempt(first, units, &next, &token).await?;
+            let answers = self.attempt(first, cost, &next, &token).await?;
             if !answers.1.as_ref().unwrap_or(&answers.0).refresh {
                 return Ok(answers);
             }
@@ -278,16 +318,18 @@ impl Api {
     async fn attempt(
         &self,
         first: &Request,
-        units: u32,
+        cost: Cost,
         next: &impl Fn(&[u8]) -> Result<Option<Request>>,
         token: &str,
     ) -> Result<(Answer, Option<Answer>)> {
-        self.http.limiter().take(units, first.lane).await;
-        let _slot = self
+        self.http.limiter().take(cost.units, first.lane).await;
+        let _slots = self
             .slots
-            .acquire()
+            .acquire_many(cost.slots)
             .await
             .expect("the semaphore stays open");
+        // The request that had the slot can have met the limit.
+        self.http.limiter().wait_for_hold().await;
         let answer = self.request(first, token).await?;
         if answer.is_success()
             && let Some(change) = next(&answer.body)?
@@ -299,7 +341,7 @@ impl Api {
     }
 
     async fn request(&self, request: &Request, token: &str) -> Result<Answer> {
-        let mut prefer = String::from(r#"IdType="ImmutableId", outlook.timezone="UTC""#);
+        let mut prefer = format!(r#"{IMMUTABLE_ID}, outlook.timezone="UTC""#);
         if matches!(request.asked, Asked::Delta | Asked::Item) {
             prefer.push_str(r#", outlook.body-content-type="text""#);
         }
@@ -365,6 +407,7 @@ impl Api {
             .acquire()
             .await
             .expect("the semaphore stays open");
+        self.http.limiter().wait_for_hold().await;
         let last = from + bytes.len() - 1;
         let req = self
             .http
@@ -727,6 +770,34 @@ mod tests {
 
         assert!(matches!(&err, Error::Invalid(_)), "{err:?}");
         assert!(listener.accept().is_err(), "a connection was made");
+    }
+
+    /// All slots are in use, and one of those requests meets the limit: the request that waits for
+    /// a slot waits for the end of the hold too.
+    #[tokio::test]
+    async fn a_hold_counts_for_a_request_that_waits_for_a_slot() {
+        use std::time::Duration;
+
+        use hyperbox_conformance::gmail::FakeToken;
+        use hyperbox_conformance::graph_mail::{FakeGraphMail, TOKEN};
+        use tokio::time::{Instant, sleep};
+
+        let fake = FakeGraphMail::start().await;
+        let limit = MailboxLimit::new();
+        let route = Some(Url::parse(&fake.uri()).unwrap());
+        let api = Api::new(FakeToken::new(TOKEN), route, &limit).unwrap();
+        let request = Request::get(api.url(&["me", "mailFolders"]), Asked::Read);
+        let used = limit.slots.acquire_many(IN_FLIGHT as u32).await.unwrap();
+        let busy = async {
+            sleep(Duration::from_millis(50)).await;
+            let end = Instant::now() + Duration::from_secs(1);
+            limit.limiter.throttle(end).await;
+            drop(used);
+            sleep(Duration::from_millis(500)).await;
+            assert!(fake.state().seen.is_empty());
+        };
+        let (answer, ()) = tokio::join!(api.send(&request), busy);
+        assert!(answer.unwrap().is_success());
     }
 
     #[tokio::test]

@@ -845,8 +845,8 @@
         <translation>Déplacer</translation>
     </message>
     <message>
-        <source>Move to folder</source>
-        <translation>Déplacer vers un dossier</translation>
+        <source>Move to folder…</source>
+        <translation>Déplacer vers un dossier…</translation>
     </message>
     <message>
         <source>Unread</source>
@@ -3092,19 +3092,19 @@
     </message>
     <message>
         <source>Marked %1 as read</source>
-        <translation>Marqué comme lu : %1</translation>
+        <translation>Marqué comme lu&#xa0;: %1</translation>
     </message>
     <message>
         <source>Marked %1 as unread</source>
-        <translation>Marqué comme non lu : %1</translation>
+        <translation>Marqué comme non lu&#xa0;: %1</translation>
     </message>
     <message>
         <source>Starred %1</source>
-        <translation>Suivi ajouté : %1</translation>
+        <translation>Suivi ajouté&#xa0;: %1</translation>
     </message>
     <message>
         <source>Unstarred %1</source>
-        <translation>Suivi retiré : %1</translation>
+        <translation>Suivi retiré&#xa0;: %1</translation>
     </message>
     <message>
         <source>Moved %1 to Trash</source>
@@ -3112,15 +3112,19 @@
     </message>
     <message>
         <source>Deleted %1 forever</source>
-        <translation>Supprimé définitivement : %1</translation>
+        <translation>Supprimé définitivement&#xa0;: %1</translation>
     </message>
     <message>
         <source>Already in %1</source>
-        <translation>Déjà dans « %1 »</translation>
+        <translation>Déjà dans «&#xa0;%1&#xa0;»</translation>
+    </message>
+    <message>
+        <source>Moved %1 to the new folder %2</source>
+        <translation>Déplacé vers le nouveau dossier « %2 » : %1</translation>
     </message>
     <message>
         <source>Moved to %1</source>
-        <translation>Déplacé vers « %1 »</translation>
+        <translation>Déplacé vers «&#xa0;%1&#xa0;»</translation>
     </message>
     <message>
         <source>Mark as read</source>
@@ -3189,6 +3193,46 @@
     <message>
         <source>Close all groups</source>
         <translation>Fermer tous les groupes</translation>
+    </message>
+    <message>
+        <source>Mark all as read in %1</source>
+        <translation>Tout marquer comme lu dans « %1 »</translation>
+    </message>
+    <message>
+        <source>the Unified Inbox</source>
+        <translation>Boîte unifiée</translation>
+    </message>
+    <message>
+        <source>Rename %1</source>
+        <translation>Renommer « %1 »</translation>
+    </message>
+    <message>
+        <source>Move %1…</source>
+        <translation>Déplacer « %1 »…</translation>
+    </message>
+    <message>
+        <source>Delete %1</source>
+        <translation>Supprimer « %1 »</translation>
+    </message>
+    <message>
+        <source>Delete %1 forever…</source>
+        <translation>Supprimer définitivement « %1 »…</translation>
+    </message>
+    <message>
+        <source>New folder inside %1…</source>
+        <translation>Nouveau dossier dans « %1 »…</translation>
+    </message>
+    <message>
+        <source>New folder in %1…</source>
+        <translation>Nouveau dossier dans « %1 »…</translation>
+    </message>
+    <message>
+        <source>New folder…</source>
+        <translation>Nouveau dossier…</translation>
+    </message>
+    <message>
+        <source>Connect to the internet to create a folder</source>
+        <translation>Connectez-vous à Internet pour créer un dossier</translation>
     </message>
     <message>
         <source>Back to list</source>
@@ -3384,16 +3428,20 @@
         <translation>Réessayer</translation>
     </message>
     <message>
-        <source>All %1 threads in view are selected.</source>
-        <translation>Les %1 conversations affichées sont sélectionnées.</translation>
-    </message>
-    <message>
-        <source>All %1 drafts in view are selected.</source>
-        <translation>Les %1 brouillons affichés sont sélectionnés.</translation>
-    </message>
-    <message>
         <source>Compose</source>
         <translation>Écrire</translation>
+    </message>
+    <message>
+        <source>Emptying %1…</source>
+        <translation>Vidage de « %1 »…</translation>
+    </message>
+    <message>
+        <source>Connect to the internet to delete the rest.</source>
+        <translation>Connectez-vous à Internet pour supprimer le reste.</translation>
+    </message>
+    <message>
+        <source>You can work in other folders while this runs.</source>
+        <translation>Vous pouvez travailler dans d’autres dossiers pendant ce temps.</translation>
     </message>
     <message>
         <source>Nothing in %1</source>
@@ -3612,6 +3660,22 @@
             <numerusform>%1, %2, %3 et %n autre</numerusform>
             <numerusform>%1, %2, %3 et %n autres</numerusform>
         </translation>
+    </message>
+    <message>
+        <source>Its mail is still here.</source>
+        <translation>Ses messages sont toujours là.</translation>
+    </message>
+    <message>
+        <source>Try again</source>
+        <translation>Réessayer</translation>
+    </message>
+    <message>
+        <source>Asking…</source>
+        <translation>Demande en cours…</translation>
+    </message>
+    <message>
+        <source>Connect to the internet to try again.</source>
+        <translation>Connectez-vous à Internet pour réessayer.</translation>
     </message>
     <message>
         <source>%1, from %2.</source>
@@ -8227,6 +8291,21 @@
     </message>
 </context>
 <context>
+    <name>EmptyFolderBar</name>
+    <message>
+        <source>1 thread</source>
+        <translation>1 conversation</translation>
+    </message>
+    <message>
+        <source>%1 threads</source>
+        <translation>%1 conversations</translation>
+    </message>
+    <message>
+        <source>Empty %1</source>
+        <translation>Vider « %1 »</translation>
+    </message>
+</context>
+<context>
     <name>EventDetailsCard</name>
     <message>
         <source>Accepted</source>
@@ -8632,6 +8711,353 @@
     </message>
 </context>
 <context>
+    <name>FolderChips</name>
+    <message>
+        <source>Folders of this thread</source>
+        <translation>Dossiers de cette conversation</translation>
+    </message>
+    <message>
+        <source>Remove from %1</source>
+        <translation>Retirer de « %1 »</translation>
+    </message>
+    <message>
+        <source>1 more folder</source>
+        <translation>1 autre dossier</translation>
+    </message>
+    <message>
+        <source>%1 more folders</source>
+        <translation>%1 autres dossiers</translation>
+    </message>
+    <message>
+        <source>Add to folder</source>
+        <translation>Ajouter à un dossier</translation>
+    </message>
+</context>
+<context>
+    <name>FolderCommands</name>
+    <message>
+        <source>Mark all as read</source>
+        <translation>Tout marquer comme lu</translation>
+    </message>
+    <message>
+        <source>New folder inside…</source>
+        <translation>Nouveau sous-dossier…</translation>
+    </message>
+    <message>
+        <source>Rename</source>
+        <translation>Renommer</translation>
+    </message>
+    <message>
+        <source>Move folder…</source>
+        <translation>Déplacer le dossier…</translation>
+    </message>
+    <message>
+        <source>Hide folder</source>
+        <translation>Masquer le dossier</translation>
+    </message>
+    <message>
+        <source>Show folder</source>
+        <translation>Afficher le dossier</translation>
+    </message>
+    <message>
+        <source>Delete folder</source>
+        <translation>Supprimer le dossier</translation>
+    </message>
+    <message>
+        <source>Delete forever…</source>
+        <translation>Supprimer définitivement…</translation>
+    </message>
+    <message>
+        <source>You can only read this folder.</source>
+        <translation>Ce dossier est en lecture seule.</translation>
+    </message>
+    <message>
+        <source>Empty %1…</source>
+        <translation>Vider « %1 »…</translation>
+    </message>
+</context>
+<context>
+    <name>FolderCreation</name>
+    <message>
+        <source>Type a name between the “/” signs.</source>
+        <translation>Saisissez un nom entre les signes « / ».</translation>
+    </message>
+    <message>
+        <source>There is no folder “%1”. Create it first.</source>
+        <translation>Le dossier « %1 » n’existe pas. Créez-le d’abord.</translation>
+    </message>
+    <message>
+        <source>“%1” is a hidden folder. Show it first.</source>
+        <translation>« %1 » est un dossier masqué. Affichez-le d’abord.</translation>
+    </message>
+    <message>
+        <source>Hyperbox cannot create a folder in %1. Choose another place.</source>
+        <translation>Hyperbox ne peut pas créer de dossier dans « %1 ». Choisissez un autre emplacement.</translation>
+    </message>
+    <message>
+        <source>Type a name for the folder.</source>
+        <translation>Saisissez un nom pour le dossier.</translation>
+    </message>
+    <message>
+        <source>Use “Move folder…” to change the place of a folder.</source>
+        <translation>Utilisez « Déplacer le dossier… » pour changer l’emplacement d’un dossier.</translation>
+    </message>
+    <message>
+        <source>%1 does not allow “%2” in a name. Choose another name.</source>
+        <translation>%1 n’autorise pas « %2 » dans un nom. Choisissez un autre nom.</translation>
+    </message>
+    <message>
+        <source>%1 allows %2 characters. Type a shorter name.</source>
+        <translation>%1 autorise %2 caractères. Saisissez un nom plus court.</translation>
+    </message>
+    <message>
+        <source>“%1” is already a hidden folder. Show it, or choose another name.</source>
+        <translation>« %1 » est déjà un dossier masqué. Affichez-le ou choisissez un autre nom.</translation>
+    </message>
+    <message>
+        <source>“%1” exists already. Choose another name.</source>
+        <translation>« %1 » existe déjà. Choisissez un autre nom.</translation>
+    </message>
+    <message>
+        <source>%1 was deleted on another device. Choose another place.</source>
+        <translation>« %1 » a été supprimé sur un autre appareil. Choisissez un autre emplacement.</translation>
+    </message>
+    <message>
+        <source>%1 is slow to answer. Hyperbox is still waiting.</source>
+        <translation>%1 tarde à répondre. Hyperbox attend toujours.</translation>
+    </message>
+    <message>
+        <source>%1 did not create the folder. Try again.</source>
+        <translation>%1 n’a pas créé le dossier. Réessayez.</translation>
+    </message>
+    <message>
+        <source>%1 did not create the folder. Sign in again.</source>
+        <translation>%1 n’a pas créé le dossier. Reconnectez-vous.</translation>
+    </message>
+    <message>
+        <source>%1 did not create the folder. %2</source>
+        <translation>%1 n’a pas créé le dossier. %2</translation>
+    </message>
+    <message>
+        <source>%1 did not create %2</source>
+        <translation>%1 n’a pas créé « %2 »</translation>
+    </message>
+    <message>
+        <source>Try again</source>
+        <translation>Réessayer</translation>
+    </message>
+    <message>
+        <source>%1 created</source>
+        <translation>« %1 » créé</translation>
+    </message>
+    <message>
+        <source>Open</source>
+        <translation>Ouvrir</translation>
+    </message>
+</context>
+<context>
+    <name>FolderDeleting</name>
+    <message>
+        <source>You can only read this folder</source>
+        <translation>Ce dossier est en lecture seule</translation>
+    </message>
+    <message>
+        <source>%1 allows no folders in Trash, so Hyperbox moves only the emails there.</source>
+        <translation>%1 n’accepte pas de dossiers dans la corbeille : Hyperbox y déplace seulement les e-mails.</translation>
+    </message>
+    <message>
+        <source>The folder is deleted forever.</source>
+        <translation>Le dossier est supprimé définitivement.</translation>
+    </message>
+    <message>
+        <source>The folder and the one inside it are deleted forever.</source>
+        <translation>Le dossier et son sous-dossier sont supprimés définitivement.</translation>
+    </message>
+    <message>
+        <source>The folder and the %1 folders inside it are deleted forever.</source>
+        <translation>Le dossier et ses %1 sous-dossiers sont supprimés définitivement.</translation>
+    </message>
+    <message>
+        <source>Delete “%1”?</source>
+        <translation>Supprimer « %1 » ?</translation>
+    </message>
+    <message>
+        <source>Delete folder</source>
+        <translation>Supprimer le dossier</translation>
+    </message>
+    <message>
+        <source>Hyperbox did not delete %1</source>
+        <translation>Hyperbox n’a pas supprimé « %1 »</translation>
+    </message>
+    <message>
+        <source>Try again</source>
+        <translation>Réessayer</translation>
+    </message>
+    <message>
+        <source>%1 deleted. Its emails stay in All Mail.</source>
+        <translation>« %1 » supprimé. Ses e-mails restent dans « Tous les messages ».</translation>
+    </message>
+    <message>
+        <source>%1 folders deleted. Their emails stay in All Mail.</source>
+        <translation>%1 dossiers supprimés. Leurs e-mails restent dans « Tous les messages ».</translation>
+    </message>
+    <message>
+        <source>%1 moved to Trash</source>
+        <translation>« %1 » mis à la corbeille</translation>
+    </message>
+    <message>
+        <source>%1 folders moved to Trash</source>
+        <translation>%1 dossiers mis à la corbeille</translation>
+    </message>
+    <message>
+        <source>Undo</source>
+        <translation>Annuler</translation>
+    </message>
+    <message>
+        <source>%1 is deleted already. Its emails are in Trash.</source>
+        <translation>« %1 » est déjà supprimé. Ses e-mails sont dans la corbeille.</translation>
+    </message>
+    <message>
+        <source>%1 deleted %2 already</source>
+        <translation>%1 a déjà supprimé « %2 »</translation>
+    </message>
+    <message>
+        <source>Hyperbox did not bring %1 back</source>
+        <translation>Hyperbox n’a pas rétabli « %1 »</translation>
+    </message>
+    <message>
+        <source>%1 has a folder “%2” already</source>
+        <translation>« %1 » contient déjà un dossier « %2 »</translation>
+    </message>
+    <message>
+        <source>%1 stays in Trash: %2 has a folder with this name already</source>
+        <translation>« %1 » reste dans la corbeille : « %2 » contient déjà un dossier de ce nom</translation>
+    </message>
+    <message>
+        <source>Open Trash</source>
+        <translation>Ouvrir la corbeille</translation>
+    </message>
+    <message>
+        <source>%1 did not delete %2</source>
+        <translation>%1 n’a pas supprimé « %2 »</translation>
+    </message>
+    <message>
+        <source>%1 did not move %2 out of Trash</source>
+        <translation>%1 n’a pas sorti « %2 » de la corbeille</translation>
+    </message>
+</context>
+<context>
+    <name>FolderEmptying</name>
+    <message>
+        <source>Connect to the internet to empty %1.</source>
+        <translation>Connectez-vous à Internet pour vider « %1 ».</translation>
+    </message>
+    <message>
+        <source>Hyperbox is emptying %1.</source>
+        <translation>Hyperbox vide « %1 ».</translation>
+    </message>
+    <message>
+        <source>%1 is empty.</source>
+        <translation>« %1 » est vide.</translation>
+    </message>
+    <message>
+        <source>Hyperbox could not reach %1. Check your internet connection.</source>
+        <translation>Hyperbox n’a pas pu joindre %1. Vérifiez votre connexion Internet.</translation>
+    </message>
+    <message>
+        <source>Sign in to %1 to empty %2.</source>
+        <translation>Connectez-vous à %1 pour vider « %2 ».</translation>
+    </message>
+    <message>
+        <source>%1 was deleted on another device.</source>
+        <translation>« %1 » a été supprimé sur un autre appareil.</translation>
+    </message>
+    <message>
+        <source>%1 did not give the number of emails. %2</source>
+        <translation>%1 n’a pas donné le nombre d’e-mails. %2</translation>
+    </message>
+    <message>
+        <source>%1 did not give the number of emails.</source>
+        <translation>%1 n’a pas donné le nombre d’e-mails.</translation>
+    </message>
+    <message>
+        <source>Asking %1 for the number of emails…</source>
+        <translation>Demande du nombre d’e-mails à %1…</translation>
+    </message>
+    <message>
+        <source>%2 is empty on %1.</source>
+        <translation>« %2 » est vide sur %1.</translation>
+    </message>
+    <message>
+        <source>1 email will be removed from %1 forever.</source>
+        <translation>1 e-mail sera supprimé définitivement de %1.</translation>
+    </message>
+    <message>
+        <source>%1 emails will be removed from %2 forever.</source>
+        <translation>%1 e-mails seront supprimés définitivement de %2.</translation>
+    </message>
+    <message>
+        <source>Folders in %1 stay, and so does mail that arrives later.</source>
+        <translation>Les dossiers de « %1 » restent, comme les messages qui arriveront ensuite.</translation>
+    </message>
+    <message>
+        <source>Mail that arrives later stays.</source>
+        <translation>Les messages qui arriveront ensuite restent.</translation>
+    </message>
+    <message>
+        <source>Empty %1?</source>
+        <translation>Vider « %1 » ?</translation>
+    </message>
+    <message>
+        <source>Try again</source>
+        <translation>Réessayer</translation>
+    </message>
+    <message>
+        <source>Empty %1</source>
+        <translation>Vider « %1 »</translation>
+    </message>
+    <message>
+        <source>Hyperbox is waiting for the number of emails.</source>
+        <translation>Hyperbox attend le nombre d’e-mails.</translation>
+    </message>
+    <message>
+        <source>Close</source>
+        <translation>Fermer</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Annuler</translation>
+    </message>
+    <message>
+        <source>Emptying %1…</source>
+        <translation>Vidage de « %1 »…</translation>
+    </message>
+    <message>
+        <source>Emptied %1</source>
+        <translation>« %1 » vidé</translation>
+    </message>
+    <message>
+        <source>Connect to the internet to empty %1</source>
+        <translation>Connectez-vous à Internet pour vider « %1 »</translation>
+    </message>
+    <message>
+        <source>Sign in to %1 to empty %2</source>
+        <translation>Connectez-vous à %1 pour vider « %2 »</translation>
+    </message>
+    <message>
+        <source>%1 did not empty %2</source>
+        <translation>%1 n’a pas vidé « %2 »</translation>
+    </message>
+    <message>
+        <source>%1 did not delete 1 email</source>
+        <translation>%1 n’a pas supprimé 1 e-mail</translation>
+    </message>
+    <message>
+        <source>%1 did not delete %2 emails</source>
+        <translation>%1 n’a pas supprimé %2 e-mails</translation>
+    </message>
+</context>
+<context>
     <name>FolderItem</name>
     <message numerus="yes">
         <source>%n unread</source>
@@ -8646,10 +9072,360 @@
     </message>
 </context>
 <context>
+    <name>FolderMoving</name>
+    <message>
+        <source>%1 moved to the top level</source>
+        <translation>« %1 » déplacé au premier niveau</translation>
+    </message>
+    <message>
+        <source>%1 moved to %2</source>
+        <translation>« %1 » déplacé vers « %2 »</translation>
+    </message>
+    <message>
+        <source>%1 did not move: %2 has a folder with this name already</source>
+        <translation>« %1 » n’a pas été déplacé : « %2 » contient déjà un dossier de ce nom</translation>
+    </message>
+    <message>
+        <source>%1 stays in its new place: %2 was deleted on another device</source>
+        <translation>« %1 » reste à son nouvel emplacement : « %2 » a été supprimé sur un autre appareil</translation>
+    </message>
+    <message>
+        <source>%1 did not move: the folder or its new place was deleted on another device</source>
+        <translation>« %1 » n’a pas été déplacé : le dossier ou son nouvel emplacement a été supprimé sur un autre appareil</translation>
+    </message>
+    <message>
+        <source>Hyperbox did not move %1</source>
+        <translation>Hyperbox n’a pas déplacé « %1 »</translation>
+    </message>
+    <message>
+        <source>%1 stays in its new place: %2 has a folder with this name already</source>
+        <translation>« %1 » reste à son nouvel emplacement : « %2 » contient déjà un dossier de ce nom</translation>
+    </message>
+    <message>
+        <source>Try again</source>
+        <translation>Réessayer</translation>
+    </message>
+    <message>
+        <source>%1 did not move %2</source>
+        <translation>%1 n’a pas déplacé « %2 »</translation>
+    </message>
+</context>
+<context>
     <name>FolderPanel</name>
     <message>
         <source>Folders</source>
         <translation>Dossiers</translation>
+    </message>
+</context>
+<context>
+    <name>FolderPlaces</name>
+    <message>
+        <source>Top level of %1</source>
+        <translation>Premier niveau de « %1 »</translation>
+    </message>
+    <message>
+        <source>Move folder</source>
+        <translation>Déplacer le dossier</translation>
+    </message>
+    <message>
+        <source>Move %1 to</source>
+        <translation>Déplacer « %1 » vers</translation>
+    </message>
+    <message>
+        <source>Folder name</source>
+        <translation>Nom du dossier</translation>
+    </message>
+    <message>
+        <source>Try the name of the folder or of its parent.</source>
+        <translation>Essayez le nom du dossier ou de son dossier parent.</translation>
+    </message>
+</context>
+<context>
+    <name>FolderReading</name>
+    <message>
+        <source>Connect to the internet to mark all mail as read.</source>
+        <translation>Connectez-vous à Internet pour tout marquer comme lu.</translation>
+    </message>
+    <message>
+        <source>the Unified Inbox</source>
+        <translation>Boîte unifiée</translation>
+    </message>
+    <message>
+        <source>Hyperbox is marking this mail as read.</source>
+        <translation>Hyperbox marque ces messages comme lus.</translation>
+    </message>
+    <message>
+        <source>All mail in the Unified Inbox is read.</source>
+        <translation>Tous les messages de la boîte unifiée sont lus.</translation>
+    </message>
+    <message>
+        <source>The unread mail is in a folder inside this one.</source>
+        <translation>Les messages non lus sont dans un sous-dossier de celui-ci.</translation>
+    </message>
+    <message>
+        <source>All mail in this folder is read.</source>
+        <translation>Tous les messages de ce dossier sont lus.</translation>
+    </message>
+    <message>
+        <source>Marking all as read in %1…</source>
+        <translation>Marquage de tout « %1 » comme lu…</translation>
+    </message>
+    <message>
+        <source>All mail in %1 is read</source>
+        <translation>Tous les messages de « %1 » sont lus</translation>
+    </message>
+    <message>
+        <source>Marked all as read in %1</source>
+        <translation>Tout est marqué comme lu dans « %1 »</translation>
+    </message>
+    <message>
+        <source>Undo</source>
+        <translation>Annuler</translation>
+    </message>
+    <message>
+        <source>%1 accounts did not change.</source>
+        <translation>%1 comptes n’ont pas changé.</translation>
+    </message>
+    <message>
+        <source>%1 is offline.</source>
+        <translation>%1 est hors ligne.</translation>
+    </message>
+    <message>
+        <source>%1 did not change.</source>
+        <translation>%1 n’a pas changé.</translation>
+    </message>
+    <message>
+        <source>Hyperbox could not mark the mail in %1 as read</source>
+        <translation>Hyperbox n’a pas pu marquer comme lus les messages de « %1 »</translation>
+    </message>
+    <message>
+        <source>Sign in to %1 to mark all mail as read</source>
+        <translation>Connectez-vous à %1 pour tout marquer comme lu</translation>
+    </message>
+    <message>
+        <source>%1 was deleted on another device</source>
+        <translation>« %1 » a été supprimé sur un autre appareil</translation>
+    </message>
+    <message>
+        <source>%1 did not mark the mail in %2 as read</source>
+        <translation>%1 n’a pas marqué comme lus les messages de « %2 »</translation>
+    </message>
+    <message>
+        <source>%1 did not mark 1 email as read</source>
+        <translation>%1 n’a pas marqué 1 e-mail comme lu</translation>
+    </message>
+    <message>
+        <source>%1 did not mark %2 emails as read</source>
+        <translation>%1 n’a pas marqué %2 e-mails comme lus</translation>
+    </message>
+    <message>
+        <source>Try again</source>
+        <translation>Réessayer</translation>
+    </message>
+</context>
+<context>
+    <name>FolderRemoving</name>
+    <message>
+        <source>Hyperbox could not reach %1. Check your internet connection.</source>
+        <translation>Hyperbox n’a pas pu joindre %1. Vérifiez votre connexion Internet.</translation>
+    </message>
+    <message>
+        <source>Sign in to %1 to delete %2.</source>
+        <translation>Connectez-vous à %1 pour supprimer « %2 ».</translation>
+    </message>
+    <message>
+        <source>%1 was deleted on another device.</source>
+        <translation>« %1 » a été supprimé sur un autre appareil.</translation>
+    </message>
+    <message>
+        <source>Hyperbox cannot delete %1. %2</source>
+        <translation>Hyperbox ne peut pas supprimer « %1 ». %2</translation>
+    </message>
+    <message>
+        <source>%1 did not give the number of emails.</source>
+        <translation>%1 n’a pas donné le nombre d’e-mails.</translation>
+    </message>
+    <message>
+        <source>Asking %1 for the number of emails…</source>
+        <translation>Demande du nombre d’e-mails à %1…</translation>
+    </message>
+    <message>
+        <source>1 email</source>
+        <translation>1 e-mail</translation>
+    </message>
+    <message>
+        <source>%1 emails</source>
+        <translation>%1 e-mails</translation>
+    </message>
+    <message>
+        <source>The folder</source>
+        <translation>le dossier</translation>
+    </message>
+    <message>
+        <source>The folder and %1</source>
+        <translation>le dossier et %1</translation>
+    </message>
+    <message>
+        <source>%1 folders</source>
+        <translation>%1 dossiers</translation>
+    </message>
+    <message>
+        <source>%1 folders and %2</source>
+        <translation>%1 dossiers et %2</translation>
+    </message>
+    <message>
+        <source>%1 will be removed from %2 and cannot be restored.</source>
+        <translation>À supprimer de « %2 », sans restauration possible : %1.</translation>
+    </message>
+    <message>
+        <source>Delete “%1” forever?</source>
+        <translation>Supprimer définitivement « %1 » ?</translation>
+    </message>
+    <message>
+        <source>Try again</source>
+        <translation>Réessayer</translation>
+    </message>
+    <message>
+        <source>Delete forever</source>
+        <translation>Supprimer définitivement</translation>
+    </message>
+    <message>
+        <source>Hyperbox is waiting for the number of emails.</source>
+        <translation>Hyperbox attend le nombre d’e-mails.</translation>
+    </message>
+    <message>
+        <source>Close</source>
+        <translation>Fermer</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Annuler</translation>
+    </message>
+    <message>
+        <source>Deleting %1…</source>
+        <translation>Suppression de « %1 »…</translation>
+    </message>
+    <message>
+        <source>Connect to the internet to delete %1</source>
+        <translation>Connectez-vous à Internet pour supprimer « %1 »</translation>
+    </message>
+    <message>
+        <source>Sign in to %1 to delete %2</source>
+        <translation>Connectez-vous à %1 pour supprimer « %2 »</translation>
+    </message>
+    <message>
+        <source>Hyperbox did not delete %1</source>
+        <translation>Hyperbox n’a pas supprimé « %1 »</translation>
+    </message>
+    <message>
+        <source>%1 did not delete %2</source>
+        <translation>%1 n’a pas supprimé « %2 »</translation>
+    </message>
+</context>
+<context>
+    <name>FolderRenaming</name>
+    <message>
+        <source>This folder was deleted on another device. The new name is not saved.</source>
+        <translation>Ce dossier a été supprimé sur un autre appareil. Le nouveau nom n’est pas enregistré.</translation>
+    </message>
+    <message>
+        <source>Connect to the internet to rename a folder</source>
+        <translation>Connectez-vous à Internet pour renommer un dossier</translation>
+    </message>
+    <message>
+        <source>%1 has a folder “%2” already, so %3 kept its name</source>
+        <translation>« %1 » contient déjà un dossier « %2 » : « %3 » a gardé son nom</translation>
+    </message>
+    <message>
+        <source>Hyperbox is offline, so %1 kept its name</source>
+        <translation>Hyperbox est hors ligne : « %1 » a gardé son nom</translation>
+    </message>
+    <message>
+        <source>The name was empty, so %1 kept its name</source>
+        <translation>Le nom était vide : « %1 » a gardé son nom</translation>
+    </message>
+    <message>
+        <source>This name is not possible, so %1 kept its name</source>
+        <translation>Ce nom n’est pas possible : « %1 » a gardé son nom</translation>
+    </message>
+    <message>
+        <source>%1 did not rename %2</source>
+        <translation>%1 n’a pas renommé « %2 »</translation>
+    </message>
+    <message>
+        <source>%1 did not rename the folder. Sign in again.</source>
+        <translation>%1 n’a pas renommé le dossier. Reconnectez-vous.</translation>
+    </message>
+    <message>
+        <source>%1 did not rename the folder. %2</source>
+        <translation>%1 n’a pas renommé le dossier. %2</translation>
+    </message>
+    <message>
+        <source>%1 did not rename the folder. Try again.</source>
+        <translation>%1 n’a pas renommé le dossier. Réessayez.</translation>
+    </message>
+    <message>
+        <source>Rename</source>
+        <translation>Renommer</translation>
+    </message>
+</context>
+<context>
+    <name>FolderToasts</name>
+    <message>
+        <source>Already in %1</source>
+        <translation>Déjà dans «&#xa0;%1&#xa0;»</translation>
+    </message>
+    <message>
+        <source>Added %1 to the new folder %2</source>
+        <translation>Ajouté au nouveau dossier « %2 » : %1</translation>
+    </message>
+    <message>
+        <source>Added %1 to %2</source>
+        <translation>Ajouté à « %2 » : %1</translation>
+    </message>
+    <message>
+        <source>Removed %1 from %2</source>
+        <translation>Retiré de « %2 » : %1</translation>
+    </message>
+    <message>
+        <source>Removed %1 from %2 and %3</source>
+        <translation>Retiré de « %2 » et de « %3 » : %1</translation>
+    </message>
+    <message>
+        <source>Removed %1 from %2 folders</source>
+        <translation>Retiré de %2 dossiers : %1</translation>
+    </message>
+    <message>
+        <source>%1 is hidden. Other mail apps can hide it too.</source>
+        <translation>« %1 » est masqué. D’autres applications de messagerie peuvent le masquer aussi.</translation>
+    </message>
+    <message>
+        <source>%1 is back in the list</source>
+        <translation>« %1 » est de retour dans la liste</translation>
+    </message>
+    <message>
+        <source>%1 did not hide %2</source>
+        <translation>%1 n’a pas masqué « %2 »</translation>
+    </message>
+    <message>
+        <source>%1 did not show %2</source>
+        <translation>%1 n’a pas affiché « %2 »</translation>
+    </message>
+    <message>
+        <source>Try again</source>
+        <translation>Réessayer</translation>
+    </message>
+    <message>
+        <source>Undo</source>
+        <translation>Annuler</translation>
+    </message>
+    <message>
+        <source>%1 did not add %2 to %3</source>
+        <translation>%1 n’a pas ajouté %2 à « %3 »</translation>
+    </message>
+    <message>
+        <source>%1 did not remove %2 from %3</source>
+        <translation>%1 n’a pas retiré %2 de « %3 »</translation>
     </message>
 </context>
 <context>
@@ -9929,8 +10705,8 @@
         <translation>Marquer comme lu ou non lu</translation>
     </message>
     <message>
-        <source>Move to folder</source>
-        <translation>Déplacer vers un dossier</translation>
+        <source>Move to folder…</source>
+        <translation>Déplacer vers un dossier…</translation>
     </message>
     <message>
         <source>Select</source>
@@ -9995,6 +10771,34 @@
     <message>
         <source>Go to Archive</source>
         <translation>Aller aux archives</translation>
+    </message>
+    <message>
+        <source>Go to folders</source>
+        <translation>Aller aux dossiers</translation>
+    </message>
+    <message>
+        <source>New folder</source>
+        <translation>Nouveau dossier</translation>
+    </message>
+    <message>
+        <source>Rename the folder</source>
+        <translation>Renommer le dossier</translation>
+    </message>
+    <message>
+        <source>Delete the folder</source>
+        <translation>Supprimer le dossier</translation>
+    </message>
+    <message>
+        <source>Hide or show the folder</source>
+        <translation>Masquer ou afficher le dossier</translation>
+    </message>
+    <message>
+        <source>Empty Trash or Spam</source>
+        <translation>Vider la corbeille ou les indésirables</translation>
+    </message>
+    <message>
+        <source>Mark all as read</source>
+        <translation>Tout marquer comme lu</translation>
     </message>
     <message>
         <source>Reply</source>
@@ -10445,6 +11249,10 @@
         <translation>dans l’éditeur de signature</translation>
     </message>
     <message>
+        <source>on a focused folder</source>
+        <translation>sur un dossier actif</translation>
+    </message>
+    <message>
         <source>in the window of View original</source>
         <translation>dans la fenêtre «&#xa0;Voir l’original&#xa0;»</translation>
     </message>
@@ -10479,6 +11287,14 @@
     <message>
         <source>an attachment</source>
         <translation>une pièce jointe</translation>
+    </message>
+    <message>
+        <source>The folder list</source>
+        <translation>La liste des dossiers</translation>
+    </message>
+    <message>
+        <source>the folder list</source>
+        <translation>la liste des dossiers</translation>
     </message>
     <message>
         <source>The previewer</source>
@@ -10763,6 +11579,453 @@
     <message>
         <source>Remove %1, a key that did not load</source>
         <translation>Retirer %1, un raccourci non chargé</translation>
+    </message>
+</context>
+<context>
+    <name>LargeChanges</name>
+    <message>
+        <source>Deleting 1 email…</source>
+        <translation>Suppression de 1 e-mail…</translation>
+    </message>
+    <message>
+        <source>Deleting %1 emails…</source>
+        <translation>Suppression de %1 e-mails…</translation>
+    </message>
+    <message>
+        <source>Deleting 1 email in %1…</source>
+        <translation>Suppression de 1 e-mail de « %1 »…</translation>
+    </message>
+    <message>
+        <source>Deleting %1 emails in %2…</source>
+        <translation>Suppression de %1 e-mails de « %2 »…</translation>
+    </message>
+    <message>
+        <source>Deleting emails…</source>
+        <translation>Suppression d’e-mails…</translation>
+    </message>
+    <message>
+        <source>Deleting emails in %1…</source>
+        <translation>Suppression d’e-mails de « %1 »…</translation>
+    </message>
+    <message>
+        <source>1 email left to delete</source>
+        <translation>1 e-mail restant à supprimer</translation>
+    </message>
+    <message>
+        <source>%1 emails left to delete</source>
+        <translation>%1 e-mails restants à supprimer</translation>
+    </message>
+    <message>
+        <source>Deleted 1 email</source>
+        <translation>1 e-mail supprimé</translation>
+    </message>
+    <message>
+        <source>Deleted %1 emails</source>
+        <translation>%1 e-mails supprimés</translation>
+    </message>
+    <message>
+        <source>Delete: %1 of %2</source>
+        <translation>Suppression : %1 sur %2</translation>
+    </message>
+    <message>
+        <source>Delete: %1 done</source>
+        <translation>Suppression : %1 traités</translation>
+    </message>
+    <message>
+        <source>Deleted: %1</source>
+        <translation>Supprimés : %1</translation>
+    </message>
+    <message>
+        <source>Marking 1 email as read…</source>
+        <translation>Marquage comme lu de 1 e-mail…</translation>
+    </message>
+    <message>
+        <source>Marking %1 emails as read…</source>
+        <translation>Marquage comme lu de %1 e-mails…</translation>
+    </message>
+    <message>
+        <source>Marking 1 email as read in %1…</source>
+        <translation>Marquage comme lu de 1 e-mail de « %1 »…</translation>
+    </message>
+    <message>
+        <source>Marking %1 emails as read in %2…</source>
+        <translation>Marquage comme lu de %1 e-mails de « %2 »…</translation>
+    </message>
+    <message>
+        <source>Marking emails as read…</source>
+        <translation>Marquage comme lu d’e-mails…</translation>
+    </message>
+    <message>
+        <source>Marking emails as read in %1…</source>
+        <translation>Marquage comme lu d’e-mails de « %1 »…</translation>
+    </message>
+    <message>
+        <source>1 email left to mark as read</source>
+        <translation>1 e-mail restant à marquer comme lu</translation>
+    </message>
+    <message>
+        <source>%1 emails left to mark as read</source>
+        <translation>%1 e-mails restants à marquer comme lus</translation>
+    </message>
+    <message>
+        <source>Marked 1 email as read</source>
+        <translation>1 e-mail marqué comme lu</translation>
+    </message>
+    <message>
+        <source>Marked %1 emails as read</source>
+        <translation>%1 e-mails marqués comme lus</translation>
+    </message>
+    <message>
+        <source>Mark as read: %1 of %2</source>
+        <translation>Marquage comme lu : %1 sur %2</translation>
+    </message>
+    <message>
+        <source>Mark as read: %1 done</source>
+        <translation>Marquage comme lu : %1 traités</translation>
+    </message>
+    <message>
+        <source>Marked as read: %1</source>
+        <translation>Marqués comme lus : %1</translation>
+    </message>
+    <message>
+        <source>Marking 1 email as unread…</source>
+        <translation>Marquage comme non lu de 1 e-mail…</translation>
+    </message>
+    <message>
+        <source>Marking %1 emails as unread…</source>
+        <translation>Marquage comme non lu de %1 e-mails…</translation>
+    </message>
+    <message>
+        <source>Marking 1 email as unread in %1…</source>
+        <translation>Marquage comme non lu de 1 e-mail de « %1 »…</translation>
+    </message>
+    <message>
+        <source>Marking %1 emails as unread in %2…</source>
+        <translation>Marquage comme non lu de %1 e-mails de « %2 »…</translation>
+    </message>
+    <message>
+        <source>Marking emails as unread…</source>
+        <translation>Marquage comme non lu d’e-mails…</translation>
+    </message>
+    <message>
+        <source>Marking emails as unread in %1…</source>
+        <translation>Marquage comme non lu d’e-mails de « %1 »…</translation>
+    </message>
+    <message>
+        <source>1 email left to mark as unread</source>
+        <translation>1 e-mail restant à marquer comme non lu</translation>
+    </message>
+    <message>
+        <source>%1 emails left to mark as unread</source>
+        <translation>%1 e-mails restants à marquer comme non lus</translation>
+    </message>
+    <message>
+        <source>Marked 1 email as unread</source>
+        <translation>1 e-mail marqué comme non lu</translation>
+    </message>
+    <message>
+        <source>Marked %1 emails as unread</source>
+        <translation>%1 e-mails marqués comme non lus</translation>
+    </message>
+    <message>
+        <source>Mark as unread: %1 of %2</source>
+        <translation>Marquage comme non lu : %1 sur %2</translation>
+    </message>
+    <message>
+        <source>Mark as unread: %1 done</source>
+        <translation>Marquage comme non lu : %1 traités</translation>
+    </message>
+    <message>
+        <source>Marked as unread: %1</source>
+        <translation>Marqués comme non lus : %1</translation>
+    </message>
+    <message>
+        <source>Starring 1 email…</source>
+        <translation>Ajout du suivi à 1 e-mail…</translation>
+    </message>
+    <message>
+        <source>Starring %1 emails…</source>
+        <translation>Ajout du suivi à %1 e-mails…</translation>
+    </message>
+    <message>
+        <source>Starring 1 email in %1…</source>
+        <translation>Ajout du suivi à 1 e-mail de « %1 »…</translation>
+    </message>
+    <message>
+        <source>Starring %1 emails in %2…</source>
+        <translation>Ajout du suivi à %1 e-mails de « %2 »…</translation>
+    </message>
+    <message>
+        <source>Starring emails…</source>
+        <translation>Ajout du suivi à des e-mails…</translation>
+    </message>
+    <message>
+        <source>Starring emails in %1…</source>
+        <translation>Ajout du suivi à des e-mails de « %1 »…</translation>
+    </message>
+    <message>
+        <source>1 email left to star</source>
+        <translation>1 e-mail restant à suivre</translation>
+    </message>
+    <message>
+        <source>%1 emails left to star</source>
+        <translation>%1 e-mails restants à suivre</translation>
+    </message>
+    <message>
+        <source>Starred 1 email</source>
+        <translation>1 e-mail suivi</translation>
+    </message>
+    <message>
+        <source>Starred %1 emails</source>
+        <translation>%1 e-mails suivis</translation>
+    </message>
+    <message>
+        <source>Star: %1 of %2</source>
+        <translation>Ajout du suivi : %1 sur %2</translation>
+    </message>
+    <message>
+        <source>Star: %1 done</source>
+        <translation>Ajout du suivi : %1 traités</translation>
+    </message>
+    <message>
+        <source>Starred: %1</source>
+        <translation>Suivis : %1</translation>
+    </message>
+    <message>
+        <source>Unstarring 1 email…</source>
+        <translation>Retrait du suivi de 1 e-mail…</translation>
+    </message>
+    <message>
+        <source>Unstarring %1 emails…</source>
+        <translation>Retrait du suivi de %1 e-mails…</translation>
+    </message>
+    <message>
+        <source>Unstarring 1 email in %1…</source>
+        <translation>Retrait du suivi de 1 e-mail de « %1 »…</translation>
+    </message>
+    <message>
+        <source>Unstarring %1 emails in %2…</source>
+        <translation>Retrait du suivi de %1 e-mails de « %2 »…</translation>
+    </message>
+    <message>
+        <source>Unstarring emails…</source>
+        <translation>Retrait du suivi d’e-mails…</translation>
+    </message>
+    <message>
+        <source>Unstarring emails in %1…</source>
+        <translation>Retrait du suivi d’e-mails de « %1 »…</translation>
+    </message>
+    <message>
+        <source>1 email left to unstar</source>
+        <translation>1 e-mail à retirer du suivi</translation>
+    </message>
+    <message>
+        <source>%1 emails left to unstar</source>
+        <translation>%1 e-mails à retirer du suivi</translation>
+    </message>
+    <message>
+        <source>Unstarred 1 email</source>
+        <translation>1 e-mail retiré du suivi</translation>
+    </message>
+    <message>
+        <source>Unstarred %1 emails</source>
+        <translation>%1 e-mails retirés du suivi</translation>
+    </message>
+    <message>
+        <source>Unstar: %1 of %2</source>
+        <translation>Retrait du suivi : %1 sur %2</translation>
+    </message>
+    <message>
+        <source>Unstar: %1 done</source>
+        <translation>Retrait du suivi : %1 traités</translation>
+    </message>
+    <message>
+        <source>Unstarred: %1</source>
+        <translation>Retirés du suivi : %1</translation>
+    </message>
+    <message>
+        <source>Moving 1 email…</source>
+        <translation>Déplacement de 1 e-mail…</translation>
+    </message>
+    <message>
+        <source>Moving %1 emails…</source>
+        <translation>Déplacement de %1 e-mails…</translation>
+    </message>
+    <message>
+        <source>Moving 1 email from %1…</source>
+        <translation>Déplacement de 1 e-mail de « %1 »…</translation>
+    </message>
+    <message>
+        <source>Moving %1 emails from %2…</source>
+        <translation>Déplacement de %1 e-mails de « %2 »…</translation>
+    </message>
+    <message>
+        <source>Moving emails…</source>
+        <translation>Déplacement d’e-mails…</translation>
+    </message>
+    <message>
+        <source>Moving emails from %1…</source>
+        <translation>Déplacement d’e-mails de « %1 »…</translation>
+    </message>
+    <message>
+        <source>1 email left to move</source>
+        <translation>1 e-mail restant à déplacer</translation>
+    </message>
+    <message>
+        <source>%1 emails left to move</source>
+        <translation>%1 e-mails restants à déplacer</translation>
+    </message>
+    <message>
+        <source>Moved 1 email</source>
+        <translation>1 e-mail déplacé</translation>
+    </message>
+    <message>
+        <source>Moved %1 emails</source>
+        <translation>%1 e-mails déplacés</translation>
+    </message>
+    <message>
+        <source>Move: %1 of %2</source>
+        <translation>Déplacement : %1 sur %2</translation>
+    </message>
+    <message>
+        <source>Move: %1 done</source>
+        <translation>Déplacement : %1 traités</translation>
+    </message>
+    <message>
+        <source>Moved: %1</source>
+        <translation>Déplacés : %1</translation>
+    </message>
+    <message>
+        <source>Archiving 1 email…</source>
+        <translation>Archivage de 1 e-mail…</translation>
+    </message>
+    <message>
+        <source>Archiving %1 emails…</source>
+        <translation>Archivage de %1 e-mails…</translation>
+    </message>
+    <message>
+        <source>Archiving 1 email from %1…</source>
+        <translation>Archivage de 1 e-mail de « %1 »…</translation>
+    </message>
+    <message>
+        <source>Archiving %1 emails from %2…</source>
+        <translation>Archivage de %1 e-mails de « %2 »…</translation>
+    </message>
+    <message>
+        <source>Archiving emails…</source>
+        <translation>Archivage d’e-mails…</translation>
+    </message>
+    <message>
+        <source>Archiving emails from %1…</source>
+        <translation>Archivage d’e-mails de « %1 »…</translation>
+    </message>
+    <message>
+        <source>1 email left to archive</source>
+        <translation>1 e-mail restant à archiver</translation>
+    </message>
+    <message>
+        <source>%1 emails left to archive</source>
+        <translation>%1 e-mails restants à archiver</translation>
+    </message>
+    <message>
+        <source>Archived 1 email</source>
+        <translation>1 e-mail archivé</translation>
+    </message>
+    <message>
+        <source>Archived %1 emails</source>
+        <translation>%1 e-mails archivés</translation>
+    </message>
+    <message>
+        <source>Archive: %1 of %2</source>
+        <translation>Archivage : %1 sur %2</translation>
+    </message>
+    <message>
+        <source>Archive: %1 done</source>
+        <translation>Archivage : %1 traités</translation>
+    </message>
+    <message>
+        <source>Archived: %1</source>
+        <translation>Archivés : %1</translation>
+    </message>
+    <message>
+        <source>Moving 1 email to Trash…</source>
+        <translation>Mise à la corbeille de 1 e-mail…</translation>
+    </message>
+    <message>
+        <source>Moving %1 emails to Trash…</source>
+        <translation>Mise à la corbeille de %1 e-mails…</translation>
+    </message>
+    <message>
+        <source>Moving 1 email to Trash from %1…</source>
+        <translation>Mise à la corbeille de 1 e-mail de « %1 »…</translation>
+    </message>
+    <message>
+        <source>Moving %1 emails to Trash from %2…</source>
+        <translation>Mise à la corbeille de %1 e-mails de « %2 »…</translation>
+    </message>
+    <message>
+        <source>Moving emails to Trash…</source>
+        <translation>Mise à la corbeille d’e-mails…</translation>
+    </message>
+    <message>
+        <source>Moving emails to Trash from %1…</source>
+        <translation>Mise à la corbeille d’e-mails de « %1 »…</translation>
+    </message>
+    <message>
+        <source>1 email left to move to Trash</source>
+        <translation>1 e-mail restant à mettre à la corbeille</translation>
+    </message>
+    <message>
+        <source>%1 emails left to move to Trash</source>
+        <translation>%1 e-mails restants à mettre à la corbeille</translation>
+    </message>
+    <message>
+        <source>Moved 1 email to Trash</source>
+        <translation>1 e-mail mis à la corbeille</translation>
+    </message>
+    <message>
+        <source>Moved %1 emails to Trash</source>
+        <translation>%1 e-mails mis à la corbeille</translation>
+    </message>
+    <message>
+        <source>Move to Trash: %1 of %2</source>
+        <translation>Mise à la corbeille : %1 sur %2</translation>
+    </message>
+    <message>
+        <source>Move to Trash: %1 done</source>
+        <translation>Mise à la corbeille : %1 traités</translation>
+    </message>
+    <message>
+        <source>Moved to Trash: %1</source>
+        <translation>Mis à la corbeille : %1</translation>
+    </message>
+    <message>
+        <source>Offline</source>
+        <translation>Hors ligne</translation>
+    </message>
+    <message>
+        <source>Sign in needed</source>
+        <translation>Connexion requise</translation>
+    </message>
+    <message>
+        <source>Mail paused</source>
+        <translation>Courrier en pause</translation>
+    </message>
+    <message>
+        <source>Waiting for the server</source>
+        <translation>En attente du serveur</translation>
+    </message>
+    <message>
+        <source>%1 and %2 more</source>
+        <translation>%1 et %2 de plus</translation>
+    </message>
+    <message>
+        <source>%1 done</source>
+        <translation>Traités : %1</translation>
+    </message>
+    <message>
+        <source>%1 of %2</source>
+        <translation>%1 sur %2</translation>
     </message>
 </context>
 <context>
@@ -11155,6 +12418,25 @@
     <message>
         <source>mail servers</source>
         <translation>serveurs de messagerie</translation>
+    </message>
+</context>
+<context>
+    <name>MailSidebarState</name>
+    <message>
+        <source>Connect to the internet to create a folder.</source>
+        <translation>Connectez-vous à Internet pour créer un dossier.</translation>
+    </message>
+    <message>
+        <source>Connect to the internet to rename a folder.</source>
+        <translation>Connectez-vous à Internet pour renommer un dossier.</translation>
+    </message>
+    <message>
+        <source>Connect to the internet to delete a folder forever.</source>
+        <translation>Connectez-vous à Internet pour supprimer définitivement un dossier.</translation>
+    </message>
+    <message>
+        <source>%1 did not open this folder</source>
+        <translation>%1 n’a pas ouvert ce dossier</translation>
     </message>
 </context>
 <context>
@@ -11668,6 +12950,81 @@
     </message>
 </context>
 <context>
+    <name>MovePicker</name>
+    <message>
+        <source>Read only</source>
+        <translation>Lecture seule</translation>
+    </message>
+    <message>
+        <source>Does not open</source>
+        <translation>Ne s’ouvre pas</translation>
+    </message>
+    <message>
+        <source>Hidden</source>
+        <translation>Masqué</translation>
+    </message>
+    <message>
+        <source>You can only read this folder.</source>
+        <translation>Ce dossier est en lecture seule.</translation>
+    </message>
+    <message>
+        <source>Hyperbox cannot open this folder.</source>
+        <translation>Hyperbox ne peut pas ouvrir ce dossier.</translation>
+    </message>
+    <message>
+        <source>Mail cannot move to %1.</source>
+        <translation>Impossible de déplacer des messages vers « %1 ».</translation>
+    </message>
+    <message>
+        <source>This mail is already in %1.</source>
+        <translation>Ces messages sont déjà dans « %1 ».</translation>
+    </message>
+    <message>
+        <source>Creating “%1”…</source>
+        <translation>Création de « %1 »…</translation>
+    </message>
+    <message>
+        <source>Create “%1” in %2</source>
+        <translation>Créer « %1 » dans « %2 »</translation>
+    </message>
+    <message>
+        <source>Create “%1”</source>
+        <translation>Créer « %1 »</translation>
+    </message>
+    <message>
+        <source>Recent</source>
+        <translation>Récents</translation>
+    </message>
+    <message>
+        <source>Spam and Trash</source>
+        <translation>Indésirables et corbeille</translation>
+    </message>
+    <message>
+        <source>Add to folder…</source>
+        <translation>Ajouter à un dossier…</translation>
+    </message>
+    <message>
+        <source>Move to folder…</source>
+        <translation>Déplacer vers un dossier…</translation>
+    </message>
+    <message>
+        <source>Add to</source>
+        <translation>Ajouter à</translation>
+    </message>
+    <message>
+        <source>Move to</source>
+        <translation>Déplacer vers</translation>
+    </message>
+    <message>
+        <source>Folder name</source>
+        <translation>Nom du dossier</translation>
+    </message>
+    <message>
+        <source>Try the name of the folder or of its parent.</source>
+        <translation>Essayez le nom du dossier ou de son dossier parent.</translation>
+    </message>
+</context>
+<context>
     <name>Native</name>
     <message>
         <source>You</source>
@@ -11752,6 +13109,64 @@
     <message>
         <source>%1 could not sync.</source>
         <translation>%1 n’a pas pu se synchroniser.</translation>
+    </message>
+</context>
+<context>
+    <name>NewFolderDialog</name>
+    <message>
+        <source>New folder in %1</source>
+        <translation>Nouveau dossier dans « %1 »</translation>
+    </message>
+    <message>
+        <source>New folder</source>
+        <translation>Nouveau dossier</translation>
+    </message>
+    <message>
+        <source>Create</source>
+        <translation>Créer</translation>
+    </message>
+    <message>
+        <source>Creating the folder…</source>
+        <translation>Création du dossier…</translation>
+    </message>
+    <message>
+        <source>Name</source>
+        <translation>Nom</translation>
+    </message>
+    <message>
+        <source>1 character left</source>
+        <translation>1 caractère restant</translation>
+    </message>
+    <message>
+        <source>%1 characters left</source>
+        <translation>%1 caractères restants</translation>
+    </message>
+</context>
+<context>
+    <name>NewFolderPlace</name>
+    <message>
+        <source>New folder</source>
+        <translation>Nouveau dossier</translation>
+    </message>
+    <message>
+        <source>New folder in</source>
+        <translation>Nouveau dossier dans</translation>
+    </message>
+    <message>
+        <source>Account or folder</source>
+        <translation>Compte ou dossier</translation>
+    </message>
+    <message>
+        <source>Try the name of the folder or of its parent.</source>
+        <translation>Essayez le nom du dossier ou de son dossier parent.</translation>
+    </message>
+    <message>
+        <source>Accounts</source>
+        <translation>Comptes</translation>
+    </message>
+    <message>
+        <source>Folders</source>
+        <translation>Dossiers</translation>
     </message>
 </context>
 <context>
@@ -12886,10 +14301,6 @@
         <translation>Ce compte n’a pas de dossier Boîte de réception.</translation>
     </message>
     <message>
-        <source>Move to folder</source>
-        <translation>Déplacer vers un dossier</translation>
-    </message>
-    <message>
         <source>Unstar</source>
         <translation>Ne plus suivre</translation>
     </message>
@@ -12926,6 +14337,14 @@
         <translation>Supprimer définitivement</translation>
     </message>
     <message>
+        <source>Move to folder…</source>
+        <translation>Déplacer vers un dossier…</translation>
+    </message>
+    <message>
+        <source>Add to folder…</source>
+        <translation>Ajouter à un dossier…</translation>
+    </message>
+    <message>
         <source>Save as PDF</source>
         <translation>Enregistrer en PDF</translation>
     </message>
@@ -12948,6 +14367,14 @@
     <message>
         <source>Discard draft</source>
         <translation>Supprimer le brouillon</translation>
+    </message>
+    <message>
+        <source>%1 selected</source>
+        <translation>Sélection&#xa0;: %1</translation>
+    </message>
+    <message>
+        <source>Pick threads in view to add them to a folder.</source>
+        <translation>Choisissez des conversations affichées pour les ajouter à un dossier.</translation>
     </message>
     <message>
         <source>Open</source>
@@ -13011,11 +14438,11 @@
     </message>
     <message>
         <source>Delete this thread forever?</source>
-        <translation>Supprimer définitivement cette conversation ?</translation>
+        <translation>Supprimer définitivement cette conversation&#xa0;?</translation>
     </message>
     <message>
         <source>Delete %1 threads forever?</source>
-        <translation>Supprimer définitivement %1 conversations ?</translation>
+        <translation>Supprimer définitivement %1 conversations&#xa0;?</translation>
     </message>
     <message>
         <source>Trash</source>
@@ -13060,18 +14487,6 @@
     <message>
         <source>Hyperbox could not save the PDF</source>
         <translation>Hyperbox n’a pas pu enregistrer le PDF</translation>
-    </message>
-    <message>
-        <source>Move to</source>
-        <translation>Déplacer vers</translation>
-    </message>
-    <message>
-        <source>Folder name</source>
-        <translation>Nom du dossier</translation>
-    </message>
-    <message>
-        <source>Spam and Trash</source>
-        <translation>Indésirables et corbeille</translation>
     </message>
 </context>
 <context>
@@ -13119,8 +14534,8 @@
         <translation>Déplacer</translation>
     </message>
     <message>
-        <source>Move to folder</source>
-        <translation>Déplacer vers un dossier</translation>
+        <source>Move to folder…</source>
+        <translation>Déplacer vers un dossier…</translation>
     </message>
     <message>
         <source>Unstar</source>
@@ -13589,8 +15004,8 @@
         <translation>Déplacer</translation>
     </message>
     <message>
-        <source>Move to folder</source>
-        <translation>Déplacer vers un dossier</translation>
+        <source>Move to folder…</source>
+        <translation>Déplacer vers un dossier…</translation>
     </message>
     <message>
         <source>Mark as unread</source>
@@ -13614,6 +15029,14 @@
     <message>
         <source>%1 drafts selected</source>
         <translation>%1 brouillons sélectionnés</translation>
+    </message>
+    <message>
+        <source>1 email selected</source>
+        <translation>1 e-mail sélectionné</translation>
+    </message>
+    <message>
+        <source>%1 emails selected</source>
+        <translation>%1 e-mails sélectionnés</translation>
     </message>
     <message>
         <source>1 thread selected</source>
@@ -15115,12 +16538,12 @@
         <translation>Archiver</translation>
     </message>
     <message>
-        <source>Move to folder</source>
-        <translation>Déplacer vers un dossier</translation>
-    </message>
-    <message>
         <source>Star</source>
         <translation>Suivre</translation>
+    </message>
+    <message>
+        <source>Move to folder…</source>
+        <translation>Déplacer vers un dossier…</translation>
     </message>
     <message>
         <source>Mark as read or unread</source>
@@ -15255,6 +16678,22 @@
         <translation>Coller en texte brut</translation>
     </message>
     <message>
+        <source>Folders</source>
+        <translation>Dossiers</translation>
+    </message>
+    <message>
+        <source>Go to folders</source>
+        <translation>Aller aux dossiers</translation>
+    </message>
+    <message>
+        <source>Open / close a folder</source>
+        <translation>Ouvrir / fermer un dossier</translation>
+    </message>
+    <message>
+        <source>Open / close all</source>
+        <translation>Tout ouvrir / fermer</translation>
+    </message>
+    <message>
         <source>Keyboard shortcuts</source>
         <translation>Raccourcis clavier</translation>
     </message>
@@ -15270,10 +16709,6 @@
         <translation>Boîtes aux lettres</translation>
     </message>
     <message>
-        <source>Folders</source>
-        <translation>Dossiers</translation>
-    </message>
-    <message>
         <source>All accounts</source>
         <translation>Tous les comptes</translation>
     </message>
@@ -15281,39 +16716,23 @@
         <source>Compose</source>
         <translation>Écrire</translation>
     </message>
-    <message>
-        <source>Unified Inbox</source>
-        <translation>Boîte unifiée</translation>
-    </message>
-    <message>
-        <source>Starred</source>
-        <translation>Suivis</translation>
-    </message>
-    <message>
-        <source>Sent</source>
-        <translation>Envoyés</translation>
-    </message>
-    <message>
-        <source>Drafts</source>
-        <translation>Brouillons</translation>
-    </message>
-    <message>
-        <source>Outbox</source>
-        <translation>Boîte d’envoi</translation>
-    </message>
-    <message>
-        <source>Scheduled</source>
-        <translation>Programmés</translation>
-    </message>
 </context>
 <context>
-    <name>SidebarGroup</name>
+    <name>SidebarGroupHead</name>
     <message numerus="yes">
         <source>%n unread</source>
         <translation>
             <numerusform>%n non lu</numerusform>
             <numerusform>%n non lus</numerusform>
         </translation>
+    </message>
+    <message>
+        <source>New folder…</source>
+        <translation>Nouveau dossier…</translation>
+    </message>
+    <message>
+        <source>Show hidden folders</source>
+        <translation>Afficher les dossiers masqués</translation>
     </message>
     <message>
         <source>Open all groups</source>
@@ -15366,6 +16785,112 @@
     <message>
         <source>current</source>
         <translation>sélection actuelle</translation>
+    </message>
+</context>
+<context>
+    <name>SidebarNameField</name>
+    <message>
+        <source>New name of %1</source>
+        <translation>Nouveau nom de « %1 »</translation>
+    </message>
+</context>
+<context>
+    <name>SidebarRows</name>
+    <message>
+        <source>New folder…</source>
+        <translation>Nouveau dossier…</translation>
+    </message>
+    <message>
+        <source>Unified Inbox</source>
+        <translation>Boîte unifiée</translation>
+    </message>
+    <message>
+        <source>Starred</source>
+        <translation>Suivis</translation>
+    </message>
+    <message>
+        <source>Sent</source>
+        <translation>Envoyés</translation>
+    </message>
+    <message>
+        <source>Drafts</source>
+        <translation>Brouillons</translation>
+    </message>
+    <message>
+        <source>Hidden folders</source>
+        <translation>Dossiers masqués</translation>
+    </message>
+    <message>
+        <source>Show 1 hidden folder</source>
+        <translation>Afficher 1 dossier masqué</translation>
+    </message>
+    <message>
+        <source>Show %1 hidden folders</source>
+        <translation>Afficher %1 dossiers masqués</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n unread</source>
+        <translation>
+            <numerusform>%n non lu</numerusform>
+            <numerusform>%n non lus</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n new</source>
+        <translation>
+            <numerusform>%n nouveau</numerusform>
+            <numerusform>%n nouveaux</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n unread inside</source>
+        <translation>
+            <numerusform>%n non lu à l’intérieur</numerusform>
+            <numerusform>%n non lus à l’intérieur</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Outbox</source>
+        <translation>Boîte d’envoi</translation>
+    </message>
+    <message>
+        <source>Scheduled</source>
+        <translation>Programmés</translation>
+    </message>
+</context>
+<context>
+    <name>SidebarTree</name>
+    <message>
+        <source>Show hidden folders</source>
+        <translation>Afficher les dossiers masqués</translation>
+    </message>
+    <message>
+        <source>New folder…</source>
+        <translation>Nouveau dossier…</translation>
+    </message>
+    <message>
+        <source>Renaming</source>
+        <translation>Changement de nom</translation>
+    </message>
+    <message>
+        <source>Creating the folder…</source>
+        <translation>Création du dossier…</translation>
+    </message>
+    <message>
+        <source>Hyperbox is changing this folder…</source>
+        <translation>Hyperbox modifie ce dossier…</translation>
+    </message>
+    <message>
+        <source>Folders</source>
+        <translation>Dossiers</translation>
+    </message>
+    <message>
+        <source>Folder actions</source>
+        <translation>Actions du dossier</translation>
+    </message>
+    <message>
+        <source>Checking the folder list</source>
+        <translation>Vérification de la liste des dossiers</translation>
     </message>
 </context>
 <context>
@@ -17042,6 +18567,10 @@
         <source>No reply yet</source>
         <translation>Pas encore de réponse</translation>
     </message>
+    <message>
+        <source>An email at %1 must stay in at least one folder.</source>
+        <translation>Chez %1, un e-mail doit rester dans au moins un dossier.</translation>
+    </message>
 </context>
 <context>
     <name>ThreadRow</name>
@@ -17482,6 +19011,285 @@
     <message>
         <source>Reset</source>
         <translation>Réinitialiser</translation>
+    </message>
+</context>
+<context>
+    <name>WholeSelection</name>
+    <message>
+        <source>Unified Inbox</source>
+        <translation>Boîte unifiée</translation>
+    </message>
+    <message>
+        <source>Connect to the internet to select all mail.</source>
+        <translation>Connectez-vous à Internet pour sélectionner tous les messages.</translation>
+    </message>
+    <message>
+        <source>1 email</source>
+        <translation>1 e-mail</translation>
+    </message>
+    <message>
+        <source>%1 emails</source>
+        <translation>%1 e-mails</translation>
+    </message>
+    <message>
+        <source>All %1 drafts in view are selected.</source>
+        <translation>Les %1 brouillons affichés sont sélectionnés.</translation>
+    </message>
+    <message>
+        <source>All %1 threads in view are selected.</source>
+        <translation>Les %1 conversations affichées sont sélectionnées.</translation>
+    </message>
+    <message>
+        <source>1 email in %1 is selected.</source>
+        <translation>1 e-mail de « %1 » est sélectionné.</translation>
+    </message>
+    <message>
+        <source>1 thread in %1 is selected.</source>
+        <translation>1 conversation de « %1 » est sélectionnée.</translation>
+    </message>
+    <message>
+        <source>All %1 emails in %2 are selected.</source>
+        <translation>Les %1 e-mails de « %2 » sont tous sélectionnés.</translation>
+    </message>
+    <message>
+        <source>All %1 threads in %2 are selected.</source>
+        <translation>Les %1 conversations de « %2 » sont toutes sélectionnées.</translation>
+    </message>
+    <message>
+        <source>%1 emails in %2 are selected.</source>
+        <translation>%1 e-mails de « %2 » sont sélectionnés.</translation>
+    </message>
+    <message>
+        <source>%1 threads in %2 are selected.</source>
+        <translation>%1 conversations de « %2 » sont sélectionnées.</translation>
+    </message>
+    <message>
+        <source>Clear selection</source>
+        <translation>Effacer la sélection</translation>
+    </message>
+    <message>
+        <source>Selecting all in %1…</source>
+        <translation>Sélection de tout le contenu de « %1 »…</translation>
+    </message>
+    <message>
+        <source>Select all %1 in %2</source>
+        <translation>Tout sélectionner dans « %2 » (%1)</translation>
+    </message>
+    <message>
+        <source>Select all in %1</source>
+        <translation>Tout sélectionner dans « %1 »</translation>
+    </message>
+    <message>
+        <source>Every email in %1</source>
+        <translation>Tous les e-mails de « %1 »</translation>
+    </message>
+    <message>
+        <source>Every thread in %1</source>
+        <translation>Toutes les conversations de « %1 »</translation>
+    </message>
+    <message>
+        <source>Emails in %1</source>
+        <translation>E-mails de « %1 »</translation>
+    </message>
+    <message>
+        <source>Threads in %1</source>
+        <translation>Conversations de « %1 »</translation>
+    </message>
+    <message>
+        <source>the Unified Inbox</source>
+        <translation>Boîte unifiée</translation>
+    </message>
+    <message>
+        <source>The server has %1 more.</source>
+        <translation>Le serveur en a %1 de plus.</translation>
+    </message>
+    <message>
+        <source>%1 is empty</source>
+        <translation>« %1 » est vide</translation>
+    </message>
+    <message>
+        <source>%1 is offline and not in the selection</source>
+        <translation>%1 est hors ligne et absent de la sélection</translation>
+    </message>
+    <message>
+        <source>%1 is not in the selection</source>
+        <translation>%1 est absent de la sélection</translation>
+    </message>
+    <message>
+        <source>%1 accounts are not in the selection</source>
+        <translation>%1 comptes sont absents de la sélection</translation>
+    </message>
+    <message>
+        <source>Hyperbox could not select all mail in %1</source>
+        <translation>Hyperbox n’a pas pu sélectionner tous les messages de « %1 »</translation>
+    </message>
+    <message>
+        <source>Sign in to %1 to select all mail</source>
+        <translation>Connectez-vous à %1 pour sélectionner tous les messages</translation>
+    </message>
+    <message>
+        <source>%1 was deleted on another device</source>
+        <translation>« %1 » a été supprimé sur un autre appareil</translation>
+    </message>
+    <message>
+        <source>%1 did not list the mail in %2</source>
+        <translation>%1 n’a pas donné la liste des messages de « %2 »</translation>
+    </message>
+    <message>
+        <source>Connect to the internet to change all of this mail.</source>
+        <translation>Connectez-vous à Internet pour modifier tous ces messages.</translation>
+    </message>
+    <message>
+        <source>Archived %1</source>
+        <translation>Archivé&#xa0;: %1</translation>
+    </message>
+    <message>
+        <source>Moved %1 to Trash</source>
+        <translation>Mis à la corbeille&#xa0;: %1</translation>
+    </message>
+    <message>
+        <source>Deleted %1 forever</source>
+        <translation>Supprimé définitivement&#xa0;: %1</translation>
+    </message>
+    <message>
+        <source>Moved %1 to the new folder %2</source>
+        <translation>Déplacé vers le nouveau dossier « %2 » : %1</translation>
+    </message>
+    <message>
+        <source>Moved %1 to %2</source>
+        <translation>Déplacé vers «&#xa0;%2&#xa0;»&#xa0;: %1</translation>
+    </message>
+    <message>
+        <source>The selected mail is not in %1 any more</source>
+        <translation>Les messages sélectionnés ne sont plus dans « %1 »</translation>
+    </message>
+    <message>
+        <source>The selected mail has this change already</source>
+        <translation>Les messages sélectionnés ont déjà cette modification</translation>
+    </message>
+    <message>
+        <source>Connect to the internet to change all of this mail</source>
+        <translation>Connectez-vous à Internet pour modifier tous ces messages</translation>
+    </message>
+    <message>
+        <source>Hyperbox could not change the mail in %1</source>
+        <translation>Hyperbox n’a pas pu modifier les messages de « %1 »</translation>
+    </message>
+    <message>
+        <source>Sign in to %1 to change all of this mail</source>
+        <translation>Connectez-vous à %1 pour modifier tous ces messages</translation>
+    </message>
+    <message>
+        <source>The mail is the same. %1 was deleted on another device</source>
+        <translation>Les messages n’ont pas changé. %1 a été supprimé sur un autre appareil</translation>
+    </message>
+    <message>
+        <source>The folder</source>
+        <translation>Le dossier</translation>
+    </message>
+    <message>
+        <source>%1 did not change the mail in %2</source>
+        <translation>%1 n’a pas modifié les messages de « %2 »</translation>
+    </message>
+    <message>
+        <source>Nothing changed. Select the mail again</source>
+        <translation>Rien n’a changé. Sélectionnez de nouveau les messages</translation>
+    </message>
+    <message>
+        <source>%1 did not mark %2 as read</source>
+        <translation>%1 n’a pas marqué comme lu : %2</translation>
+    </message>
+    <message>
+        <source>%1 did not mark %2 as unread</source>
+        <translation>%1 n’a pas marqué comme non lu : %2</translation>
+    </message>
+    <message>
+        <source>%1 did not star %2</source>
+        <translation>%1 n’a pas ajouté le suivi : %2</translation>
+    </message>
+    <message>
+        <source>%1 did not unstar %2</source>
+        <translation>%1 n’a pas retiré le suivi : %2</translation>
+    </message>
+    <message>
+        <source>%1 did not move %2</source>
+        <translation>%1 n’a pas déplacé %2</translation>
+    </message>
+    <message>
+        <source>%1 did not archive %2</source>
+        <translation>%1 n’a pas archivé %2</translation>
+    </message>
+    <message>
+        <source>%1 did not move %2 to Trash</source>
+        <translation>%1 n’a pas mis à la corbeille %2</translation>
+    </message>
+    <message>
+        <source>%1 did not delete %2</source>
+        <translation>%1 n’a pas supprimé %2</translation>
+    </message>
+    <message>
+        <source>Try again</source>
+        <translation>Réessayer</translation>
+    </message>
+    <message>
+        <source>This mail came after you selected all, so it stays out</source>
+        <translation>Ces messages sont arrivés après la sélection : ils n’en font pas partie</translation>
+    </message>
+    <message>
+        <source>Hyperbox could not reach %1. Check your internet connection.</source>
+        <translation>Hyperbox n’a pas pu joindre %1. Vérifiez votre connexion Internet.</translation>
+    </message>
+    <message>
+        <source>Sign in to %1 to delete this mail.</source>
+        <translation>Connectez-vous à %1 pour supprimer ces messages.</translation>
+    </message>
+    <message>
+        <source>%1 was deleted on another device.</source>
+        <translation>« %1 » a été supprimé sur un autre appareil.</translation>
+    </message>
+    <message>
+        <source>%1 did not give the number of emails. %2</source>
+        <translation>%1 n’a pas donné le nombre d’e-mails. %2</translation>
+    </message>
+    <message>
+        <source>%1 did not give the number of emails.</source>
+        <translation>%1 n’a pas donné le nombre d’e-mails.</translation>
+    </message>
+    <message>
+        <source>Asking %1 for the number of emails…</source>
+        <translation>Demande du nombre d’e-mails à %1…</translation>
+    </message>
+    <message>
+        <source>The selected mail is not in %1 any more.</source>
+        <translation>Les messages sélectionnés ne sont plus dans « %1 ».</translation>
+    </message>
+    <message>
+        <source>%1 will be removed from %2 forever.</source>
+        <translation>À supprimer définitivement de %2 : %1.</translation>
+    </message>
+    <message>
+        <source>Delete the selected mail forever?</source>
+        <translation>Supprimer définitivement les messages sélectionnés ?</translation>
+    </message>
+    <message>
+        <source>Mail that arrives later stays.</source>
+        <translation>Les messages qui arriveront ensuite restent.</translation>
+    </message>
+    <message>
+        <source>Delete forever</source>
+        <translation>Supprimer définitivement</translation>
+    </message>
+    <message>
+        <source>Hyperbox is waiting for the number of emails.</source>
+        <translation>Hyperbox attend le nombre d’e-mails.</translation>
+    </message>
+    <message>
+        <source>Close</source>
+        <translation>Fermer</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Annuler</translation>
     </message>
 </context>
 <context>

@@ -1,4 +1,8 @@
-//! A local fake Gmail API (wiremock) and a `GmailSource` on it. No network, no real tokens.
+//! A local fake Gmail API (wiremock) and a `GmailSource` on it, and a mailbox that keeps what
+//! changes do to it ([`FakeMailbox`]). No network, no real tokens.
+
+pub mod label_tree;
+mod mailbox;
 
 use std::sync::{Arc, Mutex};
 
@@ -6,6 +10,8 @@ use hyperbox_core::contract::source::TokenSource;
 use hyperbox_core::contract::{BoxFuture, Error, Result};
 use hyperbox_gmail::GmailSource;
 use wiremock::MockServer;
+
+pub use mailbox::{BatchTrash, FakeMailbox, Mailbox, Trouble, UnknownIds};
 
 pub const TOKEN: &str = "fake-token";
 

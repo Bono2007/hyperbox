@@ -6,13 +6,18 @@
 //! finds too few units waits for them, so parallel requests cannot pass the limit together. The
 //! caller gives each request's cost in units from its provider's table.
 //!
-//! Three lanes share the bucket. A [`Lane::Now`] request (a body the reader waits for) spends at
+//! Four lanes share the bucket. A [`Lane::Now`] request (a body the reader waits for) spends at
 //! once and waits only for units that are already spent; a [`Lane::Sync`] request spends only
 //! when the units are there, so it yields to every `Now` request that comes while it waits (a
-//! download ahead of need asks with [`Limiter::try_take`] and never waits); a
-//! [`Lane::Background`] request (an attachment downloaded ahead) spends only when no
-//! `Sync` request waits and half the burst stays in the bucket after it, so it never delays the
-//! sync or a person.
+//! download ahead of need asks with [`Limiter::try_take`] and never waits); a [`Lane::Bulk`]
+//! request (a part of a large change) does the same and leaves a quarter of the burst, so the person's
+//! next request does not wait; a [`Lane::Background`] request (an attachment downloaded ahead)
+//! spends only when no `Sync` or `Bulk` request waits and half the burst stays in the bucket
+//! after it, so it never delays the sync or a person.
+//!
+//! When `Sync` and `Bulk` requests both wait, the lane that spent less goes first. That counts
+//! units, not requests, so each lane gets half of the rate, however large its requests are. A
+//! lane that waits alone gets all of it.
 //!
 //! [`Limiter::throttle`] holds every lane until a time the server named (`Retry-After`): the
 //! quota is the account's, so every request of the account waits, not only the one refused.
@@ -20,7 +25,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 use tokio::time::Instant;
 
 /// A minute without a quota answer raises the rate again.
@@ -45,15 +50,29 @@ pub enum Lane {
     Now,
     /// The sync, in the background.
     Sync,
-    /// Below the sync: files downloaded ahead so they preview offline (attachments.md).
+    /// A part of a large change: takes turns with the sync.
+    Bulk,
+    /// Below the sync and large changes: files downloaded ahead so they preview offline (attachments.md).
     Background,
 }
 
 pub struct Limiter {
     budget: Budget,
     bucket: Mutex<Bucket>,
-    /// `Sync` requests that wait for units: `Background` requests wait behind them.
-    sync_waiting: AtomicUsize,
+    sync: Waiters,
+    bulk: Waiters,
+    /// A request that waits for its turn looks again: a lane spent units, or a waiter left.
+    turn: Notify,
+}
+
+/// How many requests of a lane wait.
+#[derive(Default)]
+struct Waiters(AtomicUsize);
+
+impl Waiters {
+    fn any(&self) -> bool {
+        self.0.load(Ordering::SeqCst) > 0
+    }
 }
 
 struct Bucket {
@@ -61,6 +80,9 @@ struct Bucket {
     rate: f64,
     /// Units left; below zero while requests wait for units they already reserved.
     units: f64,
+    /// The units that `Sync` spent more than `Bulk`; negative when `Bulk` spent more. At most a
+    /// burst, or one larger request, so a lane that was alone for long does not wait long after.
+    sync_ahead: f64,
     at: Instant,
     /// The last change of `rate`.
     changed: Instant,
@@ -68,19 +90,30 @@ struct Bucket {
     held_until: Instant,
 }
 
-/// Counts a waiting `Sync` request while it lives, also when its future is dropped mid-wait.
-struct Waiting<'a>(&'a AtomicUsize);
+/// What a request waits for.
+enum Wait {
+    Time(Duration),
+    /// Requests of another lane go first.
+    Turn,
+}
+
+/// Counts a waiting request while it lives, also when its future is dropped mid-wait.
+struct Waiting<'a> {
+    waiters: &'a Waiters,
+    turn: &'a Notify,
+}
 
 impl<'a> Waiting<'a> {
-    fn new(count: &'a AtomicUsize) -> Self {
-        count.fetch_add(1, Ordering::SeqCst);
-        Self(count)
+    fn new(waiters: &'a Waiters, turn: &'a Notify) -> Self {
+        waiters.0.fetch_add(1, Ordering::SeqCst);
+        Self { waiters, turn }
     }
 }
 
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.waiters.0.fetch_sub(1, Ordering::SeqCst);
+        self.turn.notify_waiters();
     }
 }
 
@@ -92,11 +125,14 @@ impl Limiter {
             bucket: Mutex::new(Bucket {
                 rate: budget.rate,
                 units: budget.burst,
+                sync_ahead: 0.0,
                 at: now,
                 changed: now,
                 held_until: now,
             }),
-            sync_waiting: AtomicUsize::new(0),
+            sync: Waiters::default(),
+            bulk: Waiters::default(),
+            turn: Notify::new(),
         }
     }
 
@@ -105,11 +141,13 @@ impl Limiter {
         let cost = f64::from(units);
         let mut waiting = None;
         loop {
+            // Before the look, so no change after it is missed.
+            let turn = self.turn.notified();
             let wait = {
                 let mut bucket = self.bucket.lock().await;
                 self.refill(&mut bucket);
                 let wait = match held(&bucket) {
-                    Some(wait) => wait,
+                    Some(wait) => Wait::Time(wait),
                     // Spends now, into debt: waits only for the units spent before it.
                     None if lane == Lane::Now => {
                         bucket.units -= cost;
@@ -121,28 +159,35 @@ impl Limiter {
                         tokio::time::sleep(wait).await;
                         // The units are paid. A response from another request may have
                         // installed or extended a hold while this reservation slept.
-                        loop {
-                            let bucket = self.bucket.lock().await;
-                            let Some(wait) = held(&bucket) else { return };
-                            drop(bucket);
-                            tokio::time::sleep(wait).await;
-                        }
+                        return self.wait_for_hold().await;
                     }
                     None => match self.spend_if_there(&mut bucket, cost, lane) {
                         None => return,
                         Some(wait) => wait,
                     },
                 };
-                if lane == Lane::Sync {
-                    waiting.get_or_insert_with(|| Waiting::new(&self.sync_waiting));
+                if let Some(waiters) = self.waiters(lane) {
+                    waiting.get_or_insert_with(|| Waiting::new(waiters, &self.turn));
                 }
                 wait
             };
-            tokio::time::sleep(wait).await;
+            match wait {
+                Wait::Time(wait) => tokio::time::sleep(wait).await,
+                Wait::Turn => turn.await,
+            }
         }
     }
 
-    /// Spends `units` of a `Sync` or `Background` lane only if its rule lets it spend them
+    /// The waiters of a lane that other lanes wait for.
+    fn waiters(&self, lane: Lane) -> Option<&Waiters> {
+        match lane {
+            Lane::Sync => Some(&self.sync),
+            Lane::Bulk => Some(&self.bulk),
+            Lane::Now | Lane::Background => None,
+        }
+    }
+
+    /// Spends `units` of a lane below `Now` only if its rule lets it spend them
     /// now; never waits. A download ahead of need asks this way, so it never holds a body that
     /// a person may open while it waits for units.
     pub async fn try_take(&self, units: u32, lane: Lane) -> bool {
@@ -172,29 +217,58 @@ impl Limiter {
         bucket.changed = Instant::now();
     }
 
+    /// Waits for the end of a hold. For a request that has its units and waited for something else
+    /// since: a hold that came meanwhile counts for it too.
+    pub async fn wait_for_hold(&self) {
+        while let Some(wait) = {
+            let bucket = self.bucket.lock().await;
+            held(&bucket)
+        } {
+            tokio::time::sleep(wait).await;
+        }
+    }
+
     /// Holds every lane until `until`. A hold that ends later already stays.
     pub async fn throttle(&self, until: Instant) {
         let mut bucket = self.bucket.lock().await;
         bucket.held_until = bucket.held_until.max(until);
     }
 
-    /// Spends the units if the lane's rule allows it now (None), or says how long to wait.
-    fn spend_if_there(&self, bucket: &mut Bucket, cost: f64, lane: Lane) -> Option<Duration> {
+    /// Spends the units if the lane's rule allows it now (None), or says what to wait for.
+    fn spend_if_there(&self, bucket: &mut Bucket, cost: f64, lane: Lane) -> Option<Wait> {
+        let behind = match lane {
+            Lane::Now => false,
+            Lane::Sync => self.bulk.any() && bucket.sync_ahead > 0.0,
+            Lane::Bulk => self.sync.any() && bucket.sync_ahead <= 0.0,
+            Lane::Background => self.sync.any() || self.bulk.any(),
+        };
+        if behind {
+            return Some(Wait::Turn);
+        }
         let burst = self.budget.burst;
         let need = match lane {
             // Spends only when the units are there; a cost above the burst needs a full bucket.
             Lane::Sync | Lane::Now => cost.min(burst),
-            // Spends only when no sync waits and half the burst is left after it.
+            // Leaves a quarter of the burst for the person's next request. With more, each part of
+            // the change waits longer from the start, and the queue then learns its size slowly.
+            Lane::Bulk => cost.min(burst * 0.75) + burst / 4.0,
+            // Leaves half the burst.
             Lane::Background => cost.min(burst / 2.0) + burst / 2.0,
         };
-        let sync_waits = lane == Lane::Background && self.sync_waiting.load(Ordering::SeqCst) > 0;
-        if !sync_waits && bucket.units >= need {
-            bucket.units -= cost;
-            return None;
+        if bucket.units < need {
+            // At least 1 ms: a wait that rounds to zero would never let time pass.
+            let wait = Duration::from_secs_f64((need - bucket.units) / bucket.rate);
+            return Some(Wait::Time(wait.max(MIN_WAIT)));
         }
-        // At least 1 ms: a wait that rounds to zero would never let time pass.
-        let missing = (need - bucket.units).max(0.0);
-        Some(Duration::from_secs_f64(missing / bucket.rate).max(MIN_WAIT))
+        bucket.units -= cost;
+        let most = burst.max(cost);
+        match lane {
+            Lane::Sync => bucket.sync_ahead = (bucket.sync_ahead + cost).min(most),
+            Lane::Bulk => bucket.sync_ahead = (bucket.sync_ahead - cost).max(-most),
+            Lane::Now | Lane::Background => return None,
+        }
+        self.turn.notify_waiters();
+        None
     }
 
     /// Adds the units of the time since the last look, and raises the rate after a quiet
@@ -249,6 +323,21 @@ mod tests {
             limiter.throttle(start + Duration::from_secs(30)).await;
         };
         tokio::join!(limiter.take(180, Lane::Now), install_hold);
+        assert_eq!(start.elapsed(), Duration::from_secs(30));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hold_that_grows_is_waited_for_to_its_end() {
+        let limiter = limiter();
+        let start = Instant::now();
+        limiter.wait_for_hold().await;
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        limiter.throttle(start + Duration::from_secs(10)).await;
+        let longer = async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            limiter.throttle(start + Duration::from_secs(30)).await;
+        };
+        tokio::join!(limiter.wait_for_hold(), longer);
         assert_eq!(start.elapsed(), Duration::from_secs(30));
     }
 
@@ -331,6 +420,140 @@ mod tests {
         );
     }
 
+    /// Requests of `cost` units in `lane`, four at a time, as long as this is polled.
+    async fn keep_asking(limiter: &Limiter, lane: Lane, cost: u32, spent: &AtomicUsize) {
+        futures_util::stream::repeat(())
+            .for_each_concurrent(4, |()| async {
+                limiter.take(cost, lane).await;
+                spent.fetch_add(cost as usize, Ordering::SeqCst);
+                // The request itself.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            })
+            .await;
+    }
+
+    /// The units per second that a sync and a large change get in ten minutes.
+    async fn share(sync: Option<u32>, bulk: Option<u32>) -> (f64, f64) {
+        let limiter = limiter();
+        let spent = [AtomicUsize::new(0), AtomicUsize::new(0)];
+        let time = Duration::from_secs(600);
+        let ask = |lane, cost: Option<u32>, spent| {
+            let limiter = &limiter;
+            async move {
+                match cost {
+                    Some(cost) => keep_asking(limiter, lane, cost, spent).await,
+                    None => std::future::pending().await,
+                }
+            }
+        };
+        let both = async {
+            tokio::join!(
+                ask(Lane::Sync, sync, &spent[0]),
+                ask(Lane::Bulk, bulk, &spent[1])
+            )
+        };
+        let _ = tokio::time::timeout(time, both).await;
+        let [sync, bulk] = spent.map(|units| units.into_inner() as f64 / time.as_secs_f64());
+        (sync, bulk)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sync_and_a_large_change_each_get_half_of_the_units() {
+        // Equal requests, large against small in both ways, and one above the burst.
+        for (sync, bulk) in [(50, 50), (5, 50), (60, 5), (20, 180), (180, 20)] {
+            let (synced, changed) = share(Some(sync), Some(bulk)).await;
+            for rate in [synced, changed] {
+                assert!(
+                    (rate - RATE / 2.0).abs() <= RATE * 0.03,
+                    "{sync} and {bulk} units a request: {synced} and {changed} units a second"
+                );
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sync_or_a_large_change_alone_gets_the_full_rate() {
+        for cost in [5, 50] {
+            let (synced, _) = share(Some(cost), None).await;
+            let (_, changed) = share(None, Some(cost)).await;
+            for rate in [synced, changed] {
+                assert!(rate >= RATE * 0.97, "{cost} units a request: {rate}");
+            }
+        }
+    }
+
+    /// Hours of a large change alone do not give the sync hours alone after it.
+    #[tokio::test(start_paused = true)]
+    async fn a_lane_that_was_alone_waits_for_one_burst_at_most() {
+        let limiter = limiter();
+        for _ in 0..100 {
+            limiter.take(50, Lane::Bulk).await;
+        }
+        let spent = AtomicUsize::new(0);
+        let start = Instant::now();
+        let change = async {
+            limiter.take(50, Lane::Bulk).await;
+            start.elapsed()
+        };
+        let waited = tokio::select! {
+            () = keep_asking(&limiter, Lane::Sync, 20, &spent) => unreachable!(),
+            waited = change => waited,
+        };
+        assert!(spent.into_inner() >= 80, "the sync goes first");
+        assert!(waited <= Duration::from_secs(4), "{waited:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_for_a_person_does_not_wait_during_and_after_a_large_change() {
+        let limiter = limiter();
+        let spent = AtomicUsize::new(0);
+        let click = async {
+            let mut longest = Duration::ZERO;
+            for _ in 0..20 {
+                tokio::time::sleep(Duration::from_millis(1730)).await;
+                let asked = Instant::now();
+                limiter.take(20, Lane::Now).await;
+                longest = longest.max(asked.elapsed());
+            }
+            longest
+        };
+        let waited = tokio::select! {
+            () = keep_asking(&limiter, Lane::Bulk, 50, &spent) => unreachable!(),
+            waited = click => waited,
+        };
+        assert_eq!(waited, Duration::ZERO);
+    }
+
+    /// A request that is dropped while it has its turn lets the other lane go.
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_request_gives_its_turn_back() {
+        let limiter = limiter();
+        limiter.take(100, Lane::Bulk).await;
+        let start = Instant::now();
+        let sync = tokio::time::timeout(Duration::from_millis(100), limiter.take(100, Lane::Sync));
+        let change = tokio::time::timeout(Duration::from_secs(10), limiter.take(5, Lane::Bulk));
+        let (dropped, changed) = tokio::join!(sync, change);
+        assert!(dropped.is_err());
+        assert!(changed.is_ok(), "the large change waits for nobody");
+        assert!(start.elapsed() <= Duration::from_secs(1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_background_download_waits_behind_a_large_change() {
+        let limiter = limiter();
+        let spent = AtomicUsize::new(0);
+        let change = keep_asking(&limiter, Lane::Bulk, 5, &spent);
+        let download = async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            limiter.take(5, Lane::Background).await;
+        };
+        tokio::select! {
+            () = change => unreachable!(),
+            () = download => panic!("the large change still waits"),
+            () = tokio::time::sleep(Duration::from_secs(60)) => {}
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_quota_answer_halves_the_rate_and_a_quiet_minute_raises_it() {
         let limiter = limiter();
@@ -400,9 +623,18 @@ mod tests {
             limiter.take(1, lane).await;
             start.elapsed()
         };
-        let (now, sync, background) =
-            tokio::join!(lane(Lane::Now), lane(Lane::Sync), lane(Lane::Background));
-        for (name, waited) in [("now", now), ("sync", sync), ("background", background)] {
+        let (now, sync, bulk, background) = tokio::join!(
+            lane(Lane::Now),
+            lane(Lane::Sync),
+            lane(Lane::Bulk),
+            lane(Lane::Background)
+        );
+        for (name, waited) in [
+            ("now", now),
+            ("sync", sync),
+            ("bulk", bulk),
+            ("background", background),
+        ] {
             assert!(waited >= retry_after, "{name} went after {waited:?}");
             assert!(
                 waited < retry_after + Duration::from_secs(1),

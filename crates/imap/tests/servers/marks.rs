@@ -14,7 +14,7 @@ use hyperbox_imap::ImapSource;
 
 use crate::imap::{CONDSTORE, PLAIN, World, sync_all};
 
-const DAY1: &str = "01-Nov-2026 10:00:00 +0000";
+pub(crate) const DAY1: &str = "01-Nov-2026 10:00:00 +0000";
 const TEAM: &str = "Shared/Team";
 /// The longest command: RFC 7162 §4 asks for less than 8192 bytes with its end.
 const LONGEST: usize = 8190;
@@ -47,7 +47,7 @@ fn read(path: &str, uidvalidity: u32, uids: impl IntoIterator<Item = u32>) -> Ve
 }
 
 /// Puts `count` emails in `path`.
-fn fill(s: &mut Server, path: &str, count: u32) {
+pub(crate) fn fill(s: &mut Server, path: &str, count: u32) {
     for n in 1..=count {
         let raw = message(&format!("{n}.{path}@example.com"), "one");
         s.append(path, &raw, DAY1, &[]);
@@ -65,14 +65,14 @@ fn all_fine(results: &[Result<Applied>]) {
     assert_eq!(bad, None);
 }
 
-async fn bulk(source: &ImapSource, actions: &[Action]) -> Vec<Result<Applied>> {
+pub(crate) async fn bulk(source: &ImapSource, actions: &[Action]) -> Vec<Result<Applied>> {
     let results = source.apply_all(actions, Priority::Bulk).await;
     assert_eq!(results.len(), actions.len());
     results
 }
 
 /// The commands after the sign-in. None of them is too long.
-fn commands(s: &Server) -> Vec<String> {
+pub(crate) fn commands(s: &Server) -> Vec<String> {
     let work = ["SELECT", "EXAMINE", "UID", "LIST", "NAMESPACE"];
     let log = s.log.iter();
     let log = log.filter(|line| work.iter().any(|verb| line.starts_with(verb)));
@@ -492,6 +492,31 @@ async fn a_mark_before_the_first_sync_reaches_the_copies_with_it() {
     }
     all_fine(&bulk(&source, &[set(&ids[2], READ)]).await);
     assert!(seen(&mut world.imap.lock(), "Projects").contains(&10));
+}
+
+/// After a large move and the next sync, a mark reaches the copies at their new places.
+#[tokio::test]
+async fn a_mark_after_a_large_move_reaches_each_copy() {
+    let (world, ids) = copies(300).await;
+    let extra = ["UIDPLUS", "MOVE"].map(String::from);
+    world.imap.lock().capabilities.extend(extra);
+    let source = world.source();
+    let (_, cursor) = sync_all(&source, None, 5000).await;
+    let archive = |id: &String| Action::Move {
+        remote_id: id.clone(),
+        add: vec!["Archive".into()],
+        remove: vec!["INBOX".into()],
+    };
+    let moved = bulk(&source, &ids.iter().map(archive).collect::<Vec<_>>()).await;
+    assert!(moved.iter().all(Result::is_ok), "{moved:?}");
+    sync_all(&source, Some(cursor), 5000).await;
+    // The Message has the name of the copy that did not move.
+    all_fine(&bulk(&source, &read("Projects", 105, 8..=307)).await);
+    let mut s = world.imap.lock();
+    assert!(s.uids("INBOX").is_empty());
+    assert_eq!(seen(&mut s, "Archive").len(), 300);
+    assert_eq!(seen(&mut s, "Projects"), (8..=307).collect::<Vec<_>>());
+    assert_eq!(seen(&mut s, TEAM), [0; 0]);
 }
 
 /// Emails that only an opened folder brought: its answer has the copies too.

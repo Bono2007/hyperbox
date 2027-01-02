@@ -12,14 +12,14 @@ use super::unopened::{DAY_1, mail};
 use hyperbox_conformance::imap::{Gmail, Server};
 
 /// What the store holds after the changes: the folders of each remote id.
-#[derive(Default)]
-struct Stored {
-    messages: BTreeMap<String, Vec<String>>,
-    cursor: Option<SyncCursor>,
+#[derive(Debug, Default)]
+pub(crate) struct Stored {
+    pub(crate) messages: BTreeMap<String, Vec<String>>,
+    pub(crate) cursor: Option<SyncCursor>,
 }
 
 impl Stored {
-    fn apply(&mut self, changes: Vec<Change>) {
+    pub(crate) fn apply(&mut self, changes: Vec<Change>) {
         for change in changes {
             match change {
                 Change::Summary(m) => {
@@ -39,14 +39,14 @@ impl Stored {
     }
 
     /// One page of a sync: whether more follow.
-    async fn page(&mut self, source: &ImapSource, limit: usize) -> bool {
+    pub(crate) async fn page(&mut self, source: &ImapSource, limit: usize) -> bool {
         let page = source.sync(self.cursor.as_ref(), limit).await.unwrap();
         self.apply(page.changes);
         self.cursor = Some(page.cursor);
         page.more
     }
 
-    async fn sync(&mut self, source: &ImapSource, limit: usize) {
+    pub(crate) async fn sync(&mut self, source: &ImapSource, limit: usize) {
         for _ in 0..40 {
             if !self.page(source, limit).await {
                 return;
@@ -55,7 +55,7 @@ impl Stored {
         panic!("the sync does not end");
     }
 
-    fn count(&self, folder: &str) -> usize {
+    pub(crate) fn count(&self, folder: &str) -> usize {
         let folders = self.messages.values();
         folders.filter(|f| f.iter().any(|f| f == folder)).count()
     }
@@ -240,6 +240,92 @@ async fn a_check_of_stored_mail_names_what_is_gone() {
     }
 }
 
+/// Hyperbox moves an email while a page looks at the folders, so the page has it in both, and the
+/// store names it by the new copy. The email then goes from there: the store must hear that the id
+/// of this copy is gone, also when the sync names the email by the first one.
+#[tokio::test]
+async fn an_email_that_moved_during_a_page_goes_with_the_id_of_its_new_copy() {
+    for capabilities in [PLAIN, CONDSTORE, QRESYNC] {
+        for folder_page in [false, true] {
+            let (world, source, mut stored) = plain(capabilities, 1, false).await;
+            {
+                let mut s = world.imap.lock();
+                // A mailbox with new mail is opened also without CONDSTORE.
+                s.append("Trash", &mail("late"), DAY_1, &[]);
+                s.before = Some((
+                    "EXAMINE TRASH".into(),
+                    Box::new(|s| {
+                        s.copy("INBOX", 1, "Trash");
+                        s.expunge("INBOX", 1);
+                    }),
+                ));
+            }
+            stored.sync(&source, 500).await;
+            let note = format!("{capabilities:?} {folder_page}: {stored:?}");
+            let both = ["INBOX".to_owned(), "Trash".to_owned()];
+            assert_eq!(stored.messages["INBOX/101:1"], both, "{note}");
+
+            empty(&world, "Trash");
+            let changes = if folder_page {
+                let cursor = stored.cursor.as_ref();
+                let stored = &AllStored;
+                let page = source.folder_page_cached("Trash", None, 50, cursor, stored);
+                page.await.unwrap().0.changes
+            } else {
+                source
+                    .sync(stored.cursor.as_ref(), 500)
+                    .await
+                    .unwrap()
+                    .changes
+            };
+            let gone = Change::Deleted {
+                remote_id: "Trash/104:2".into(),
+            };
+            assert!(changes.contains(&gone), "{note}: {changes:?}");
+        }
+    }
+}
+
+/// Another connection empties the folder after it opened with a count: its mail is gone.
+#[tokio::test]
+async fn a_folder_that_is_emptied_during_the_check_of_its_mail_is_empty() {
+    for capabilities in [PLAIN, CONDSTORE, QRESYNC] {
+        for path in ["INBOX", "Trash"] {
+            let (world, source, mut stored) = plain(capabilities, 3, true).await;
+            let here = stored.count(path);
+            assert!(here > 0);
+            let ids = stored.messages.iter().filter(|(_, f)| f[0] == path);
+            let ids: Vec<String> = ids.map(|(id, _)| id.clone()).collect();
+            let emptied = move |s: &mut Server| {
+                for uid in s.uids(path) {
+                    s.expunge(path, uid);
+                }
+            };
+            world.imap.lock().before = Some(("UID SEARCH".into(), Box::new(emptied)));
+            let gone = source.recheck_members(&ids).await.unwrap();
+            assert_eq!(gone.len(), here, "{capabilities:?} {path}");
+
+            // The same during a sync. An email that came makes it look into the folder.
+            {
+                let mut s = world.imap.lock();
+                s.append(path, &mail("late"), DAY_1, &[]);
+                let first = if capabilities == CONDSTORE {
+                    "UID SEARCH UID"
+                } else {
+                    "UID FETCH"
+                };
+                s.before = Some((first.into(), Box::new(emptied)));
+            }
+            stored.sync(&source, 500).await;
+            assert_eq!(stored.count(path), 0, "{capabilities:?} {path}");
+            assert!(
+                world.imap.lock().uids(path).is_empty(),
+                "{capabilities:?} {path}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_check_of_stored_mail_that_the_server_refuses_is_an_error() {
     let faults: &[fn(&mut Server)] = &[
@@ -394,7 +480,7 @@ async fn mail_that_waits_for_its_expunge_is_only_in_the_trash() {
 }
 
 /// The store of the account, for a folder page that asks for no header again.
-struct AllStored;
+pub(crate) struct AllStored;
 
 impl StoredMessages for AllStored {
     fn existing<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, Result<HashSet<String>>> {

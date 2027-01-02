@@ -13,6 +13,10 @@
 //! and pins it (module `pin`), on a loopback address only. Proton keeps every sent message in
 //! Sent, so Hyperbox saves no copy (not checked on a Proton page: the support pages did not
 //! load on 2026-11-19).
+//!
+//! Bridge shows each folder as `Folders/…` and each label as `Labels/…`
+//! (`internal/services/imapservice/connector.go`). Only a folder takes an email out of another
+//! one: `COPY` into a label adds it, and `UID EXPUNGE` in a label takes it away.
 
 use hyperbox_core::contract::model::{CredentialRef, ProfileId, Security};
 
@@ -43,6 +47,7 @@ pub const PROTON: Profile = Profile {
     imap_limits: NO_LIMITS,
     calendar: None,
     authserv_id: None,
+    label_root: Some("Labels/"),
     help: Help {
         app_password: Some("https://proton.me/support/protonmail-bridge-install"),
         settings: Some("https://proton.me/support/imap-smtp-and-pop3-setup"),

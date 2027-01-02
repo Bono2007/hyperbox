@@ -17,6 +17,8 @@ T.Control {
     // "" | warning | danger
     property string tone: ""
     property string text
+    // A second, quieter line under the text.
+    property string detail
     // An icon name from Icons.qml; by default the tone's: wifi-off, alert, or image.
     property string icon: tone === "warning" ? "wifi-off" : tone === "danger" ? "alert" : "image"
     // The fix, named by its verb. `primary` for sign-in problems.
@@ -49,6 +51,10 @@ T.Control {
     function focusAction() { actionButton.forceActiveFocus(Qt.TabFocusReason) }
     // For tests: they click the real action.
     readonly property alias actionItem: actionButton
+    // The action runs: its spinner and these words. `actionOff`: why it cannot run now, in its tooltip.
+    property bool busy: false
+    property string busyLabel
+    property string actionOff
     signal actionClicked()
     signal secondaryActionClicked()
 
@@ -59,7 +65,7 @@ T.Control {
     leftPadding: 12
     spacing: 10
     Accessible.role: tint || tone === "danger" && !polite ? Accessible.AlertMessage : Accessible.StatusBar
-    Accessible.name: text
+    Accessible.name: detail === "" ? text : text + ". " + detail
 
     background: Surface {
         implicitHeight: 40
@@ -71,11 +77,12 @@ T.Control {
     contentItem: GridLayout {
         columns: root.stacked ? 2 : 4
         columnSpacing: root.spacing
-        rowSpacing: 8
+        rowSpacing: root.stacked ? 8 : 0
 
         Icon {
             Layout.alignment: root.stacked ? Qt.AlignTop : Qt.AlignVCenter
             Layout.topMargin: root.stacked ? 1 : 0
+            Layout.rowSpan: root.detail === "" ? 1 : 2
             name: root.icon
             size: 16
             color: root.tone === "warning" ? Theme.warning : root.tone === "danger" ? Theme.danger : Theme.fgMuted
@@ -183,6 +190,7 @@ T.Control {
         }
         Button {
             visible: root.secondaryAction !== ""
+            Layout.rowSpan: root.detail === "" ? 1 : 2
             variant: "ghost"
             size: "sm"
             onCard: true
@@ -193,13 +201,29 @@ T.Control {
             id: actionButton
             visible: root.action !== ""
             Layout.column: root.stacked ? 1 : -1
-            Layout.row: root.stacked ? 1 : -1
+            Layout.row: !root.stacked ? -1 : root.detail === "" ? 1 : 2
             Layout.bottomMargin: root.stacked ? 4 : 0
+            Layout.rowSpan: root.detail === "" ? 1 : 2
             variant: root.primary ? "primary" : "secondary"
             size: "sm"
             onCard: true
             text: root.action
+            loading: root.busy
+            loadingLabel: root.busyLabel
+            enabled: root.actionOff === ""
+            tooltip: root.actionOff
             onClicked: root.actionClicked()
+        }
+        Label {
+            visible: text !== ""
+            Layout.row: 1
+            Layout.column: 1
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            style: Theme.text.caption
+            color: Theme.fgMuted
+            wrapMode: Text.WordWrap
+            text: root.detail
         }
     }
 

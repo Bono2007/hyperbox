@@ -1736,6 +1736,27 @@ async fn send_as_lists_the_primary_address_first_and_leaves_out_pending_aliases(
 }
 
 #[tokio::test]
+async fn send_as_decodes_rfc2047_display_names() {
+    let (server, gmail) = fake_gmail().await;
+    get("settings/sendAs")
+        .respond_with(ok(json!({ "sendAs": [
+            { "sendAsEmail": "me@example.com",
+              "displayName": "=?UTF-8?B?0JjQstCw0L0g0J/QtdGC0YDQvtCy?=",
+              "isPrimary": true },
+            { "sendAsEmail": "alias@example.com",
+              "displayName": "=?utf-8?Q?=CE=91=CE?= =?utf-8?Q?=BB=CE=AF=CE=BD=CE=B1?=",
+              "verificationStatus": "accepted" },
+        ]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let list = gmail.send_as().await.unwrap();
+    assert_eq!(list[0].name, "Иван Петров");
+    assert_eq!(list[1].name, "Αλίνα");
+}
+
+#[tokio::test]
 async fn send_as_marks_an_alias_that_has_its_own_server() {
     let (server, gmail) = fake_gmail().await;
     get("settings/sendAs")

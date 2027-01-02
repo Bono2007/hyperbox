@@ -24,8 +24,10 @@ Item {
     implicitWidth: content.item?.implicitWidth ?? 0
     clip: true
     enabled: expanded
-    QtObject {
+    // An item: the collector of Qt 6.12 can drop the values of a live QtObject (QTBUG-152364).
+    Item {
         id: state
+        visible: false
         property bool ready: false
         // The layout holds the content's height: open, or closing.
         property bool held: false

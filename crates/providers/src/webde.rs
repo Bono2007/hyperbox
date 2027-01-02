@@ -40,6 +40,7 @@ pub const WEB_DE: Profile = Profile {
         credential: CredentialRef::SameAsMail,
     }),
     authserv_id: None,
+    label_root: None,
     help: Help {
         app_password: Some(
             "https://hilfe.web.de/sicherheit/2fa/anwendungsspezifisches-passwort.html",

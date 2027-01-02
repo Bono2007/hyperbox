@@ -70,8 +70,19 @@ pub struct Server {
     /// with `command` gets this answer. An answer that starts with `* BYE` closes the
     /// connection.
     pub failures: Vec<(String, usize, String)>,
+    /// `(command, change)`: another client's change right before the next command that starts
+    /// with `command`.
+    pub before: Option<(String, Change)>,
     /// Hold one matching command on its socket until the test releases the reply.
     pub pause: Option<(String, tokio::sync::oneshot::Receiver<()>)>,
+    /// So many matching commands go on before the one that `pause` holds.
+    pub pause_after: usize,
+    /// Each command waits this long before the server does it, on its own connection only.
+    pub delay: std::time::Duration,
+    /// The time that a `UID MOVE` and a `UID COPY` need on top of `delay`.
+    pub move_delay: std::time::Duration,
+    /// The server refuses the sign-in of each connection above this number.
+    pub most_signed_in: Option<usize>,
     pub connections: usize,
     /// Connections open now, counted from the end of the TLS handshake (or from the greeting
     /// of a plain connection) to the close.
@@ -86,6 +97,8 @@ pub struct Server {
     /// A SEARCH that finds nothing answers only its tagged OK, with no `* SEARCH` line
     /// (iCloud).
     pub search_omits_empty: bool,
+    /// The answer to a search with `RETURN`, after its tag and `UID`, in the place of the right one.
+    pub extended_answer: Option<String>,
     /// Uppercase search keys (e.g. `"OR"`, `"HEADER"`, `"UID"`, `"SINCE"`) that `UID SEARCH`
     /// refuses with `search_refusal`.
     pub reject_search_keys: Vec<String>,
@@ -130,11 +143,40 @@ pub struct Server {
     /// Mailboxes that open and refuse each command that has the text in it, with the answer
     /// (the mail files cannot be read).
     pub refused_mail: Vec<(String, String, String)>,
-    /// UIDs, and the answer to each UID STORE with one of them in its set.
+    /// UIDs, and the answer to each UID STORE, UID COPY and UID MOVE with one of them in its set.
     pub refused_uids: Vec<(u32, String)>,
+    /// A refused UID MOVE moves the emails before the refused one first (RFC 6851 allows it).
+    pub partial_moves: bool,
+    /// What UID COPY and UID MOVE answer in place of their COPYUID code.
+    pub copyuid: Option<String>,
+    /// `(command, bytes)`: the next command that starts with `command` runs, and the connection
+    /// closes after so many bytes of its answer.
+    pub cuts: Vec<(String, usize)>,
     /// Mailboxes that SELECT opens only to read.
     pub read_only: Vec<String>,
+    /// `(start, delimiter)`: LIST gives this delimiter, or NIL, for a path with this start. The
+    /// first match counts; without one it is `/`.
+    pub delimiters: Vec<(String, Option<char>)>,
+    /// `(path, letters)`: the answer to MYRIGHTS (RFC 4314) for this path, without its first
+    /// words. One that starts with `NO` or `BAD` is a refusal. The others have every right.
+    pub rights: Vec<(String, String)>,
+    /// The paths that the user subscribed to. One can name a mailbox that is gone.
+    pub subscribed: Vec<String>,
+    /// RENAME refuses a mailbox with `\Noselect`.
+    pub fixed_parents: bool,
+    /// RENAME gives the mailboxes this UIDVALIDITY.
+    pub renamed_uidvalidity: Option<u32>,
+    /// RENAME takes the subscriptions along.
+    pub renames_subscriptions: bool,
+    /// The server makes and moves no mailbox into this one, and LIST does not tell it.
+    pub no_folders_in: Option<String>,
 }
+
+fn quoted(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+type Change = Box<dyn FnOnce(&mut Server) + Send>;
 
 impl Server {
     pub fn mailbox(&mut self, path: &str) -> &mut Mailbox {
@@ -150,6 +192,90 @@ impl Server {
             messages: Vec::new(),
             vanished: Vec::new(),
         });
+    }
+
+    /// RENAME: the mailboxes inside go along. Gives the refusal.
+    fn rename(&mut self, from: &str, to: &str) -> Option<String> {
+        let inside = format!("{from}{}", self.delimiter_of(from).trim_matches('"'));
+        let here = |path: &str| path == from || path.starts_with(&inside);
+        if self.mailboxes.iter().any(|m| m.path == to) {
+            return Some("NO [ALREADYEXISTS] exists".into());
+        }
+        if self.is_closed(to) {
+            return Some("NO [CANNOT] no mailboxes inside this one".into());
+        }
+        let parent = |m: &Mailbox| m.path == from && m.attributes.iter().any(|a| a == "\\Noselect");
+        if self.fixed_parents && self.mailboxes.iter().any(parent) {
+            return Some("NO [CANNOT] this mailbox holds no mail".into());
+        }
+        if !self.mailboxes.iter().any(|m| here(&m.path)) {
+            return Some("NO [NONEXISTENT] no such mailbox".into());
+        }
+        for mailbox in self.mailboxes.iter_mut().filter(|m| here(&m.path)) {
+            mailbox.path = format!("{to}{}", &mailbox.path[from.len()..]);
+            if let Some(new) = self.renamed_uidvalidity {
+                mailbox.uidvalidity = new;
+            }
+        }
+        for mail in self.mailboxes.iter_mut().flat_map(|m| &mut m.messages) {
+            let Some(gmail) = &mut mail.gmail else {
+                continue;
+            };
+            let labels = std::mem::take(&mut gmail.labels).into_iter();
+            let new = |label: String| match label.strip_prefix(from) {
+                Some(rest) if here(&label) => format!("{to}{rest}"),
+                _ => label,
+            };
+            gmail.labels = labels.map(new).collect();
+        }
+        if self.renames_subscriptions {
+            for path in self.subscribed.iter_mut().filter(|path| here(path)) {
+                *path = format!("{to}{}", &path[from.len()..]);
+            }
+        }
+        None
+    }
+
+    /// The mailbox around `path` takes no mailboxes.
+    fn is_closed(&self, path: &str) -> bool {
+        self.mailboxes.iter().any(|m| {
+            let inside = format!("{}{}", m.path, self.delimiter_of(&m.path).trim_matches('"'));
+            let told = m.attributes.iter().any(|a| a == "\\Noinferiors");
+            path.starts_with(&inside) && (told || self.no_folders_in.as_ref() == Some(&m.path))
+        })
+    }
+
+    /// DELETE: the mail goes with the mailbox, and the mailboxes inside stay. Gives the refusal.
+    fn delete(&mut self, path: &str) -> Option<String> {
+        let Some(at) = self.mailboxes.iter().position(|m| m.path == path) else {
+            return Some("NO [NONEXISTENT] no such mailbox".into());
+        };
+        let inside = format!("{path}{}", self.delimiter_of(path).trim_matches('"'));
+        if self.mailboxes.iter().any(|m| m.path.starts_with(&inside)) {
+            let mailbox = &mut self.mailboxes[at];
+            mailbox.attributes = vec!["\\Noselect".into()];
+            mailbox.messages.clear();
+        } else {
+            self.mailboxes.remove(at);
+        }
+        for mail in self.mailboxes.iter_mut().flat_map(|m| &mut m.messages) {
+            if let Some(gmail) = &mut mail.gmail {
+                gmail.labels.remove(path);
+            }
+        }
+        None
+    }
+
+    fn delimiter_of(&self, path: &str) -> String {
+        let mut set = self.delimiters.iter();
+        set.find(|(start, _)| path.starts_with(start.as_str()))
+            .map_or(Some('/'), |(_, delimiter)| *delimiter)
+            .map_or("NIL".into(), |d| quoted(&d.to_string()))
+    }
+
+    fn rights_of(&self, path: &str) -> String {
+        let set = self.rights.iter().find(|(p, _)| p == path);
+        set.map_or("lrswipkxtea".into(), |(_, letters)| letters.clone())
     }
 
     /// Adds a message; returns its UID.
@@ -242,6 +368,10 @@ impl Server {
         self.failures.push((command.into(), skip, answer.into()));
     }
 
+    pub fn cut_next(&mut self, command: &str, bytes: usize) {
+        self.cuts.push((command.into(), bytes));
+    }
+
     /// The mailbox stays in the list and does not open, until [`Server::open_again`].
     pub fn refuse(&mut self, path: &str, answer: &str) {
         self.refused.push((path.into(), answer.into()));
@@ -306,8 +436,14 @@ impl FakeImap {
             most_open: 0,
             sent: 0,
             pause: None,
+            pause_after: 0,
+            delay: std::time::Duration::ZERO,
+            move_delay: std::time::Duration::ZERO,
+            most_signed_in: None,
+            before: None,
             offer_starttls: true,
             search_omits_empty: false,
+            extended_answer: None,
             reject_search_keys: Vec::new(),
             search_refusal: "BAD invalid command or parameters".into(),
             inject_after_starttls: None,
@@ -326,7 +462,17 @@ impl FakeImap {
             refused: Vec::new(),
             refused_mail: Vec::new(),
             refused_uids: Vec::new(),
+            partial_moves: false,
+            copyuid: None,
+            cuts: Vec::new(),
             read_only: Vec::new(),
+            delimiters: Vec::new(),
+            rights: Vec::new(),
+            subscribed: Vec::new(),
+            fixed_parents: false,
+            renamed_uidvalidity: None,
+            renames_subscriptions: false,
+            no_folders_in: None,
             stale_status: Vec::new(),
             alpn: Vec::new(),
         }));
@@ -477,7 +623,13 @@ where
                 .as_ref()
                 .is_some_and(|(prefix, _)| logged.starts_with(prefix))
             {
-                server.pause.take()
+                match server.pause_after.checked_sub(1) {
+                    Some(left) => {
+                        server.pause_after = left;
+                        None
+                    }
+                    None => server.pause.take(),
+                }
             } else {
                 None
             }
@@ -485,10 +637,28 @@ where
         if let Some((_, release)) = pause {
             let _ = release.await;
         }
+        let delay = {
+            let server = server.lock().unwrap();
+            let upper = logged.to_uppercase();
+            match ["UID MOVE", "UID COPY"]
+                .iter()
+                .any(|c| upper.starts_with(c))
+            {
+                true => server.delay + server.move_delay,
+                false => server.delay,
+            }
+        };
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
         let planned = {
             let mut server = server.lock().unwrap();
             server.log.push(logged.clone());
             let upper = logged.to_uppercase();
+            let next = server.before.take_if(|(c, _)| upper.starts_with(&*c));
+            if let Some((_, change)) = next {
+                change(&mut server);
+            }
             let i = server
                 .failures
                 .iter()
@@ -552,6 +722,18 @@ where
             write(&mut io, &format!("{tag} OK idle ended\r\n")).await;
             continue;
         }
+        let full = {
+            let server = server.lock().unwrap();
+            server.most_signed_in.is_some_and(|most| server.open > most)
+        };
+        if full && matches!(word(args, 0).as_str(), "AUTHENTICATE" | "LOGIN") {
+            write(
+                &mut io,
+                &format!("{tag} NO [LIMIT] Too many connections\r\n"),
+            )
+            .await;
+            continue;
+        }
         if word(args, 0) == "AUTHENTICATE" {
             let out = authenticate(&mut io, &mut conn, &tag, args).await?;
             write(&mut io, &out).await;
@@ -571,7 +753,16 @@ where
             (Next::StartTls, Some(injected)) => format!("{out}{injected}"),
             _ => out,
         };
-        server.lock().unwrap().sent += out.len();
+        let cut = {
+            let mut server = server.lock().unwrap();
+            server.sent += out.len();
+            let cut = (server.cuts.iter()).position(|(command, _)| logged.starts_with(command));
+            cut.map(|i| server.cuts.remove(i).1)
+        };
+        if let Some(bytes) = cut {
+            write(&mut io, &out[..bytes.min(out.len())]).await;
+            return None;
+        }
         write(&mut io, &out).await;
         match next {
             Next::Continue => {}
@@ -722,16 +913,103 @@ fn handle(server: &mut Server, conn: &mut Conn, tag: &str, args: &[Tok]) -> (Str
             }
             out += &ok("enabled");
         }
+        "LSUB" => {
+            for path in &server.subscribed {
+                let delimiter = server.delimiter_of(path);
+                out += &format!("* LSUB () {delimiter} {}\r\n", quoted(path));
+            }
+            out += &ok("listed");
+        }
+        "LIST" if matches!(rest.first(), Some(Tok::List(_))) => {
+            if !server.capabilities.iter().any(|c| c == "LIST-EXTENDED") {
+                return (format!("{tag} BAD no such option\r\n"), Next::Continue);
+            }
+            for path in &server.subscribed {
+                let exists = server.mailboxes.iter().any(|m| m.path == *path);
+                let gone = if exists { "" } else { " \\NonExistent" };
+                let delimiter = server.delimiter_of(path);
+                let name = quoted(path);
+                out += &format!("* LIST (\\Subscribed{gone}) {delimiter} {name}\r\n");
+            }
+            out += &ok("listed");
+        }
+        "SUBSCRIBE" => {
+            let path = rest[0].text();
+            if !server.subscribed.contains(&path) {
+                server.subscribed.push(path);
+            }
+            out += &ok("subscribed");
+        }
+        "UNSUBSCRIBE" => {
+            let path = rest[0].text();
+            server.subscribed.retain(|p| *p != path);
+            out += &ok("unsubscribed");
+        }
+        "CREATE" => {
+            let path = rest[0].text();
+            if server.mailboxes.iter().any(|m| m.path == path) {
+                return (
+                    format!("{tag} NO [ALREADYEXISTS] exists\r\n"),
+                    Next::Continue,
+                );
+            }
+            if server.is_closed(&path) {
+                return (
+                    format!("{tag} NO [CANNOT] no mailboxes inside this one\r\n"),
+                    Next::Continue,
+                );
+            }
+            let uidvalidity = 900 + server.mailboxes.len() as u32;
+            server.add_mailbox(&path, &[], uidvalidity);
+            out += &ok("created");
+        }
+        "RENAME" => {
+            let (from, to) = (rest[0].text(), rest[1].text());
+            let refusal = server.rename(&from, &to);
+            out += &match refusal {
+                Some(refusal) => format!("{tag} {refusal}\r\n"),
+                None => ok("renamed"),
+            };
+        }
+        "DELETE" => {
+            let refusal = server.delete(&rest[0].text());
+            out += &match refusal {
+                Some(refusal) => format!("{tag} {refusal}\r\n"),
+                None => ok("deleted"),
+            };
+        }
+        "LIST" if rest.get(1).is_some_and(|pattern| pattern.text().is_empty()) => {
+            out += &format!("* LIST (\\Noselect) {} \"\"\r\n", server.delimiter_of(""));
+            out += &ok("listed");
+        }
         "LIST" => {
             for m in &server.mailboxes {
                 let name = if server.list_literals {
                     format!("{{{}}}\r\n{}", m.path.len(), m.path)
                 } else {
-                    format!("\"{}\"", m.path.replace('\\', "\\\\").replace('"', "\\\""))
+                    quoted(&m.path)
                 };
-                out += &format!("* LIST ({}) \"/\" {name}\r\n", m.attributes.join(" "));
+                let delimiter = server.delimiter_of(&m.path);
+                let attributes = m.attributes.join(" ");
+                out += &format!("* LIST ({attributes}) {delimiter} {name}\r\n");
+                if rest.len() > 2 {
+                    let letters = server.rights_of(&m.path);
+                    if !letters.starts_with("NO") && !letters.starts_with("BAD") {
+                        out += &format!("* MYRIGHTS {name} {letters}\r\n");
+                    }
+                }
             }
             out += &ok("listed");
+        }
+        "MYRIGHTS" => {
+            let path = rest[0].text();
+            let letters = server.rights_of(&path);
+            if letters.starts_with("NO") || letters.starts_with("BAD") {
+                out += &format!("{tag} {letters}\r\n");
+            } else {
+                out += &format!("* MYRIGHTS {} {letters}\r\n", quoted(&path));
+                out += &ok("rights");
+            }
         }
         "NAMESPACE" => {
             out += &format!("* NAMESPACE {}\r\n", server.namespace);
@@ -838,7 +1116,12 @@ fn handle(server: &mut Server, conn: &mut Conn, tag: &str, args: &[Tok]) -> (Str
         _ if conn.selected.is_none() => out += &format!("{tag} BAD select a mailbox first\r\n"),
         "UID FETCH" => out += &fetch(server, conn, tag, rest),
         "UID SEARCH" => {
-            if uses_rejected_key(rest, &server.reject_search_keys) {
+            // RFC 4731: `RETURN (ALL COUNT)` before the keys.
+            let extended = word(rest, 0) == "RETURN";
+            let rest = if extended { &rest[2..] } else { rest };
+            if extended && !server.capabilities.iter().any(|c| c == "ESEARCH") {
+                out += &format!("{tag} BAD unknown search key\r\n");
+            } else if uses_rejected_key(rest, &server.reject_search_keys) {
                 out += &format!("{tag} {}\r\n", server.search_refusal);
             } else {
                 let path = conn.selected.clone().unwrap();
@@ -850,7 +1133,14 @@ fn handle(server: &mut Server, conn: &mut Conn, tag: &str, args: &[Tok]) -> (Str
                     .filter(|m| search_all(rest, m, max))
                     .map(|m| m.uid.to_string())
                     .collect();
-                if !(uids.is_empty() && server.search_omits_empty) {
+                if extended {
+                    let mut found = format!("COUNT {}", uids.len());
+                    if !uids.is_empty() {
+                        found += &format!(" ALL {}", uids.join(","));
+                    }
+                    let found = server.extended_answer.as_ref().unwrap_or(&found);
+                    out += &format!("* ESEARCH (TAG \"{tag}\") UID {found}\r\n");
+                } else if !(uids.is_empty() && server.search_omits_empty) {
                     out += &format!("* SEARCH {}\r\n", uids.join(" "))
                         .replace("SEARCH \r\n", "SEARCH\r\n");
                 }
@@ -916,6 +1206,19 @@ fn handle(server: &mut Server, conn: &mut Conn, tag: &str, args: &[Tok]) -> (Str
                     .filter(|m| holds(&set, m.uid))
                     .map(|m| m.uid)
                     .collect();
+                let refused = server.refused_uids.iter();
+                let refused = refused.filter(|(uid, _)| holds(&set, *uid));
+                if let Some((first, answer)) = refused.min_by_key(|(uid, _)| *uid).cloned() {
+                    if command == "UID MOVE" && server.partial_moves {
+                        let before: Vec<u32> = uids.into_iter().filter(|&u| u < first).collect();
+                        for &uid in &before {
+                            server.copy(&path, uid, &target);
+                        }
+                        out += &expunge(server, conn, &path, &before);
+                    }
+                    out += &format!("{tag} {answer}\r\n");
+                    return (out, Next::Continue);
+                }
                 let mut new = Vec::new();
                 for &uid in &uids {
                     let copy = server.copy(&path, uid, &target);
@@ -934,6 +1237,7 @@ fn handle(server: &mut Server, conn: &mut Conn, tag: &str, args: &[Tok]) -> (Str
                     let validity = server.mailbox(&target).uidvalidity;
                     format!("[COPYUID {validity} {} {}]", list(&uids), list(&new))
                 });
+                let copyuid = server.copyuid.clone().or(copyuid);
                 if command == "UID MOVE" {
                     if let Some(code) = &copyuid {
                         out += &format!("* OK {code} moved\r\n");

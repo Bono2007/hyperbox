@@ -27,7 +27,7 @@ Item {
         subject: "Flight change for Friday"
         account: "Work"
         address: "you@example.com"
-        folders: ["Inbox"]
+        folders: [{ id: 1, path: ["Inbox"], name: "Inbox", role: "inbox", removal: "none" }]
         starred: true
         onReadingKey: event => {
             if (event.key === Qt.Key_Space) {
